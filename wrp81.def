@@ -69,6 +69,10 @@ EXPORTS
     Wrp81SetRealOrdinal2564
     Wrp81InstallOrdinal2564LogHook
     Wrp81GetOrdinal2564HookState
+    Wrp81Ordinal2567Hook
+    Wrp81SetRealOrdinal2567
+    Wrp81InstallOrdinal2567Hook
+    Wrp81GetOrdinal2567HookState
     Wrp81DecideOrdinal2564Stage
     Wrp81DecideOrdinal2567
     Wrp81GetOrdinalPairStage

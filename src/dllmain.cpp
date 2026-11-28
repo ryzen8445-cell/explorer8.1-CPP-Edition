@@ -2627,6 +2627,7 @@ extern "C" BOOL Wrp81InstallServiceProviderHooks(HMODULE module) noexcept {
 
 // Defined with the delay-import helpers later in this translation unit.
 extern "C" BOOL Wrp81InstallOrdinal2564LogHook(HMODULE module) noexcept;
+extern "C" BOOL Wrp81InstallOrdinal2567Hook(HMODULE module) noexcept;
 extern "C" BOOL WINAPI Wrp81InstallTwinui9C670SubcallProbe(
     HMODULE module) noexcept;
 
@@ -2655,6 +2656,7 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
         Wrp81InstallTwinuiCreateWindowInBandShim(module);
         Wrp81InstallSiteProbe(module);
         Wrp81InstallOrdinal2564LogHook(module);
+        Wrp81InstallOrdinal2567Hook(module);
         Wrp81InstallTwinui9C670SubcallProbe(module);
     } else if (twinuiSystem) {
         Wrp81InstallTwinuiVtable38Probe(module);
@@ -2867,6 +2869,8 @@ extern "C" BOOL WINAPI Wrp81ShouldOverrideOrdinal2564(
 // Paired ordinal state: 0 never registered, 1 emulated registration active,
 // 2 real registration succeeded. The accessors are also the test reset seam.
 static volatile LONG g_ordinalPairStage = 0;
+static volatile ULONG_PTR g_ordinalPairMask = 0;
+static volatile ULONG_PTR g_ordinalPairFlags = 0;
 
 extern "C" int WINAPI Wrp81DecideOrdinal2564Stage(int priorStage,
     ULONG_PTR ret, DWORD error, BOOL isWindowManagementEvents,
@@ -2919,6 +2923,8 @@ extern "C" int WINAPI Wrp81GetOrdinalPairStage() noexcept {
 
 extern "C" void WINAPI Wrp81ResetOrdinalPairState() noexcept {
     InterlockedExchange(&g_ordinalPairStage, 0);
+    g_ordinalPairMask = 0;
+    g_ordinalPairFlags = 0;
 }
 
 // ---- ext-ms-win-ntuser-window-l1-1-4.dll ordinal-2564 log hook -------------
@@ -2964,49 +2970,79 @@ extern "C" ULONG_PTR WINAPI Wrp81Ordinal2564LogHook(HWND hwnd,
     UINT opcode) noexcept {
     const DWORD entryError = GetLastError();
     Ordinal2564Fn real = g_realOrdinal2564;
-    if (real == nullptr) {
-        Wrp81LogMessage("wrp81: ord2564 hook has no real target\r\n");
-        Wrp81FlushLog();
-        SetLastError(entryError);
-        return 0;
-    }
-
-    const ULONG_PTR ret = real(hwnd, opcode);
-    const DWORD error = GetLastError();
 
     Wrp81Ordinal2564Snapshot snapshot = {};
     snapshot.hwnd = reinterpret_cast<ULONG_PTR>(hwnd);
     snapshot.opcode = opcode;
-    snapshot.ret = ret;
-    snapshot.error = error;
     snapshot.iatRva = g_ordinal2564IatRva;
     Wrp81Ordinal2564ClassName(hwnd, snapshot.className,
         sizeof(snapshot.className));
-    std::snprintf(snapshot.targetModule, sizeof(snapshot.targetModule), "%s",
-        g_ordinal2564TargetModule);
+
+    if (real == nullptr) {
+        snapshot.ret = 0;
+        snapshot.error = entryError;
+        std::snprintf(snapshot.targetModule, sizeof(snapshot.targetModule),
+            "%s", "absent (emulated)");
+    } else {
+        snapshot.ret = real(hwnd, opcode);
+        snapshot.error = GetLastError();
+        std::snprintf(snapshot.targetModule, sizeof(snapshot.targetModule),
+            "%s", g_ordinal2564TargetModule);
+    }
 
     char line[512] = {0};
     Wrp81FormatOrdinal2564Diagnostic(&snapshot, line, sizeof(line));
     Wrp81LogMessage(line);
-    Wrp81FlushLog();
 
-    if (Wrp81ShouldOverrideOrdinal2564(&snapshot) != FALSE) {
+    const BOOL isWindowManagementEvents =
+        std::strcmp(snapshot.className, "WindowManagementEvents") == 0
+            ? TRUE : FALSE;
+    const int priorStage = Wrp81GetOrdinalPairStage();
+    const int stage = Wrp81DecideOrdinal2564Stage(priorStage, snapshot.ret,
+        snapshot.error, isWindowManagementEvents,
+        real == nullptr ? FALSE : TRUE);
+    if (stage != priorStage) {
+        InterlockedExchange(&g_ordinalPairStage, stage);
+        char stageLine[256] = {0};
+        std::snprintf(stageLine, sizeof(stageLine),
+            "wrp81: ord2564 stage=%d (was %d) target=%s\r\n",
+            stage, priorStage,
+            real == nullptr ? "absent" : g_ordinal2564TargetModule);
+        Wrp81LogMessage(stageLine);
+    }
+
+    const BOOL emulate = (real == nullptr && isWindowManagementEvents != FALSE)
+        || Wrp81ShouldOverrideOrdinal2564(&snapshot) != FALSE;
+    if (emulate != FALSE) {
         char overrideLine[512] = {0};
-        std::snprintf(overrideLine, sizeof(overrideLine),
-            "wrp81: ord2564 override applied class=%s opcode=0x%08lX "
-            "ret32=0x%08lX err=%lu -> ret=0x0000000000000001 err=0\r\n",
-            snapshot.className,
-            static_cast<unsigned long>(snapshot.opcode),
-            static_cast<unsigned long>(static_cast<DWORD>(snapshot.ret)),
-            static_cast<unsigned long>(snapshot.error));
+        if (Wrp81ShouldOverrideOrdinal2564(&snapshot) != FALSE) {
+            std::snprintf(overrideLine, sizeof(overrideLine),
+                "wrp81: ord2564 override applied class=%s opcode=0x%08lX "
+                "ret32=0x%08lX err=%lu -> "
+                "ret=0x0000000000000001 err=0\r\n",
+                snapshot.className,
+                static_cast<unsigned long>(snapshot.opcode),
+                static_cast<unsigned long>(static_cast<DWORD>(snapshot.ret)),
+                static_cast<unsigned long>(snapshot.error));
+        } else {
+            std::snprintf(overrideLine, sizeof(overrideLine),
+                "wrp81: ord2564 emulated registration class=%s opcode=0x%08lX "
+                "ret32=0x%08lX err=%lu -> "
+                "ret=0x0000000000000001 err=0\r\n",
+                snapshot.className,
+                static_cast<unsigned long>(snapshot.opcode),
+                static_cast<unsigned long>(static_cast<DWORD>(snapshot.ret)),
+                static_cast<unsigned long>(snapshot.error));
+        }
         Wrp81LogMessage(overrideLine);
         Wrp81FlushLog();
         SetLastError(0);
         return 1;
     }
 
-    SetLastError(error);
-    return ret;
+    Wrp81FlushLog();
+    SetLastError(snapshot.error);
+    return snapshot.ret;
 }
 
 static volatile LONG g_ordinal2564HookState = 0;
@@ -3028,7 +3064,7 @@ extern "C" BOOL Wrp81InstallOrdinal2564LogHook(HMODULE module) noexcept {
     }
 
     void* target = nullptr;
-    const char* targetModule = "unresolved";
+    const char* targetModule = "absent (emulated)";
     HMODULE contract = GetModuleHandleW(L"ext-ms-win-ntuser-window-l1-1-4.dll");
     if (contract != nullptr) {
         FARPROC proc = GetProcAddress(contract, MAKEINTRESOURCEA(2564));
@@ -3048,9 +3084,9 @@ extern "C" BOOL Wrp81InstallOrdinal2564LogHook(HMODULE module) noexcept {
         }
     }
     void* const hook = reinterpret_cast<void*>(&Wrp81Ordinal2564LogHook);
-    if (target == nullptr || target == hook) {
+    if (target == hook) {
         Wrp81LogMessage(
-            "wrp81: ord2564 hook install FAILED (real target unresolved)\r\n");
+            "wrp81: ord2564 hook install FAILED (hook already bound)\r\n");
         InterlockedExchange(&g_ordinal2564HookState, 3);
         return FALSE;
     }
@@ -3075,6 +3111,128 @@ extern "C" BOOL Wrp81InstallOrdinal2564LogHook(HMODULE module) noexcept {
     Wrp81LogMessage(line);
     Wrp81FlushLog();
     InterlockedExchange(&g_ordinal2564HookState, 1);
+    return TRUE;
+}
+
+// ---- ext-ms-win-ntuser-window-l1-1-4.dll ordinal-2567 paired hook ----------
+using Ordinal2567Fn = ULONG_PTR (WINAPI *)(ULONG_PTR, ULONG_PTR);
+static Ordinal2567Fn g_realOrdinal2567 = nullptr;
+static char g_ordinal2567TargetModule[128] = "absent (emulated)";
+
+extern "C" void WINAPI Wrp81SetRealOrdinal2567(void* realFunction) noexcept {
+    Ordinal2567Fn fn = nullptr;
+    if (realFunction != nullptr) {
+        std::memcpy(&fn, &realFunction, sizeof(fn));
+    }
+    g_realOrdinal2567 = fn;
+}
+
+extern "C" ULONG_PTR WINAPI Wrp81Ordinal2567Hook(ULONG_PTR mask,
+    ULONG_PTR flags) noexcept {
+    const DWORD entryError = GetLastError();
+    Ordinal2567Fn real = g_realOrdinal2567;
+    ULONG_PTR realRet = 0;
+    DWORD realError = entryError;
+    if (real != nullptr) {
+        realRet = real(mask, flags);
+        realError = GetLastError();
+    }
+
+    const int stage = Wrp81GetOrdinalPairStage();
+    ULONG_PTR storedMask = 0;
+    ULONG_PTR storedFlags = 0;
+    DWORD outError = 0;
+    const ULONG_PTR result = Wrp81DecideOrdinal2567(stage, realRet, realError,
+        mask, flags, &storedMask, &storedFlags, &outError);
+    if (stage == 1) {
+        g_ordinalPairMask = mask;
+        g_ordinalPairFlags = flags;
+    }
+
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: ord2567 mask=0x%016llX flags=0x%016llX stage=%d "
+        "target=%s real_ret=0x%016llX real_err=%lu "
+        "-> ret=0x%016llX err=%lu\r\n",
+        static_cast<unsigned long long>(mask),
+        static_cast<unsigned long long>(flags), stage,
+        real == nullptr ? "absent" : g_ordinal2567TargetModule,
+        static_cast<unsigned long long>(realRet),
+        static_cast<unsigned long>(realError),
+        static_cast<unsigned long long>(result),
+        static_cast<unsigned long>(outError));
+    Wrp81LogMessage(line);
+    Wrp81FlushLog();
+    SetLastError(outError);
+    return result;
+}
+
+static volatile LONG g_ordinal2567HookState = 0;
+
+extern "C" LONG WINAPI Wrp81GetOrdinal2567HookState() noexcept {
+    return InterlockedCompareExchange(&g_ordinal2567HookState, 0, 0);
+}
+
+// Resolution is dynamic and deliberately permits nullptr: Windows 8.1's
+// user32.dll stops at ordinal 2563, so the IAT slot must still be redirected.
+extern "C" BOOL Wrp81InstallOrdinal2567Hook(HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    const LONG prior = InterlockedCompareExchange(&g_ordinal2567HookState, 2, 0);
+    if (prior != 0) {
+        return prior == 1;
+    }
+
+    void* target = nullptr;
+    const char* targetModule = "absent (emulated)";
+    HMODULE contract = GetModuleHandleW(L"ext-ms-win-ntuser-window-l1-1-4.dll");
+    if (contract != nullptr) {
+        FARPROC proc = GetProcAddress(contract, MAKEINTRESOURCEA(2567));
+        if (proc != nullptr) {
+            std::memcpy(&target, &proc, sizeof(target));
+            targetModule = "ext-ms-win-ntuser-window-l1-1-4.dll#2567";
+        }
+    }
+    if (target == nullptr) {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32 != nullptr) {
+            FARPROC proc = GetProcAddress(user32, MAKEINTRESOURCEA(2567));
+            if (proc != nullptr) {
+                std::memcpy(&target, &proc, sizeof(target));
+                targetModule = "user32.dll#2567";
+            }
+        }
+    }
+
+    void* const hook = reinterpret_cast<void*>(&Wrp81Ordinal2567Hook);
+    if (target == hook) {
+        Wrp81LogMessage(
+            "wrp81: ord2567 hook install FAILED (hook already bound)\r\n");
+        InterlockedExchange(&g_ordinal2567HookState, 3);
+        return FALSE;
+    }
+
+    void* previous = nullptr;
+    const BOOL patched = Wrp81PatchDelayImportOrdinalSlot(module,
+        "ext-ms-win-ntuser-window-l1-1-4.dll", 2567, hook, &previous);
+    if (patched == FALSE || previous == hook) {
+        Wrp81LogMessage(
+            "wrp81: ord2567 hook install FAILED (delay slot not patched)\r\n");
+        InterlockedExchange(&g_ordinal2567HookState, 3);
+        return FALSE;
+    }
+
+    Wrp81SetRealOrdinal2567(target);
+    std::snprintf(g_ordinal2567TargetModule, sizeof(g_ordinal2567TargetModule),
+        "%s", targetModule);
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: ord2567 hook installed target=%s old=%p\r\n",
+        targetModule, previous);
+    Wrp81LogMessage(line);
+    Wrp81FlushLog();
+    InterlockedExchange(&g_ordinal2567HookState, 1);
     return TRUE;
 }
 
