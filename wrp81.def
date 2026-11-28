@@ -1,0 +1,85 @@
+LIBRARY wrp81
+
+EXPORTS
+    ; SHCORE named imports present in explorer.exe
+    IUnknown_QueryService      = shcore.IUnknown_QueryService
+    SHCreateStreamOnFileEx     = shcore.SHCreateStreamOnFileEx
+    SHGetThreadRef             = shcore.SHGetThreadRef
+    SHOpenRegStream2W          = shcore.SHOpenRegStream2W
+    IStream_Read               = shcore.IStream_Read
+    IStream_Write              = shcore.IStream_Write
+    IStream_Reset              = shcore.IStream_Reset
+    SHCreateMemStream          = shcore.SHCreateMemStream
+
+    ; UxTheme named imports present in explorer.exe
+    OpenThemeData              = uxtheme.OpenThemeData
+    CloseThemeData             = uxtheme.CloseThemeData
+    DrawThemeBackground        = uxtheme.DrawThemeBackground
+    GetThemeColor              = uxtheme.GetThemeColor
+    DrawThemeParentBackground  = uxtheme.DrawThemeParentBackground
+    IsThemeActive              = uxtheme.IsThemeActive
+    IsAppThemed                = uxtheme.IsAppThemed
+    SetWindowTheme             = uxtheme.SetWindowTheme
+
+    ; dwmapi named imports present in explorer.exe
+    DwmSetWindowAttribute      = dwmapi.DwmSetWindowAttribute
+    DwmIsCompositionEnabled    = dwmapi.DwmIsCompositionEnabled
+    DwmEnableBlurBehindWindow  = dwmapi.DwmEnableBlurBehindWindow
+
+    ; local hooks (not forwarders)
+    InstallWrp81Hooks
+    Wrp81SelfTest
+    Wrp81TlsCallbacks
+    Wrp81TryCreateStartMenuCacheProxy
+    Wrp81TryCreateTaskbarProxy
+    Wrp81TryCreateExplorerLauncherProxy
+    Wrp81PatchDelayImportSlot
+    Wrp81SqmLanguageProfileDataStub
+    Wrp81PatchDesktopCreationCheck
+    Wrp81DcompOrdinal1017Shim = Hooked_DCompositionOrdinal1017
+    Wrp81FormatRaiseFailFastDiagnostic
+    Wrp81EnsureRaiseFailFastDiagnostic
+    Wrp81FormatSiteProbeDiagnostic
+    Wrp81BuildSiteProbePatch
+    Wrp81FormatServiceProviderProbeDiagnostic
+    Wrp81BuildServiceProviderProbePatch
+    Wrp81FormatTwinuiVtable38ProbeDiagnostic
+    Wrp81BuildTwinuiVtable38ProbePatch
+    Wrp81IsPcshellDiagnosticTarget
+    Wrp81FormatPcshellCoCreateDiagnostic
+    Wrp81FormatPcshellGlobalDiagnostic
+    Wrp81ReadPcshellGlobalDiagnostic
+    Wrp81InstallSiteProbe
+    Wrp81InstallServiceProviderProbe
+    Wrp81InstallTwinuiVtable38Probe
+    Wrp81CreateWindowInBandFallback
+    Wrp81CreateWindowInBandProcAddressShim
+    Wrp81InstallTwinuiCreateWindowInBandShim
+    Wrp81SetRealCreateWindowInBand
+    Wrp81GetTwinuiShimState
+    Wrp81RecordClassAtom
+    Wrp81ResolveClassAtom
+    Wrp81GetServiceProviderHookState
+    Wrp81ResetServiceProviderHookState
+    Wrp81InstallServiceProviderHooks
+    Wrp81PatchDelayImportOrdinalSlot
+    Wrp81FormatOrdinal2564Diagnostic
+    Wrp81ShouldOverrideOrdinal2564
+    Wrp81Ordinal2564LogHook
+    Wrp81SetRealOrdinal2564
+    Wrp81InstallOrdinal2564LogHook
+    Wrp81GetOrdinal2564HookState
+    Wrp81FormatTwinui9C670BranchProbeDiagnostic
+    Wrp81BuildTwinui9C670VtableCallPatch
+    Wrp81BuildTwinui9C670ToastCallPatch
+    Wrp81BuildTwinui9C728IndirectCallPatch
+    Wrp81BuildTwinui9C670NearStub
+    Wrp81BuildTwinui9C670ToastStub
+    Wrp81InstallTwinui9C670BranchProbe
+    Wrp81GetTwinui9C670BranchProbeState
+    Wrp81FormatTwinui9C670SubcallProbeDiagnostic
+    Wrp81BuildTwinui9C670SubcallDirect5Patch
+    Wrp81BuildTwinui9C670SubcallIndirect6Patch
+    Wrp81BuildTwinui9C670SubcallNearStub
+    Wrp81GetTwinui9C670SubcallProbeState
+    Wrp81InstallTwinui9C670SubcallProbe

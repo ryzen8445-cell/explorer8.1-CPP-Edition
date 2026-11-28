@@ -1,0 +1,32 @@
+# Build outputs and binaries
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.o
+*.pdb
+*.ilk
+*.idb
+*.a
+*.so
+*.local
+
+# Logs, crash dumps, and captured output
+*.log
+hs_err_pid*.log
+replay_pid*.log
+loader_load.txt
+loader.dllloader_load.txt
+test_explorer.exeloader_load.txt
+test_explorer2.exeloader.dllloader_load.txt
+
+# Generated/sandbox directories
+.superpowers/
+dist/
+sandbox/
+
+# Editor and OS noise
+Thumbs.db
+desktop.ini
+.DS_Store
