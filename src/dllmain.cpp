@@ -1486,13 +1486,14 @@ extern "C" size_t WINAPI Wrp81FormatTwinui9C670SubcallProbeDiagnostic(
     }
     const int used = std::snprintf(out, outSize,
         "wrp81: 9c670-subcall site=twinui.pcshell.dll+0x%06llX phase=%s "
-        "object=0x%016llX target_fn=twinui.pcshell.dll+0x%llX "
+        "object=0x%016llX target_fn=%s+0x%llX "
         "target=0x%016llX arg2=0x%016llX arg3=0x%016llX "
         "state_before=0x%016llX state_after=0x%016llX "
         "detail=0x%016llX -> hr=0x%08lX\r\n",
         static_cast<unsigned long long>(snapshot->siteRva),
         phase,
         static_cast<unsigned long long>(snapshot->arg1),
+        snapshot->module[0] != '\0' ? snapshot->module : "?",
         static_cast<unsigned long long>(snapshot->moduleRva),
         static_cast<unsigned long long>(snapshot->targetFn),
         static_cast<unsigned long long>(snapshot->arg2),
@@ -1569,22 +1570,18 @@ static void Wrp81Init9C670SubcallSnapshot(
         sizeof("twinui.pcshell.dll"));
 }
 
-static ULONG_PTR Wrp81Resolve9C670SubcallTargetRva(
-    ULONG_PTR targetFn) noexcept {
+static void Wrp81Set9C670SubcallTargetModule(
+    Wrp81Twinui9C670SubcallSnapshot& snapshot, ULONG_PTR targetFn) noexcept {
     const ULONG_PTR base = g_twinui9C670SubcallModuleBase;
     if (base != 0 && targetFn >= base &&
         targetFn < base + 0x4E7200ULL) {
-        return targetFn - base;
+        std::memcpy(snapshot.module, "twinui.pcshell.dll",
+            sizeof("twinui.pcshell.dll"));
+        snapshot.moduleRva = targetFn - base;
+        return;
     }
-    HMODULE owner = nullptr;
-    if (targetFn != 0 &&
-        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCSTR>(targetFn), &owner) &&
-        owner != nullptr && targetFn >= reinterpret_cast<ULONG_PTR>(owner)) {
-        return targetFn - reinterpret_cast<ULONG_PTR>(owner);
-    }
-    return 0;
+    Wrp81ResolveTwinui9C670Module(targetFn, snapshot.module,
+        &snapshot.moduleRva);
 }
 
 static void Wrp81Log9C670SubcallSnapshot(
@@ -1607,7 +1604,7 @@ static LONG WINAPI Wrp81SubcallHelperHook(ULONG_PTR rcx, ULONG_PTR rdx,
     Wrp81Twinui9C670SubcallSnapshot snapshot = {};
     Wrp81Init9C670SubcallSnapshot(snapshot, 0x3530AF, rcx, rdx, r8, r9, 0);
     snapshot.targetFn = g_twinui9C670SubcallModuleBase + 0x3523B8ULL;
-    snapshot.moduleRva = 0x3523B8;
+    Wrp81Set9C670SubcallTargetModule(snapshot, snapshot.targetFn);
     if (rcx != 0) {
         DWORD stateBefore = 0;
         std::memcpy(&stateBefore,
@@ -1650,7 +1647,7 @@ static LONG Wrp81Invoke9C670CfgSubcall(ULONG_PTR siteRva, ULONG_PTR slot,
         }
     }
     snapshot.targetFn = target;
-    snapshot.moduleRva = Wrp81Resolve9C670SubcallTargetRva(target);
+    Wrp81Set9C670SubcallTargetModule(snapshot, target);
 
     Wrp81SubcallFn fn = nullptr;
     std::memcpy(&fn, &target, sizeof(fn));
@@ -1681,7 +1678,7 @@ static LONG Wrp81Invoke9C670DirectSubcall(ULONG_PTR siteRva,
     Wrp81Twinui9C670SubcallSnapshot snapshot = {};
     Wrp81Init9C670SubcallSnapshot(snapshot, siteRva, rcx, rdx, r8, r9, 0);
     snapshot.targetFn = g_twinui9C670SubcallModuleBase + targetRva;
-    snapshot.moduleRva = targetRva;
+    Wrp81Set9C670SubcallTargetModule(snapshot, snapshot.targetFn);
 
     Wrp81SubcallFn fn = nullptr;
     const ULONG_PTR target = snapshot.targetFn;
@@ -1719,7 +1716,7 @@ static HRESULT STDMETHODCALLTYPE Wrp81SubcallCoCreateHook(
     Wrp81Init9C670SubcallSnapshot(snapshot, 0x4E717B, clsid,
         static_cast<ULONG_PTR>(static_cast<DWORD>(context)), iid, ppv, clsid);
     snapshot.targetFn = g_twinui9C670SubcallModuleBase + 0x9136FULL;
-    snapshot.moduleRva = 0x9136F;
+    Wrp81Set9C670SubcallTargetModule(snapshot, snapshot.targetFn);
 
     const HRESULT hr = Hooked_CoCreateInstance(
         *reinterpret_cast<const GUID*>(clsid),

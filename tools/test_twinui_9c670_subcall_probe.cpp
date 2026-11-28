@@ -301,6 +301,33 @@ int main()
         return Fail("subcall formatter hr");
     }
 
+    snapshot.siteRva = 0x35246A;
+    std::memcpy(snapshot.module, "twinui.dll", sizeof("twinui.dll"));
+    snapshot.moduleRva = 0x3E28B0;
+    char recoveryLine[1024] = {0};
+    const size_t recoveryUsed = formatter(&snapshot, recoveryLine,
+        sizeof(recoveryLine));
+    std::printf("RECOVERY_FORMATTER_USED=%zu LINE=%s\n", recoveryUsed,
+        recoveryLine);
+    if (recoveryUsed == 0 || recoveryUsed >= sizeof(recoveryLine)) {
+        return Fail("recovery formatter length");
+    }
+    if (!Contains(recoveryLine, "site=twinui.pcshell.dll+0x35246A")) {
+        return Fail("recovery formatter site");
+    }
+    if (!Contains(recoveryLine, "target_fn=twinui.dll+0x3E28B0")) {
+        return Fail("recovery formatter target module");
+    }
+
+    std::memcpy(snapshot.module, "twinui.pcshell.dll",
+        sizeof("twinui.pcshell.dll"));
+    snapshot.moduleRva = 0x299C30;
+    char primaryLine[1024] = {0};
+    formatter(&snapshot, primaryLine, sizeof(primaryLine));
+    if (!Contains(primaryLine, "target_fn=twinui.pcshell.dll+0x299C30")) {
+        return Fail("primary formatter target module");
+    }
+
     static const struct { ULONG_PTR rva; const char* phase; } kPhases[] = {
         {0x3530AF, "phase=helper3523b8"},
         {0x352449, "phase=primary1"},
