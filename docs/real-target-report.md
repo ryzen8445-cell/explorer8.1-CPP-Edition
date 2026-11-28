@@ -14597,3 +14597,120 @@ DBG_SOURCE_COUNT=0
 STRICT_UTF8_real-target-report.md=OK
 STRICT_UTF8_ledger-wrp81.md=OK
 ```
+
+---
+
+#### 12.21.14 Paired USER32 ordinal 2564/2567 emulation, 9c670 module-label resolution, and one disposable Sandbox run (2026-11-28)
+
+Approved spec `docs\superpowers\specs\2026-11-28-paired-ordinal-2564-2567-design.md`; approved plan `docs\superpowers\plans\2026-11-28-paired-ordinal-2564-2567.md`; execution ledger `.superpowers\sdd\2026-11-28-paired-ordinal-2564-2567\progress.md`. Human decision: **Never mutate** — log the real `USER32#2564` result, activate per-process emulated registration on Win10 `ret=0, err=87` for `WindowManagementEvents`, and make `USER32#2567` coherent with that stage. No `SetParent`, style or parent change; no HRESULT/object/argument/vtable/COM-identity mutation; both ordinals resolved dynamically with no hardcoded Win10 address; on Windows 8.1, where `user32.dll` max ordinal is `2563` and `GetProcAddress` returns `nullptr`, both IAT slots are still bound directly to the emulated handlers.
+
+##### 12.21.14.1 TDD RED/GREEN and task commits (exact observed outputs)
+
+Task 1 (9c670 formatter resolves owner module into `module[128]`) RED observed `FAIL: recovery formatter target module`, `TWINUI_SUBCALL_PROBE_TEST_EXIT=1`, `TEST_EXIT=1`; GREEN observed `target_fn=twinui.dll+0x3E28B0`, `TWINUI_SUBCALL_PROBE_TEST_EXIT=0`, `TEST_EXIT=0`; commit `565e6c1fefa891d41f7d26c3e56933edbe01e0c8`.
+
+Task 2 (pure paired decision helpers) RED exact command `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' wrp81.dll; & 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' tools/test_user32_ordinal_pair.exe; & '.\tools\test_user32_ordinal_pair.exe'; 'TEST_EXIT=' + $LASTEXITCODE` observed `MISSING_EXPORT=Wrp81DecideOrdinal2564Stage`, `ORDINAL_PAIR_TEST_EXIT=1`, `TEST_EXIT=1`. GREEN with the same exact command observed `ORDINAL_PAIR_EXPORT_OK=1`, `ORDINAL_PAIR_DECISIONS_OK=1`, `ORDINAL_PAIR_TEST_EXIT=0`, `TEST_EXIT=0`; commit `c0c7a828bf6e7a67cf205c7b4da001ec3954a52e`.
+
+Task 3 RED extended `tools\test_user32_ordinal_pair.cpp` with a synthetic delay-import image having ordinal `2564` at IAT `0x1200` and ordinal `2567` at `0x1208`, `IMAGE_ORDINAL_FLAG64 | 2564/2567` INT entries, and both installers/hooks asserted. Exact command `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' wrp81.dll; & 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' tools/test_user32_ordinal_pair.exe; & '.\tools\test_user32_ordinal_pair.exe'; 'TEST_EXIT=' + $LASTEXITCODE` observed `MISSING_EXPORT=Wrp81Ordinal2567Hook`, `FAIL: missing Wrp81Ordinal2567Hook`, `ORDINAL_PAIR_TEST_EXIT=1`, `TEST_EXIT=1`.
+
+Task 3 GREEN with the same exact command observed `ORDINAL_PAIR_EXPORT_OK=1`, `ORDINAL_PAIR_DECISIONS_OK=1`, `ORDINAL_PAIR_HOOK_EXPORTS_OK=1`, `PAIR_INSTALL_2564=1 PAIR_INSTALL_2567=1 STATE_2567=1 SLOT_2564=00007ffd12a32f10 SLOT_2567=00007ffd12a317e0`, `PAIR_HOOKS registration=0x1/0 enabled=0x1/0 stage=1`, `PAIR_NO_REGISTRATION enabled=0x0/5023 stage=0`, `ORDINAL_PAIR_HOOKS_OK=1`, `ORDINAL_PAIR_TEST_EXIT=0`, `TEST_EXIT=0`. `5023` is `ERROR_INVALID_STATE` (`0x139F`); `USER32#2567` before `USER32#2564` fails with that code, while emulated stage 1 stores `(mask, flags)` and succeeds. Commit `2bc53654d2752c25cfd4b3bf728e21ec65da3f13`.
+
+Two systematic-debugging rulings during Task 3: (a) the replacement hook log initially dropped the legacy `wrp81: ord2564 override applied` line required by `tools\test_user32_ordinal2564_shim.exe`, so that line is emitted for the narrow Win10 predicate and a separate `wrp81: ord2564 emulated registration` line for the absent-ordinal WME case; (b) emulating on stored stage alone leaked stage 1 from a target window into a later non-target passthrough call, so emulation is gated on `Wrp81ShouldOverrideOrdinal2564` plus the absent-target WME case, not on stage alone. Both were found from failing tests before the fix, and both tests pass afterward.
+
+##### 12.21.14.2 Full local regression (exact command/output)
+
+Exact command (log tee'd to `.superpowers\sdd\2026-11-28-paired-ordinal-2564-2567\task3-regression.log`):
+
+```powershell
+$m = 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe'
+& $m all
+& $m tests
+Get-ChildItem -LiteralPath 'tools' -Filter 'test_*.exe' | Sort-Object Name | ForEach-Object {
+  $argsForTest = @()
+  if ($_.Name -eq 'test_delay_import_patch.exe' -or $_.Name -eq 'test_desktop_creation_check.exe') { $argsForTest = @('explorer.exe') }
+  if ($_.Name -eq 'test_settingsync_policy.exe') { $argsForTest = @('settingsyncpolicy.dll') }
+  & $_.FullName @argsForTest
+}
+```
+
+Observed markers: `MAKE_ALL_EXIT=0`, `MAKE_TESTS_EXIT=0`, `USER32_ORDINAL2564_SHIM_TEST_EXIT=0`, every `..._EXIT=0`, `TEST_COUNT=18`, `REGRESSION_FAILURES=0`. Ruling: three CLI tools require a file argument, so the loop supplies `explorer.exe` to `test_delay_import_patch.exe`/`test_desktop_creation_check.exe` and `settingsyncpolicy.dll` to `test_settingsync_policy.exe`; the uniform no-argument invocation produced usage failures that were not product defects.
+
+##### 12.21.14.3 Payload rebuild (exact command/output)
+
+Exact command `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' all patch dist sandbox-payload; 'PAYLOAD_EXIT=' + $LASTEXITCODE; Get-FileHash -Algorithm SHA256 -LiteralPath 'wrp81.dll','sandbox\payload\wrp81.dll',...` observed `PAYLOAD_EXIT=0`, `PATCH: TLS_PATCH=OK tls_rva=0x26EE0 callbacks_rva=0x34000 callbacks_va=0x37A8A4000`, `PATCH: FORCE_INTEGRITY old=0xC1C0 new=0xC140 cleared=1`, `PATCH: IMPORT_PATCH=OK descriptors=69 new_section_rva=0x261000 file_offset=0x262C00 raw_size=0x600 output=explorer_wrp.exe`, `PATCH: ALL_OK`, all copy lines `1 file(s) copied.`, and identical root/payload DLL hash `771C36362DC6E8E40BD5D545B3CDCFCE6FC479EDEFD862D8F84954F1C6A51408`.
+
+##### 12.21.14.4 Exactly one disposable Sandbox run (exact command/output)
+
+Exact launch command `Start-Process -FilePath 'C:\Windows\System32\WindowsSandbox.exe' -ArgumentList ('"' + $wsb + '"') -PassThru` where `$wsb` is `sandbox\wrp81_sandbox.wsb`, polling `sandbox\output\sandbox_summary.txt` until `RUN_COMPLETE=1` with a changed hash. Observed `SANDBOX_LAUNCH_PID=11744`, `SANDBOX_BEFORE_SUMMARY_SHA256=BA4D820F6B2759BC773681D3EBA5F8A5DB5587567C188340D1D1D56D2648D27C`, `SANDBOX_COMPLETE=True`, `SANDBOX_AFTER_SUMMARY_SHA256=701C5965AE6A89A8C9AD5B303FD1F90E0C92B4EE4B739DFE926B0B536217BD8E`. No retry, second run or host `explorer.exe` launch was performed. After the in-Sandbox script finished writing shutdown lines, the settled final files hashed `3B912DAC97B9E1FD7EEF7954FE18636CE084C7D79147B324DCCA6E3ED3742406` (`wrp81.log`) and `D7B1198E1235DE7C0DD986D2559B8ECEFCD4FDE2FB7C0054259ECE26C168B330` (`sandbox_summary.txt`); `LOG_COPY_BYTES=170476` equals the final log byte length.
+
+Summary markers: `RUN_AT=2026-11-28T19:30:40.8404166+00:00`, `USER=WDAGUtilityAccount`, `SANDBOX_EXPLORER_BEFORE=4052`, `LAUNCH_PID=5084`, `TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" `, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `EXPLORER_PROCESS pid=4364 parent=2536 cmd=explorer.exe`, `EVENTLOG_COUNT=5`, `WER_FILE_COUNT=2`, `WIN_ENUM ENUM_COUNTS top=68 child=28 visible_top=7 visible_child=18 target_windows=0`, `WIN_ENUM CLASS Shell_TrayWnd=FOUND`, `WIN_ENUM TRAY_OWNED_BY_TARGET=0`, `LOG_COPY_BYTES=170476`, `RUN_COMPLETE=1`, `SHUTDOWN_EXIT=0`, `SHUTDOWN_REQUESTED=1`. Application Error event: `Faulting application name: explorer.exe, version: 6.3.9600.17415`, `Faulting module name: twinui.pcshell.dll, version: 10.0.19041.7663`, `Exception code: 0xc0000409`, `Fault offset: 0x00000000003bb81f`, `Faulting process id: 0x13dc`, `Faulting application path: C:\wrp81_test\explorer.exe`; Winlogon `1002 The shell stopped unexpectedly and explorer.exe was restarted.`
+
+##### 12.21.14.5 Final log evidence (exact command/output)
+
+Exact command counted selected strings in `sandbox\output\wrp81.log`; observed:
+
+```text
+LOG_BYTES=170476
+LOG_LINES=555
+COUNT_ord2564_hook_installed=1
+COUNT_ord2564_hwnd=1
+COUNT_ord2564_stage=1
+COUNT_ord2567_hook_installed=1
+COUNT_ord2567_mask=1
+COUNT_9c670_subcall=44
+COUNT_recovery80=0
+COUNT_twinui_dll_3E28B0=0
+COUNT_8007139F=0
+COUNT_raise_fail_fast_code=0
+COUNT_sp_probe=129
+COUNT_sp_probe_nonzero_hr=0
+```
+
+Decisive lines:
+
+```text
+[pid=5084 tid=4292] wrp81: ord2564 hook installed target=ext-ms-win-ntuser-window-l1-1-4.dll#2564 old=00007ffadc813296
+[pid=5084 tid=4292] wrp81: ord2567 hook installed target=ext-ms-win-ntuser-window-l1-1-4.dll#2567 old=00007ffadc8132ba
+[pid=5084 tid=4064] wrp81: ord2564 hwnd=0x00000000000200C2 class=WindowManagementEvents opcode=0x00000001 ret=0x0000000000000000 ret32=0x00000000 err=87 iat=0x69D990 target=ext-ms-win-ntuser-window-l1-1-4.dll#2564
+[pid=5084 tid=4064] wrp81: ord2564 stage=1 (was 0) target=ext-ms-win-ntuser-window-l1-1-4.dll#2564
+[pid=5084 tid=4064] wrp81: ord2564 override applied class=WindowManagementEvents opcode=0x00000001 ret32=0x00000000 err=87 -> ret=0x0000000000000001 err=0
+[pid=5084 tid=4064] wrp81: ord2567 mask=0x00000000000000FF flags=0x0000000000000041 stage=1 target=ext-ms-win-ntuser-window-l1-1-4.dll#2567 real_ret=0x0000000000000000 real_err=5023 -> ret=0x0000000000000001 err=0
+```
+
+All 44 `9c670-subcall` lines and all 129 `sp-probe` lines ended with `hr=0x00000000`; the only `raise-fail-fast` occurrence is the earlier `wrp81: raise-fail-fast diagnostic installed` line, not a `raise-fail-fast code=` invocation. The Task 1 `target_fn=twinui.dll+0x3E28B0` recovery label was not exercised in this run (`COUNT_twinui_dll_3E28B0=0`, `COUNT_recovery80=0`); that is a statement about this run, not a refutation of the Task 1 unit result.
+
+##### 12.21.14.6 OBSERVED / INFERENCE / UNKNOWN
+
+OBSERVED: the paired hook installed both ordinal slots, `USER32#2564` logged the real `ret=0, err=87` and activated stage 1, and `USER32#2567` received `mask=0xFF, flags=0x41` with `stage=1` and returned `1/0` even though its real target returned `0/5023`. No `0x8007139F` string, no `raise-fail-fast code=` line, and no nonzero `hr` in the 44 subcall probes or 129 `sp-probe` lines appear in this run. The target pid `0x13dc` (5084) nevertheless terminated with `0x000005BB` in a `c0000409` fail-fast at `twinui.pcshell.dll+0x3bb81f`, and every enumerated shell window belonged to restarted pid `4364` with `TRAY_OWNED_BY_TARGET=0`.
+
+INFERENCE: the paired emulation removed the previously pinned `ERROR_INVALID_STATE` (`0x8007139F`) path from the instrumented boundary calls in this Sandbox image; the observed exit is a different fail-fast site (offset `0x3bb81f`, not the previously instrumented `0x9C670` chain). The absence of a `raise-fail-fast code=` line suggests that site did not route through the patched `RaiseFailFastException` IAT slot, but the exact mechanism was not established.
+
+UNKNOWN: why `twinui.pcshell.dll+0x3bb81f` fail-fasts in this Windows 10-based Sandbox hosting a Windows 8.1 `explorer.exe`, whether that offset corresponds to any real Windows 8.1 code path, whether any further SDK-only correction would let startup finish, and whether the emulated pair behaves identically on genuine Windows 8.1. No further fix was attempted, and no second Sandbox run was authorized.
+
+##### 12.21.14.7 Explicit no-fix and no-success statement
+
+No HRESULT, object, argument, vtable slot, COM identity, parent, style, or fail-fast condition was changed beyond the approved per-process ordinal pair and the label-only formatter fix. No Windows 8.1 x64 `explorer.exe` system was run or observed; the disposable Sandbox is Windows 10-based and hosts the Windows 8.1 `explorer.exe` binary. The target exited `0x000005BB` with no target-owned desktop, so **no Windows 8.1 shell-success claim is made**. All six legacy untracked root `loader.cpp`, `settingsyncpolicy.def`, `test_explorer.cpp`, `test_explorer2.cpp`, `test_load.c`, `test_simple.cpp` remain untouched and uncommitted.
+
+Final artifact hashes (SHA-256): `wrp81.dll` and `sandbox\payload\wrp81.dll` `771C36362DC6E8E40BD5D545B3CDCFCE6FC479EDEFD862D8F84954F1C6A51408`; `explorer_wrp.exe` and `sandbox\payload\explorer.exe` `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `wrp81.def` `2CB024C26E96261FB1E9D66FED1448E995D8DC1BAACCB7A56664B51B8EDAFC3A`; `src\dllmain.cpp` `E501FF452BEC91918F99670C51F9F31859434763C34B2E90486A56310C709B89`; `Makefile` `4825D7C67996290997640C95DC6E4C882CB715204C641F28AED3D05B56A84B59`; `tools\test_user32_ordinal_pair.cpp` `A7C5DD290D34ABD10C31DC47FE217E281E8249949A6DB98B865C9DE8A7D046E2`; `tools\test_user32_ordinal_pair.exe` `87EF763A93F7464F190A3249078F033C4ECBA5A49191EC2265FC1498E6422C61`; `sandbox\output\wrp81.log` `3B912DAC97B9E1FD7EEF7954FE18636CE084C7D79147B324DCCA6E3ED3742406`; `sandbox\output\sandbox_summary.txt` `D7B1198E1235DE7C0DD986D2559B8ECEFCD4FDE2FB7C0054259ECE26C168B330`.
+
+##### 12.21.14.8 Final invariant verification (OBSERVED)
+
+Exact command:
+
+```powershell
+$r='docs\real-target-report.md'; $l='docs\superpowers\plans\ledger-wrp81.md'
+"SECTION_12_21_14_COUNT=$(@(Select-String -LiteralPath $r -Pattern '^#### 12\.21\.14 ').Count)"
+"LEDGER_205_COUNT=$(@(Select-String -LiteralPath $l -Pattern '^205:').Count)"
+"DBG_SOURCE_COUNT=$(@(Select-String -LiteralPath 'src\dllmain.cpp' -Pattern '\bDBG\b').Count)"
+$enc=New-Object System.Text.UTF8Encoding($false,$true)
+foreach($p in @($r,$l)){ try{ [void]$enc.GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $p).Path)); 'STRICT_UTF8_' + (Split-Path -Leaf $p) + '=OK' } catch { 'STRICT_UTF8_' + (Split-Path -Leaf $p) + '=FAIL' } }
+```
+
+Exact observed output:
+
+```text
+SECTION_12_21_14_COUNT=1
+LEDGER_205_COUNT=1
+DBG_SOURCE_COUNT=0
+STRICT_UTF8_real-target-report.md=OK
+STRICT_UTF8_ledger-wrp81.md=OK
+```
