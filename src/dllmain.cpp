@@ -2864,6 +2864,63 @@ extern "C" BOOL WINAPI Wrp81ShouldOverrideOrdinal2564(
         snapshot->error == ERROR_INVALID_PARAMETER;
 }
 
+// Paired ordinal state: 0 never registered, 1 emulated registration active,
+// 2 real registration succeeded. The accessors are also the test reset seam.
+static volatile LONG g_ordinalPairStage = 0;
+
+extern "C" int WINAPI Wrp81DecideOrdinal2564Stage(int priorStage,
+    ULONG_PTR ret, DWORD error, BOOL isWindowManagementEvents,
+    BOOL realAvailable) noexcept {
+    if (isWindowManagementEvents == FALSE) {
+        return priorStage;
+    }
+    if (realAvailable == FALSE ||
+        (ret == 0 && error == ERROR_INVALID_PARAMETER)) {
+        return 1;
+    }
+    if (ret != 0 && error == 0) {
+        return 2;
+    }
+    return priorStage;
+}
+
+extern "C" ULONG_PTR WINAPI Wrp81DecideOrdinal2567(int registrationStage,
+    ULONG_PTR realRet, DWORD realError, ULONG_PTR mask, ULONG_PTR flags,
+    ULONG_PTR* storedMask, ULONG_PTR* storedFlags,
+    DWORD* outError) noexcept {
+    if (outError != nullptr) {
+        *outError = 0;
+    }
+    if (registrationStage == 1) {
+        if (storedMask != nullptr) {
+            *storedMask = mask;
+        }
+        if (storedFlags != nullptr) {
+            *storedFlags = flags;
+        }
+        return 1;
+    }
+    if (registrationStage == 2) {
+        if (outError != nullptr) {
+            *outError = realError;
+        }
+        return realRet;
+    }
+    if (outError != nullptr) {
+        *outError = ERROR_INVALID_STATE;
+    }
+    return 0;
+}
+
+extern "C" int WINAPI Wrp81GetOrdinalPairStage() noexcept {
+    return static_cast<int>(InterlockedCompareExchange(
+        &g_ordinalPairStage, 0, 0));
+}
+
+extern "C" void WINAPI Wrp81ResetOrdinalPairState() noexcept {
+    InterlockedExchange(&g_ordinalPairStage, 0);
+}
+
 // ---- ext-ms-win-ntuser-window-l1-1-4.dll ordinal-2564 log hook -------------
 using Ordinal2564Fn = ULONG_PTR (WINAPI *)(HWND, UINT);
 static Ordinal2564Fn g_realOrdinal2564 = nullptr;

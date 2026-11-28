@@ -69,6 +69,10 @@ EXPORTS
     Wrp81SetRealOrdinal2564
     Wrp81InstallOrdinal2564LogHook
     Wrp81GetOrdinal2564HookState
+    Wrp81DecideOrdinal2564Stage
+    Wrp81DecideOrdinal2567
+    Wrp81GetOrdinalPairStage
+    Wrp81ResetOrdinalPairState
     Wrp81FormatTwinui9C670BranchProbeDiagnostic
     Wrp81BuildTwinui9C670VtableCallPatch
     Wrp81BuildTwinui9C670ToastCallPatch
