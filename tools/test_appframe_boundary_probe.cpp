@@ -83,7 +83,7 @@ struct SiteCheck {
     size_t length;
 };
 
-static const SiteCheck kAllSitesWritten[] = {
+static const SiteCheck kAllSitesWrong[] = {
     {0x3B8607, kFactoryExpected, sizeof(kFactoryExpected)},
     {0x1F47EC, kNested159Expected, sizeof(kNested159Expected)},
     {0x1F4844, kNested160Expected, sizeof(kNested160Expected)},
@@ -92,13 +92,29 @@ static const SiteCheck kAllSitesWritten[] = {
     {0x3B8719, kSetShellCloakWrong, sizeof(kSetShellCloakWrong)},
 };
 
+static const SiteCheck kAllSitesCorrect[] = {
+    {0x3B8607, kFactoryExpected, sizeof(kFactoryExpected)},
+    {0x1F47EC, kNested159Expected, sizeof(kNested159Expected)},
+    {0x1F4844, kNested160Expected, sizeof(kNested160Expected)},
+    {0x3B8653, kGetFrameExpected, sizeof(kGetFrameExpected)},
+    {0x3B8678, kGetFrameWindowExpected, sizeof(kGetFrameWindowExpected)},
+    {0x3B8719, kSetShellCloakExpected, sizeof(kSetShellCloakExpected)},
+};
+
 bool SiteMatches(HMODULE module, const SiteCheck& site)
 {
     return std::memcmp(reinterpret_cast<const BYTE*>(module) + site.rva,
         site.bytes, site.length) == 0;
 }
 
-bool MakeWritableFakeModule(HMODULE* module, HANDLE* file, HANDLE* mapping)
+bool SitePatched(HMODULE module, const SiteCheck& site)
+{
+    const BYTE* bytes = reinterpret_cast<const BYTE*>(module) + site.rva;
+    return bytes[0] == 0xE8 && (site.length != 6 || bytes[5] == 0x90);
+}
+
+bool MakeWritableFakeModule(HMODULE* module, HANDLE* file, HANDLE* mapping,
+    bool wrongSignature)
 {
     *file = CreateFileA(kFakeModulePath, GENERIC_READ | GENERIC_WRITE, 0,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
@@ -114,7 +130,12 @@ bool MakeWritableFakeModule(HMODULE* module, HANDLE* file, HANDLE* mapping)
     const DWORD sizeOfImage = kFakeImageSize;
     std::memcpy(image.data() + peOffset + 4 + 20 + 56, &sizeOfImage,
         sizeof(sizeOfImage));
-    for (const auto& site : kAllSitesWritten) {
+    const SiteCheck* sites = wrongSignature ? kAllSitesWrong : kAllSitesCorrect;
+    const size_t siteCount = wrongSignature
+        ? sizeof(kAllSitesWrong) / sizeof(kAllSitesWrong[0])
+        : sizeof(kAllSitesCorrect) / sizeof(kAllSitesCorrect[0]);
+    for (size_t i = 0; i < siteCount; ++i) {
+        const SiteCheck& site = sites[i];
         std::memcpy(image.data() + site.rva, site.bytes, site.length);
     }
     DWORD written = 0;
@@ -324,13 +345,13 @@ int main()
     HANDLE fakeFile = INVALID_HANDLE_VALUE;
     HANDLE fakeMapping = nullptr;
     HMODULE fakeModule = nullptr;
-    if (!MakeWritableFakeModule(&fakeModule, &fakeFile, &fakeMapping)) {
+    if (!MakeWritableFakeModule(&fakeModule, &fakeFile, &fakeMapping, true)) {
         return Fail("create writable fake twinui pcshell module");
     }
 
     const BOOL installResult = installer(fakeModule);
     bool allSitesUnchanged = true;
-    for (const auto& site : kAllSitesWritten) {
+    for (const auto& site : kAllSitesWrong) {
         if (!SiteMatches(fakeModule, site)) {
             allSitesUnchanged = false;
         }
@@ -353,6 +374,44 @@ int main()
     }
     if (!allSitesUnchanged) {
         return Fail("signature mismatch wrote at least one site");
+    }
+
+    reset();
+    if (state() != 0) {
+        return Fail("reset did not clear AppFrame probe state before accept");
+    }
+    fakeFile = INVALID_HANDLE_VALUE;
+    fakeMapping = nullptr;
+    fakeModule = nullptr;
+    if (!MakeWritableFakeModule(&fakeModule, &fakeFile, &fakeMapping, false)) {
+        return Fail("create correct fake twinui pcshell module");
+    }
+
+    const BOOL acceptedResult = installer(fakeModule);
+    bool allSitesPatched = true;
+    for (const auto& site : kAllSitesCorrect) {
+        if (!SitePatched(fakeModule, site)) {
+            allSitesPatched = false;
+        }
+    }
+    const LONG acceptedState = state();
+    std::printf("APPFRAME_INSTALL_ACCEPT=%ld STATE=%ld ALL_SITES_PATCHED=%d\n",
+        static_cast<long>(acceptedResult), static_cast<long>(acceptedState),
+        allSitesPatched ? 1 : 0);
+
+    UnmapViewOfFile(fakeModule);
+    CloseHandle(fakeMapping);
+    CloseHandle(fakeFile);
+    DeleteFileA(kFakeModulePath);
+
+    if (acceptedResult == FALSE) {
+        return Fail("installer rejected all-correct signatures");
+    }
+    if (acceptedState != 1) {
+        return Fail("installer state after successful install");
+    }
+    if (!allSitesPatched) {
+        return Fail("successful install did not patch every site");
     }
 
     FreeLibrary(hooks);

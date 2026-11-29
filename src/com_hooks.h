@@ -282,6 +282,14 @@ extern "C" int WINAPI Hooked_LoadStringW(HINSTANCE instance, UINT id,
     LPWSTR buffer, int maxChars) noexcept;
 void Wrp81SetRealLoadStringW(void* real) noexcept;
 extern "C" void Wrp81SetRealCreateWindowInBand(void* real) noexcept;
+
+// Thread-scoped diagnostic tag for window calls made inside the log-only
+// AppFrame boundary hooks. These functions only maintain a counter; they never
+// change a COM/HRESULT/window call result.
+extern "C" void Wrp81AppFrameScopeEnter() noexcept;
+extern "C" void Wrp81AppFrameScopeLeave() noexcept;
+extern "C" BOOL Wrp81AppFrameScopeActive() noexcept;
+
 extern "C" void WINAPI Wrp81RecordClassAtom(ATOM atom,
     const wchar_t* name) noexcept;
 extern "C" BOOL WINAPI Wrp81ResolveClassAtom(ATOM atom, wchar_t* out,

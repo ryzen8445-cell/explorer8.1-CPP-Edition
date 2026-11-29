@@ -35,6 +35,10 @@ HMODULE g_module = nullptr;
 INIT_ONCE g_logOnce = INIT_ONCE_STATIC_INIT;
 CRITICAL_SECTION g_logLock;
 
+// Thread-scoped marker for window calls nested inside the log-only AppFrame
+// boundary hooks. It is never read by hooking decisions, only by log formatters.
+thread_local LONG g_appFrameScopeDepth = 0;
+
 const GUID kIidUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 const GUID kIidClassFactory = {0x00000001, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
@@ -74,6 +78,20 @@ void GetLogPath(wchar_t (&path)[MAX_PATH]) {
 }
 
 } // namespace
+
+extern "C" void Wrp81AppFrameScopeEnter() noexcept {
+    ++g_appFrameScopeDepth;
+}
+
+extern "C" void Wrp81AppFrameScopeLeave() noexcept {
+    if (g_appFrameScopeDepth > 0) {
+        --g_appFrameScopeDepth;
+    }
+}
+
+extern "C" BOOL Wrp81AppFrameScopeActive() noexcept {
+    return g_appFrameScopeDepth > 0 ? TRUE : FALSE;
+}
 
 void Wrp81SetModuleHandle(HMODULE module) noexcept {
     g_module = module;
@@ -1079,16 +1097,18 @@ extern "C" HWND WINAPI Hooked_CreateWindowExW(DWORD exStyle,
             result);
         Wrp81LogWideLine(probe);
     }
+    const wchar_t* scopeTag = Wrp81AppFrameScopeActive()
+        ? L" scope=appframe" : L"";
     wchar_t line[768] = {0};
     std::swprintf(line, 768,
-        L"wrp81: guard CreateWindowExW caller_rva=0x%llX class=%ls name=%ls style=0x%08lX ex=0x%08lX rect=(%d,%d)-(%d,%d) parent=%p lpParam=%p -> %p preErr=%lu err=%lu\r\n",
+        L"wrp81: guard CreateWindowExW caller_rva=0x%llX class=%ls name=%ls style=0x%08lX ex=0x%08lX rect=(%d,%d)-(%d,%d) parent=%p lpParam=%p -> %p preErr=%lu err=%lu%s\r\n",
         static_cast<unsigned long long>(callerRva),
         SafeClassName(className),
         windowName != nullptr ? windowName : L"(null)",
         static_cast<unsigned long>(style), static_cast<unsigned long>(exStyle),
         x, y, width, height, reinterpret_cast<void*>(parent), param,
         reinterpret_cast<void*>(result), static_cast<unsigned long>(preError),
-        static_cast<unsigned long>(lastError));
+        static_cast<unsigned long>(lastError), scopeTag);
     Wrp81LogWideLine(line);
 
     // explorer+0x1460 branches on the per-object message-map pointer at +0x250.
@@ -1353,17 +1373,20 @@ extern "C" HWND WINAPI Hooked_CreateWindowInBand(DWORD exStyle,
         }
         shownClass = atomName;
     }
+    const wchar_t* scopeTag = Wrp81AppFrameScopeActive()
+        ? L" scope=appframe" : L"";
     wchar_t line[1024] = {0};
     std::swprintf(line, 1024,
         L"wrp81: guard CreateWindowInBand class=%ls name=%ls style=0x%08lX ex=0x%08lX "
-        L"band=%lu x=%d y=%d w=%d h=%d parent=%p menu=%p instance=%p lpParam=%p -> %p err=%lu\\r\\n",
+        L"band=%lu x=%d y=%d w=%d h=%d parent=%p menu=%p instance=%p lpParam=%p -> %p err=%lu%s\\r\\n",
         shownClass,
         windowName != nullptr ? windowName : L"(null)",
         static_cast<unsigned long>(style), static_cast<unsigned long>(exStyle),
         static_cast<unsigned long>(band), x, y, width, height,
         reinterpret_cast<void*>(parent), reinterpret_cast<void*>(menu),
         reinterpret_cast<void*>(instance), param,
-        reinterpret_cast<void*>(result), static_cast<unsigned long>(callError));
+        reinterpret_cast<void*>(result), static_cast<unsigned long>(callError),
+        scopeTag);
     Wrp81LogWideLine(line);
 
     HWND finalResult = result;
