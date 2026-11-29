@@ -1667,57 +1667,57 @@ Get-Content -LiteralPath "$t\build_no_gdi.txt" -Encoding UTF8
 Exact observed output (`BUILD_NO_GDI_EXIT=1`):
 
 ```
-g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool 
+g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool
 {anonymous}::RemoteExportRva(HANDLE, ULONG_PTR, const char*, ULONG_PTR*)' defined but not used [-Wunused-function]
 At line:5 char:1
 + & $g -std=c++20 -Wall -Wextra -o "$t\test_explorer_real_no_gdi.exe" " ...
 + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     + CategoryInfo          : NotSpecified: (C:\Users\Ryzen\...nused-function]:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
- 
+
   151 | bool RemoteExportRva(HANDLE process, ULONG_PTR moduleBase, const char* exportName,
       |      ^~~~~~~~~~~~~~~
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x31c5): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x31c5): undefined reference to
 `__imp_CreateCompatibleDC'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3212): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3212): undefined reference to
 `__imp_CreateCompatibleBitmap'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3268): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3268): undefined reference to
 `__imp_GetDeviceCaps'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3286): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3286): undefined reference to
 `__imp_GetDeviceCaps'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32bf): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32bf): undefined reference to
 `__imp_CreateCompatibleBitmap'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32e7): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32e7): undefined reference to
 `__imp_DeleteObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x330f): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x330f): undefined reference to
 `__imp_SelectObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3341): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3341): undefined reference to
 `__imp_GetObjectA'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x339f): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x339f): undefined reference to
 `__imp_BitBlt'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3486): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3486): undefined reference to
 `__imp_BitBlt'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3588): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3588): undefined reference to
 `__imp_GetDIBits'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3878): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3878): undefined reference to
 `__imp_SelectObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x38fc): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x38fc): undefined reference to
 `__imp_DeleteObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3919): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3919): undefined reference to
 `__imp_DeleteDC'
 collect2.exe: error: ld returned 1 exit status
 ```
@@ -1734,14 +1734,14 @@ Get-Content -LiteralPath "$t\build_with_gdi.txt" -Encoding UTF8
 
 ```
 HARNESS_BUILD_EXIT=0
-g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool 
+g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool
 {anonymous}::RemoteExportRva(HANDLE, ULONG_PTR, const char*, ULONG_PTR*)' defined but not used [-Wunused-function]
 At line:5 char:1
 + & $g -std=c++20 -Wall -Wextra -o "$t\test_explorer_real.exe" "$t\test ...
 + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     + CategoryInfo          : NotSpecified: (C:\Users\Ryzen\...nused-function]:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
- 
+
   151 | bool RemoteExportRva(HANDLE process, ULONG_PTR moduleBase, const char* exportName,
       |      ^~~~~~~~~~~~~~~
 ```
@@ -2015,14 +2015,14 @@ Exact command:
 Exact observed output:
 
 ```
-& : The term 'make' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the 
+& : The term 'make' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the
 spelling of the name, or if a path was included, verify that the path is correct and try again.
 At line:3 char:3
 + & make tools/test_taskbar_com_proxy.exe
 +   ~~~~
     + CategoryInfo          : ObjectNotFound: (make:String) [], CommandNotFoundException
     + FullyQualifiedErrorId : CommandNotFoundException
- 
+
 BUILD_EXIT=
 ```
 
@@ -2131,7 +2131,7 @@ Relevant exact output:
    vma:            Hint    Time      Forward  DLL       First
                    Table   Stamp     Chain    Name      Thunk
    00261000	0026158c 00000000 00000000 002615c0 0026159c
-  
+
   	DLL Name: wrp81.dll
   	vma:     Ordinal  Hint  Member-Name  Bound-To
   	0026159c  <none>  0000  InstallWrp81Hooks
@@ -5732,13 +5732,13 @@ SHUTDOWN_EXIT=0
 Exact process/command lines from the same summary:
 ```text
 LAUNCH_PID=5004
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4324
 ```
 
 Exact decisive event-log lines (flattened by the harness; the `EVENTLOG_XML` lines carry the same `EventData` values):
 ```text
-EVENTLOG time=2026-11-24T17:54:29.2282715+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: twinui.pcshell.dll, version: 10.0.19041.7663, time stamp: 0x5c984af3 Exception code: 0x80270233 Fault offset: 0x00000000004dc6ec Faulting process id: 0x138c Faulting application start time: 0x01dd7c3cd9770746 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\Windows\system32\twinui.pcshell.dll Report Id: f9c8e2d2-dcef-4342-ae70-97ede4043149 Faulting package full name: Faulting package-relative application ID: 
+EVENTLOG time=2026-11-24T17:54:29.2282715+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: twinui.pcshell.dll, version: 10.0.19041.7663, time stamp: 0x5c984af3 Exception code: 0x80270233 Fault offset: 0x00000000004dc6ec Faulting process id: 0x138c Faulting application start time: 0x01dd7c3cd9770746 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\Windows\system32\twinui.pcshell.dll Report Id: f9c8e2d2-dcef-4342-ae70-97ede4043149 Faulting package full name: Faulting package-relative application ID:
 EVENTLOG time=2026-11-24T17:54:30.1037087+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T17:54:31.9167684+00:00 provider=Windows Error Reporting id=1001 level=Information msg=Fault bucket 1628526004816133739, type 4 Event Name: APPCRASH Response: Not available Cab Id: 0 Problem signature: P1: explorer.exe P2: 6.3.9600.17415 P3: 54503a3a P4: twinui.pcshell.dll P5: 10.0.19041.7663 P6: 5c984af3 P7: 80270233 P8: 00000000004dc6ec P9: P10: Attached files: \\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WERACE9.tmp.WERInternalMetadata.xml These files may be available here: \\?\C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_9cf6d1870b94b9b4590c0345eb22328a05556_541e3791_e1277b7f-59bd-4f27-9444-9afec6d351d5 Analysis symbol: Rechecking for solution: 0 Report Id: f9c8e2d2-dcef-4342-ae70-97ede4043149 Report Status: 268435456 Hashed bucket: ef680c9cd0f
 EVENTLOG_COUNT=5
@@ -5869,7 +5869,7 @@ Exact observed output for the new test (archive lines 87-91):
 TOOL=test_raise_fail_fast_hook.exe EXIT=0
   FORMATTER_EXPORT=00007ffb97292b20 INSTALLER_EXPORT=00007ffb97293030
   FORMATTER_USED=185 LINE=raise-fail-fast code=0x80270233 flags=0x00000001 n=4 hresult=0x80070490 p0=0xFFFFFFFF80070490 p1=0x0000000000000011 p2=0x0000000000000022 p3=0x0000000000000033 record=00000072455ffb30
-  
+
   RAISE_FAIL_FAST_TEST_EXIT=0
 ```
 
@@ -6914,7 +6914,7 @@ SANDBOX_LAUNCH_PID=10012
 SANDBOX_COMPLETE=True
 SANDBOX_EXIT=0
 LAUNCH_PID=4932
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4248
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -6990,7 +6990,7 @@ Exact observed downstream fail-fast evidence from `sandbox\output\wrp81.log`:
 Exact observed Application Error / Winlogon / WER lines from `sandbox\output\sandbox_summary.txt`:
 
 ```text
-EVENTLOG time=2026-11-24T21:06:41.3520926+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x1344 Faulting application start time: 0x01dd7c57b30ba349 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: a4485265-f36c-4cbb-93ec-7a1ade7a6ee1 Faulting package full name: Faulting package-relative application ID: 
+EVENTLOG time=2026-11-24T21:06:41.3520926+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x1344 Faulting application start time: 0x01dd7c57b30ba349 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: a4485265-f36c-4cbb-93ec-7a1ade7a6ee1 Faulting package full name: Faulting package-relative application ID:
 EVENTLOG time=2026-11-24T21:06:42.2769567+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T21:06:44.4358962+00:00 provider=Windows Error Reporting id=1001 level=Information msg=Fault bucket 1761210173903455171, type 4 Event Name: APPCRASH Response: Not available Cab Id: 0 Problem signature: P1: explorer.exe P2: 6.3.9600.17415 P3: 54503a3a P4: wrp81.dll P5: 0.0.0.0 P6: 00000000 P7: 80270233 P8: 0000000000003190 P9: P10: Attached files: \\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WERAECE.tmp.WERInternalMetadata.xml These files may be available here: \\?\C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_47bd9fc08a9d611da4a9c8ef0cc93ed8f57b11_541e3791_93de4253-4a6b-4d64-8ad7-1cd3546493ea Analysis symbol: Rechecking for solution: 0 Report Id: a4485265-f36c-4cbb-93ec-7a1ade7a6ee1 Report Status: 268435456 Hashed bucket: 5180425a3cc8438938711352665
 WER_FILE_LINE path=C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_47bd9fc08a9d611da4a9c8ef0cc93ed8f57b11_541e3791_93de4253-4a6b-4d64-8ad7-1cd3546493ea\Report.wer line=Sig[6].Name=Exception Code
@@ -7301,7 +7301,7 @@ SANDBOX_LAUNCH_PID=11416
 SANDBOX_COMPLETE=True
 SANDBOX_EXIT=0
 LAUNCH_PID=4988
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4324
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -7373,7 +7373,7 @@ The `hresult=0x80070005` observed in §11 is gone in this run, but the fail-fast
 Exact observed Application Error, Winlogon, and WER lines from `sandbox\output\sandbox_summary.txt`:
 
 ```text
-EVENTLOG time=2026-11-24T21:16:58.9663472+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x137c Faulting application start time: 0x01dd7c5923276c87 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: e56b6f9f-d35b-4bb4-86db-8060ba8293c4 Faulting package full name: Faulting package-relative application ID: 
+EVENTLOG time=2026-11-24T21:16:58.9663472+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x137c Faulting application start time: 0x01dd7c5923276c87 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: e56b6f9f-d35b-4bb4-86db-8060ba8293c4 Faulting package full name: Faulting package-relative application ID:
 EVENTLOG time=2026-11-24T21:16:56.7475930+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T21:16:59.9830824+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T21:17:02.1727634+00:00 provider=Windows Error Reporting id=1001 level=Information msg=Fault bucket 1761210173903455171, type 4 Event Name: APPCRASH Response: Not available Cab Id: 0 Problem signature: P1: explorer.exe P2: 6.3.9600.17415 P3: 54503a3a P4: wrp81.dll P5: 0.0.0.0 P6: 00000000 P7: 80270233 P8: 0000000000003190 P9: P10: Attached files: \\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WERB025.tmp.WERInternalMetadata.xml These files may be available here: \\?\C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_47bd9fc08a9d611da4a9c8ef0cc93ed8f57b11_541e3791_cbbebb8e-4c85-4a0e-a8c4-9acb9527f9d3 Analysis symbol: Rechecking for solution: 0 Report Id: e56b6f9f-d35b-4bb4-86db-8060ba8293c4 Report Status: 268435456 Hashed bucket: 5180425a3cc8438938711352665
@@ -12386,7 +12386,7 @@ COMPUTER=5CDFABB9-FBF8-4
 SANDBOX_EXPLORER_BEFORE=3812
 SANDBOX_EXPLORER_AFTER=
 LAUNCH_PID=4964
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4240
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -12800,7 +12800,7 @@ COMPUTER=5CDFABB9-FBF8-4
 SANDBOX_EXPLORER_BEFORE=4000
 SANDBOX_EXPLORER_AFTER=
 LAUNCH_PID=5000
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4320
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -13501,7 +13501,7 @@ RUN_AT=2026-11-26T22:55:16.0621927+00:00
 USER=WDAGUtilityAccount
 COMPUTER=5CDFABB9-FBF8-4
 LAUNCH_PID=4992
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4356
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
 EXPLORER_PROCESS pid=4764 parent=2704 cmd=explorer.exe
@@ -14937,3 +14937,307 @@ INFERENCE: `E_ACCESSDENIED` originates at the nested acquisition-manager `vtable
 UNKNOWN: why the nested `vtable+0x18` call returns `0x80070005`, the COM object/interface identity behind that vtable, whether the band-14/12/16 `err=5` failures are causally related to the fail-fast, why `ApplicationManager_DesktopShellWindow` logged `err=1400` despite returning a valid HWND, whether genuine Windows 8.1 has the same code, and whether any wrapper change would complete startup.
 
 No behavior fix was applied. No host `explorer.exe` was launched. No Windows 8.1 shell success is claimed.
+
+#### 12.21.17 Offline static/dump resolution of `0x80070005` and hook-vs-fix decision (2026-11-29)
+
+Scope: read-only continuation of the section 12.21.16 evidence. No new Windows Sandbox pass, no `sandbox\output\.sandbox_run_once` clearance, no host `explorer.exe` launch, no build, no hook installation, no behavior fix, no HRESULT/argument/object/COM-identity/exception mutation, no commit, and no push. All conclusions below are from the existing `pid=4988` minidump, existing CDB analysis, the shipped `C:\Windows\System32\ApplicationFrame.dll`, REA/Ghidra static analysis, and the already-captured `wrp81.log`.
+
+**Baseline exact command and observed output.** Command executed before analysis:
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+'STATUS_PORCELAIN_LINES=' + (@(& git -C $root status --porcelain).Count)
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ $h=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash; "$(Split-Path $p -Leaf) SHA256=$h" }
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=0
+REPORT_LINES=14939
+LEDGER_LINES=394
+SECTION_12_21_17_COUNT=0
+LEDGER_208_COUNT=0
+DBG_SOURCE_COUNT=0
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+explorer.exe.4988.dmp SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+cdb_analysis_explorer.exe.4988.txt SHA256=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+ApplicationFrame.dll SHA256=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+```
+
+**Target and module identity.** The logged target `0x00007FFADC74C910` is not in `twinui.pcshell.dll`; it resolves inside `ApplicationFrame.dll`. Exact CDB command `& $cdb '-y' 'C:\Symbols' '-z' $dmp '-c' 'lmvm ApplicationFrame'` observed, among other lines:
+
+```text
+00007ffa`dc720000 00007ffa`dc7c9000   ApplicationFrame   (deferred)
+    Mapped memory image file: C:\Windows\System32\ApplicationFrame.dll
+    Image was built with /Brepro flag.
+    Timestamp:        19AF6D1F (This is a reproducible build file hash, not a timestamp)
+    CheckSum:         000A58C6
+    File version:     10.0.19041.7663
+```
+
+OBSERVED: `0x00007FFADC74C910 - 0x00007FFADC720000 = 0x2C910`; CDB `dps 00007ffa`dc787e18 L6` observed `00007ffa`dc787e30  00007ffa`dc74c910 ApplicationFrame+0x2c910` at vtable slot `+0x18`. The target function starts at `dc74c910`, has its main return at `dc74ca04`, and contains the isolated return stub at `dc74ca11`.
+
+**Raw converter leaf and `HRESULT_FROM_WIN32`.** Exact CDB command used in the final leaf pass:
+
+```powershell
+$cmd='u 00007ffa`dc7642c4 L20; u 00007ffa`dc764e80 L30; u 00007ffa`dc75aabb L30; u 00007ffa`dc75aae0 L20; dps 00007ffa`dc78aff8 L1; dps 00007ffa`dc78ae08 L1'
+& $cdb '-y' 'C:\Symbols' '-z' $dmp '-c' $cmd
+```
+
+Exact key observed output (full transcript: `C:\Users\Ryzen\AppData\Local\Temp\opencode\wrp81_offline_pass10_final_leaf.txt`):
+
+```text
+00007ffa`dc7642db 48ff15166d0200  call    qword ptr [ApplicationFrame!DllGetActivationFactory+0x24a58 (00007ffa`dc78aff8)]
+00007ffa`dc7642e7 85c0            test    eax,eax
+00007ffa`dc7642e9 7535            jne     ApplicationFrame!DllGetClassObject+0x13a00 (00007ffa`dc764320)
+...
+00007ffa`dc764316 e80954fcff      call    ApplicationFrame+0x9724 (00007ffa`dc729724)
+00007ffa`dc76431b b89c020000      mov     eax,29Ch
+00007ffa`dc764320 488b5c2450      mov     rbx,qword ptr [rsp+50h]
+00007ffa`dc76432f c3              ret
+...
+00007ffa`dc764ead e812f4ffff      call    ApplicationFrame!DllGetClassObject+0x139a4 (00007ffa`dc7642c4)
+00007ffa`dc764eb2 8bd8            mov     ebx,eax
+00007ffa`dc764eb4 33c0            xor     eax,eax
+00007ffa`dc764eb6 85db            test    ebx,ebx
+00007ffa`dc764eb8 7e09            jle     ApplicationFrame!DllGetClassObject+0x145a3 (00007ffa`dc764ec3)
+00007ffa`dc764eba 0fb7db          movzx   ebx,bx
+00007ffa`dc764ebd 81cb00000780    or      ebx,80070000h
+00007ffa`dc764eed e88248fcff      call    ApplicationFrame+0x9774 (00007ffa`dc729774)
+00007ffa`dc764ef7 8bc3            mov     eax,ebx
+00007ffa`dc764f0e c3              ret
+00007ffa`dc78aff8  ????????`????????
+00007ffa`dc78ae08  ????????`????????
+```
+
+REA exact call `tools.rea.batch_decompile({addresses:["0x1800442c4"],detail:"summary"})` retained parent `ev_ab37107abd7f6d7b27189f90fe892bcc24dd692094df1e82b70de16fac44b548` and observed:
+
+```text
+DWORD FUN_1800442c4(undefined8 param_1,int param_2,undefined8 param_3)
+{ DVar1 = GetLastError();
+  if (DVar1 == 0) { FUN_180009724(param_1,param_2,param_3,0); DVar1 = 0x29c; }
+  return DVar1; }
+```
+
+REA exact call `tools.rea.batch_decompile({addresses:["0x1800442c4","0x180044e80","0x180009774"],detail:"summary"})` retained parent `ev_a7114f2cfa0670d6ccfe5e56c47acb593c867878fb209538accdb6ecd21b3019` and observed for index 1:
+
+```text
+DWORD FUN_180044e80(undefined8 param_1,int param_2,undefined8 param_3)
+{ DVar1 = FUN_1800442c4(param_1,param_2,param_3);
+  if (0 < (int)DVar1) DVar1 = DVar1 & 0xffff | 0x80070000;
+  FUN_180009774(param_1,param_2,param_3,0);
+  return DVar1; }
+```
+
+OBSERVED: `FUN_1800442c4` returns the raw `GetLastError()` value; `FUN_180044e80` folds a positive Win32 error into the HRESULT form `0x80070000 | error`. The runtime IAT slots are unmapped in the minidump (`????????`), so the import table supplies the identity, not runtime memory: `tools.rea.inspect_pe_imports({path:"C:\\Windows\\System32\\ApplicationFrame.dll"})` observed `api-ms-win-core-errorhandling-l1-1-0.dll!GetLastError` at `iat_rva=438264` (`0x6AFF8`) and `USER32.dll!CreateWindowInBandEx` at `iat_rva=437768` (`0x6AE08`). REA `xrefs({address:"0x18006ae08"})` observed exactly one incoming reference: `["0x18000fea2"]` (evidence `ev_4bd3e5130f2f34697f05ff64624d9368e5d76f31fd7cc30736f07879cdee14fc`).
+
+**Resolved worker path to the window call.** REA exact call `tools.rea.batch_decompile({addresses:["0x180010898","0x18000fe20","0x18002ca20"],detail:"summary"})` retained parent `ev_0c7b59663ce7baa02921541b38e51b9672a05c2cca0010196bd14b3655d287f4`; key observed lines:
+
+```text
+BVar1 = SHCreateThread(FUN_18002a180,local_res20,0x28,FUN_18000fbb0);
+iVar4 = (int)local_res20[1];
+if (iVar4 < 0) { iVar3 = 0x7d; }
+...
+FUN_18000fbb0:
+uVar2 = FUN_18000fc24(param_1 + 4,(longlong *)&local_res8);
+*(int *)(param_1 + 1) = (int)uVar2;
+...
+FUN_18000fc24:
+uVar3 = FUN_180010898(puVar2,*param_2);
+...
+FUN_180010898:
+uVar5 = FUN_18000fe20((longlong)param_1);
+if ((int)uVar5 < 0) { FUN_180008884(unaff_retaddr,0x8e,"pcshell\\shell\\applicationframe\\frame\\lib\\appframe.cpp"); }
+...
+FUN_18000fe20:
+uVar2 = CreateWindowInBandEx(0x200000,L"ApplicationFrameWindow",0,0x80cf0000,0,0,0x80000000,0x80000000,0,0,0x180000000,param_1,1,3);
+*(undefined8 *)(param_1 + 0x18) = uVar2;
+if (*(HWND *)(param_1 + 0x18) == (HWND)0x0) {
+  uVar1 = FUN_180045464(unaff_retaddr,0x478,"pcshell\\shell\\applicationframe\\frame\\lib\\appframe.cpp");
+}
+```
+
+Caller checks observed exactly one caller each: `procedure_callers(0x18000fe20)` → `["0x180010898"]` (`ev_06f727cb4e4138222a40b99cab5946ad37d7488f779a287ea56a21d339bf16d2`); `procedure_callers(0x180010898)` → `["0x18000fc24"]` (`ev_d35bfbaa0d64597ef39f1f93b71afb1f95044e63992cdc204bff24ad17d6b86f`); `procedure_callers(0x18000fc24)` → `["0x18000fbb0"]` (`ev_44801066958561e6a8577db30b77e2f67c436a036ba1e6fcc90ef0e2f3edeb49`). The `SHCreateThread` initializer is `FUN_18000fbb0`, so the returned worker HRESULT is stored in `state[1]` and read back by `FUN_18002ca20`, which returns it to `ApplicationFrame+0x2C910`.
+
+Raw window-failure branch, exact CDB command `u 00007ffa`dc72fe20 L45; dps 00007ffa`dc78ae08 L1` (full transcript `C:\Users\Ryzen\AppData\Local\Temp\opencode\wrp81_offline_pass10_fe20_fixed.txt`) observed:
+
+```text
+00007ffa`dc72fea2 48ff155faf0500  call    qword ptr [ApplicationFrame!DllGetActivationFactory+0x24868 (00007ffa`dc78ae08)]
+00007ffa`dc72fec5 4885c9          test    rcx,rcx
+00007ffa`dc72fec8 0f8444ac0200    je      ApplicationFrame!DllGetClassObject+0xa1f2 (00007ffa`dc75ab12)
+...
+00007ffa`dc75ab12 488b4c2478      mov     rcx,qword ptr [rsp+78h]
+00007ffa`dc75ab17 4c8d05c2270300  lea     r8,[ApplicationFrame!DllGetActivationFactory+0x26d40 (00007ffa`dc78d2e0)]
+00007ffa`dc75ab1e ba78040000      mov     edx,478h
+00007ffa`dc75ab23 e83ca90000      call    ApplicationFrame!DllGetClassObject+0x14b44 (00007ffa`dc765464)
+00007ffa`dc78ae08  ????????`????????
+```
+
+`dc765464` is `ApplicationFrame+0x45464`; exact CDB `u 00007ffa`dc765464 L40` observed `call ApplicationFrame!DllGetClassObject+0x14560 (00007ffa`dc764e80)` followed by `ret`. Thus the null `CreateWindowInBandEx` branch invokes the same `GetLastError → HRESULT_FROM_WIN32` converter proved above.
+
+**Reachability of `+0x2CA11` and the analyzer “does not return” caveat.** Raw `ApplicationFrame+0x2C910` observed `00007ffa`dc74ca04 c3 ret` and the isolated stub `00007ffa`dc74ca11 8b442460 mov eax,dword ptr [rsp+60h] / 00007ffa`dc74ca15 ebe0 jmp 00007ffa`dc74c9f7`. REA `xrefs({address:"0x18002ca11"})` observed exactly one incoming reference, `["0x180038ae0"]` (evidence `ev_0745023e81b5789961a712e330f238ff557f57043766637611e8a480c569d63c`), and `inspect_native_instruction({address:"0x180038ae0"})` observed `LEA RAX,[0x18002ca11]` (evidence `ev_01775002512fb98af1b7d5d1f55f9ae7dc8b943012a5bf42cf8a4c3fc7db798b`). REA batch decompile retained parent `ev_2cfa34d7743d8f697b562bdca5eb2ad3e551bd0e607afbcab8071a41a850cab5` and observed:
+
+```text
+Catch_All_180038abb(...)
+{ uVar1 = FUN_180046d58(*(undefined8 *)(param_2 + 0x58),0x2b,
+                        "pcshell\\shell\\applicationframe\\frame\\lib\\appframemanager.cpp",param_4);
+  *(undefined4 *)(param_2 + 0x60) = uVar1;
+  return &DAT_18002ca11; }
+```
+
+OBSERVED: the isolated `+0x2CA11` is a catch-all resume address, not a normal branch inside `+0x2C910`; its `eax` comes from the exception mapper’s stored HRESULT. INFERENCE: REA/Ghidra’s “does not return” annotations on the WIL reporting helpers are analyzer inferences and must not be treated as proof of non-return, because raw bytes contain reachable `ret` instructions and the wrapper logged a real return from the target. UNKNOWN: the exact exception object and the mapper callback behind `DAT_180087c00`; REA retained parent `ev_aecef1aa65a0346481d89f567771cb1b393bd96174a84653122ac5268548fe87` observed `FUN_180046c70` calling an indirect callback and a fallback `-0x7ff8fdc2` (`0x8007023E`), but no PDB is present to name that callback or the caught exception.
+
+**Runtime values versus static state.** Exact CDB command `db 00000000`02d05400 L40; db 00000000`02e5f620 L40; db 00000000`06571d80 L40; dps 00007ffa`dc787e18 L6; dps 00007ffa`dc78b6b0 L1` observed:
+
+```text
+00000000`02d05400  ?? ?? ?? ?? ?? ?? ?? ??-?? ?? ?? ?? ?? ?? ?? ??  ????????????????
+00000000`02e5f640  05 00 07 80 00 00 00 00-a0 20 8c dc fa 7f 00 00
+00000000`06571d80  ?? ?? ?? ?? ?? ?? ?? ??-?? ?? ?? ?? ?? ?? ?? ??  ????????????????
+00007ffa`dc787e30  00007ffa`dc74c910 ApplicationFrame+0x2c910
+00007ffa`dc78b6b0  00007ffa`dc756730 ApplicationFrame!DllGetClassObject+0x5e10
+```
+
+OBSERVED: `this=0x2D05400` and `arg3=0x6571D80` are unmapped in this minidump; `arg2=0x2E5F620` is partially mapped and contains the bytes `05 00 07 80` at `+0x20`; vtable slot `+0x18` points to the logged target. UNKNOWN: whether that stack copy of `0x80070005` is the returned HRESULT, a WIL parameter, or unrelated shell state. Raw `+0x2C910` shows `arg2` is used as an output pointer (`mov qword ptr [r14],rax` at `dc74c9e8`), so it is not treated as an input proving the cause.
+
+**Why the existing window hook saw no AppFrame call.** `src\dllmain.cpp:1743-1749` logs the direct return of the resolved target and then returns that exact `hr`; therefore the logged `hr=0x80070005` is the target’s return, not a wrapper artifact. `src\com_hooks.cpp:1357-1361` defines `Hooked_CreateWindowInBand`, and `ResolveRealCreateWindowInBand()` at lines 892-913 resolves the literal API name `"CreateWindowInBand"`. Literal search for `CreateWindowInBandEx` in `src` found no matches. REA `xrefs({address:"0x18006ae08"})` proves `ApplicationFrame.dll` imports `USER32.dll!CreateWindowInBandEx` at IAT `0x6AE08` and calls it only from `0x18000FEA2`. This explains OBSERVED zero `scope=appframe` window lines in section 12.21.16: the installed guard covers the non-`Ex` API, while the resolved helper calls the `Ex` variant. It does not make the four logged `err=5` non-AppFrame window calls causally relevant.
+
+**Synthesis with labels.**
+
+- OBSERVED: the nested `vtable+0x18` boundary returned `0x80070005`; the fail-fast parameter remained `ffffffff80070005`; `ApplicationFrame+0x2C910` is the resolved target; `FUN_1800442C4` reads `GetLastError()` and `FUN_180044E80` converts a positive Win32 error to `0x80070000 | error`; `FUN_18000FE20` is the only `CreateWindowInBandEx` caller and its null-HWND branch calls that converter with line `0x478`; the worker HRESULT is returned through `FUN_18002CA20`.
+- INFERENCE: the most parsimonious source of the logged `0x80070005` is `CreateWindowInBandEx(0x200000,L"ApplicationFrameWindow",...,band=3,param=this)` returning `NULL` with last error `5` inside `FUN_18000FE20`; `HRESULT_FROM_WIN32(5)` then propagates unchanged through the worker state to `+0x2C910` and onward to `FailFast_Hr`. The isolated `+0x2CA11` return is a catch-all resume path and is not required to explain the value.
+- UNKNOWN: no runtime observation exists of the `ApplicationFrameWindow` `CreateWindowInBandEx` call’s actual HWND or last-error value; the IAT slots are unmapped in the dump; no PDB names the exception mapper callback; the object/interface behind the vtable, why access would be denied, and whether any behavior change would complete startup remain unproven.
+
+**Recommendation, not implemented.** The next step should be a log-and-forward hook **inside the resolved helper chain**, not a targeted fix: intercept the `USER32.dll!CreateWindowInBandEx` IAT slot in `ApplicationFrame.dll` at RVA `0x6AE08` (runtime base `+0x6AE08`), tag it with `Wrp81AppFrameScopeActive()`, capture class, style, ex-style, band, `lpParam`, returned HWND, and `GetLastError()` immediately after the real call, then forward the unmodified result and preserve the original last error. This is the narrow boundary that can distinguish “window creation failed with error 5” from “concurrent unrelated window failure”; a second optional log-only boundary at `FUN_1800442C4`/`+0x44E80` would record the `GetLastError → HRESULT` conversion. Do not change HRESULTs, arguments, window styles/parents/bands, COM identity, exceptions, or `RaiseFailFastException`, and do not install any fix without new authorization.
+
+**REA hygiene exact commands and observed output.** Before cleanup `binary_session` observed `open=true`, `evidence_records=130`, `unknown_revisions=0`, `unknown_heads=0`, `cleanup_pending=false`. Calls `tools.rea.export_evidence_bundle({path:"C:\\Users\\Ryzen\\AppData\\Local\\Temp\\opencode\\wrp81_offline_pass10_20261129.json",overwrite:true})`, `tools.rea.close_binary({snapshot_path:"C:\\Users\\Ryzen\\AppData\\Local\\Temp\\opencode\\wrp81_offline_pass10_20261129.rea-snapshot",overwrite:true})`, and `tools.rea.reset_investigation({save_path:"C:\\Users\\Ryzen\\AppData\\Local\\Temp\\opencode\\wrp81_offline_pass10_20261129.reset.json",overwrite:true})` observed:
+
+```text
+export: bytes=1821677 records=130 unknowns=0
+close: bytes=1823198 primitive_entries=0 workflow_entries=0 evidence_records=130
+reset: cleared_evidence_records=130 cleared_unknown_revisions=0 cleared_unknown_heads=0 retained_target=false
+after: open=false evidence_records=0 unknown_revisions=0 unknown_heads=0 cleanup_pending=false
+```
+
+File hashes observed:
+
+```text
+wrp81_offline_pass10_20261129.json BYTES=1821677 SHA256=3D0256EBA4A2CD1EBD7B43666830399E41538A458C0E6FDD5CCC9462B545355E
+wrp81_offline_pass10_20261129.rea-snapshot BYTES=1823198 SHA256=1E5093A1F1D7BF161C4873AADA6487BA6DFD905150D0240D3AF9438C89334866
+wrp81_offline_pass10_20261129.reset.json BYTES=1821677 SHA256=3D0256EBA4A2CD1EBD7B43666830399E41538A458C0E6FDD5CCC9462B545355E
+```
+
+**Finalization verification, run while the two placeholder tokens were still present, exact command and observed output.** `PLACEHOLDER_COUNT=2` is expected at this stage (one token in this report and one in the ledger); the post-clearing verification follows.
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+$status=@(& git -C $root status --porcelain)
+'STATUS_PORCELAIN_LINES=' + $status.Count
+'STATUS_PORCELAIN=' + ($status -join ' | ')
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'PLACEHOLDER_COUNT=' + ((Select-String -LiteralPath $report -Pattern 'FINAL_VERIFICATION_PLACEHOLDER' -AllMatches).Count + (Select-String -LiteralPath $ledger -Pattern 'FINAL_VERIFICATION_PLACEHOLDER' -AllMatches).Count)
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ 'HASH ' + (Split-Path $p -Leaf) + '=' + (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+$diff=& git -C $root diff --check 2>&1
+'DIFF_CHECK_EXIT=' + $LASTEXITCODE
+'DIFF_CHECK_OUTPUT=' + ($diff -join ' | ')
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=2
+STATUS_PORCELAIN= M docs/real-target-report.md |  M docs/superpowers/plans/ledger-wrp81.md
+REPORT_LINES=15145
+LEDGER_LINES=396
+SECTION_12_21_17_COUNT=1
+LEDGER_208_COUNT=1
+DBG_SOURCE_COUNT=0
+PLACEHOLDER_COUNT=2
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+HASH explorer.exe.4988.dmp=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+HASH cdb_analysis_explorer.exe.4988.txt=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HASH ApplicationFrame.dll=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+DIFF_CHECK_EXIT=0
+DIFF_CHECK_OUTPUT=
+```
+
+OBSERVED: only the two intended documentation files are modified; artifact hashes and the one-run guard are unchanged; `git diff --check` exited `0` with empty output. The `LF will be replaced by CRLF` warning from the first run was eliminated by normalizing the ledger append to the file's existing CRLF convention before this verification.
+
+**Post-clear verification exact command and observed output.** Run immediately before this block was appended; appending these lines only increases the reported `REPORT_LINES`/`LEDGER_LINES` and leaves every other value unchanged.
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+$status=@(& git -C $root status --porcelain)
+'STATUS_PORCELAIN_LINES=' + $status.Count
+'STATUS_PORCELAIN=' + ($status -join ' | ')
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'PLACEHOLDER_LINE_COUNT=' + ((Select-String -LiteralPath $report -Pattern '^FINAL_VERIFICATION_PLACEHOLDER$' -AllMatches).Count + (Select-String -LiteralPath $ledger -Pattern '^FINAL_VERIFICATION_PLACEHOLDER$' -AllMatches).Count)
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ 'HASH ' + (Split-Path $p -Leaf) + '=' + (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+$diff=& git -C $root diff --check 2>&1
+'DIFF_CHECK_EXIT=' + $LASTEXITCODE
+'DIFF_CHECK_OUTPUT=' + ($diff -join ' | ')
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=2
+STATUS_PORCELAIN= M docs/real-target-report.md |  M docs/superpowers/plans/ledger-wrp81.md
+REPORT_LINES=15195
+LEDGER_LINES=447
+SECTION_12_21_17_COUNT=1
+LEDGER_208_COUNT=1
+DBG_SOURCE_COUNT=0
+PLACEHOLDER_LINE_COUNT=0
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+HASH explorer.exe.4988.dmp=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+HASH cdb_analysis_explorer.exe.4988.txt=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HASH ApplicationFrame.dll=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+DIFF_CHECK_EXIT=0
+DIFF_CHECK_OUTPUT=
+```
+
+OBSERVED: the final documentation-only state has exactly the two intended modified files, one section `12.21.17`, one ledger entry `208`, zero MSVC linker-comment pragmas, zero standalone placeholder tokens, unchanged guard and artifact hashes, and `git diff --check` exit `0` with empty output.

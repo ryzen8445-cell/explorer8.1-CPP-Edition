@@ -392,3 +392,105 @@ Final invariant verification used the plan's exact command and observed `SECTION
 
 207: Cycle 207 delivered the authorized Candidate 0 log-only AppFrame boundary trace; authoritative report is `docs\real-target-report.md` section `12.21.16`. Approved spec `docs/superpowers/specs/2026-11-29-appframe-boundary-logger-design.md`, plan `docs/superpowers/plans/2026-11-29-appframe-boundary-logger.md`, execution ledger `.superpowers\sdd\2026-11-29-appframe-boundary-logger\progress.md`. Task 1 RED `FAIL: missing Wrp81FormatAppFrameBoundaryDiagnostic export`, `APPFRAME_BOUNDARY_TEST_EXIT=1`, `TEST_EXIT=1`; GREEN `APPFRAME_BOUNDARY_EXPORT_OK=1`, `APPFRAME_INSTALL=0 STATE=3 ALL_SITES_UNCHANGED=1`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, commit `277c884`. Task 2 RED `APPFRAME_INSTALL_ACCEPT=0 STATE=3 ALL_SITES_PATCHED=0`, `FAIL: installer rejected all-correct signatures`, `TEST_EXIT=1`; GREEN `APPFRAME_INSTALL_ACCEPT=1 STATE=1 ALL_SITES_PATCHED=1`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, `TEST_EXIT=0`, commit `4012a06`; final local `make clean`/`make wrp81.dll tests`/probe/`git diff --check` all exit 0. Ruling: clean-tree `make all tests` and `make sandbox-payload` fail on absent untracked `settingsyncpolicy.def` and absent root `explorer.exe`; payload was staged with `make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` → `MAKE_SANDBOX_PAYLOAD_ALT3_EXIT=0`, payload DLL hash `6592E311D953C25BE06719A2B9700C11741DE8FB392DBC492DF810F67647F77C`, patched explorer `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`. Ruling: archived prior analysis hash is `90AC88C4BFBF66A431DCEA593D4DD80B712156BE0705C01301FDE52FCC06A42A`, not the plan's stale `EF73B485...`; dump hash matched. Host Explorer PIDs `6364,10824` before and after; guard cleared exactly once. Exactly one Sandbox launch observed `SANDBOX_LAUNCH_PID=12336`, `SANDBOX_COMPLETE=1`, `ANALYZER_EXIT=0`, `HOST_CDB_LAUNCH_COMPLETE=1`; in-VM `LAUNCH_PID=4988`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`; no retry and no host Explorer launch. New dump `explorer.exe.4988.dmp` 4015698 bytes SHA-256 `72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8`; analysis SHA-256 `9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC`. Decisive boundary lines: `+0x1F47EC name=nested159 ... -> hr=0x80070005` and `+0x3B8607 name=CreateFrameWithWrapper ... -> hr=0x80070005`; the other four sites emitted no line. Four `CreateWindowInBand err=5` pairs: `(Worker Window,14)`, `(ApplicationManager_ImmersiveShellWindow,12)`, `(ForegroundStaging,16)` twice; zero `scope=appframe` window lines. Same fail-fast `c0000409`, parameter[1] `ffffffff80070005`, `InitializeViewInfoIfNeeded+0x24b`. OBSERVED/INFERENCE/UNKNOWN and exact commands are in report 12.21.16. No behavior fix, no HRESULT/argument/COM mutation, and no Windows 8.1 shell-success claim.
 
+208: Offline static/dump continuation of cycle 207; authoritative report is `docs\real-target-report.md` section `12.21.17`. No new Sandbox pass, guard clearance, host Explorer launch, build, hook install, fix, HRESULT/argument/object/COM-identity/exception mutation, commit, or push. Exact baseline command (PowerShell block in report 12.21.17) observed `HEAD=37c3e6a`, `STATUS_PORCELAIN_LINES=0`, `REPORT_LINES=14939`, `LEDGER_LINES=394`, `SECTION_12_21_17_COUNT=0`, `LEDGER_208_COUNT=0`, `DBG_SOURCE_COUNT=0`, `GUARD_EXISTS=True`, `GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00`, dump SHA-256 `72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8`, analysis SHA-256 `9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC`, `ApplicationFrame.dll` SHA-256 `F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326`. OBSERVED: logged target `0x00007FFADC74C910` resolves to `ApplicationFrame+0x2C910` (module base `00007ffa`dc720000`, CDB `lmvm ApplicationFrame` observed version `10.0.19041.7663`, `/Brepro`, timestamp `19AF6D1F`, checksum `000A58C6`); vtable `00007ffa`dc787e18` slot `+0x18` points to that target. Exact CDB command `u 00007ffa`dc7642c4 L20; u 00007ffa`dc764e80 L30; u 00007ffa`dc75aabb L30; u 00007ffa`dc75aae0 L20; dps 00007ffa`dc78aff8 L1; dps 00007ffa`dc78ae08 L1` observed `call qword ptr [00007ffa`dc78aff8]` in `FUN_1800442C4`, `or ebx,80070000h` in `FUN_180044E80`, and both runtime IAT slots as `????????\`????????`. REA `batch_decompile` parents `ev_ab37107abd7f6d7b27189f90fe892bcc24dd692094df1e82b70de16fac44b548` and `ev_a7114f2cfa0670d6ccfe5e56c47acb593c867878fb209538accdb6ecd21b3019` observed `DVar1 = GetLastError();` then `DVar1 = DVar1 & 0xffff | 0x80070000`. `inspect_pe_imports` observed `GetLastError` at IAT `0x6AFF8` and `USER32.dll!CreateWindowInBandEx` at IAT `0x6AE08`; `xrefs(0x18006ae08)` observed exactly `["0x18000fea2"]`. REA parents `ev_0c7b59663ce7baa02921541b38e51b9672a05c2cca0010196bd14b3655d287f4`, `ev_4036d1d50fb662bcfbd91369ed90654e0cad67745011c1bd1995020b5d6ce751`, and `ev_cf677dd1a4c97f9df86405873238392d4aa2e5864485e4da670c6e84ce81675e` resolved the chain `+0x2C910 → FUN_18002CA20 → SHCreateThread(FUN_18002A180,state,0x28,FUN_18000FBB0) → FUN_18000FC24 → FUN_180010898 → FUN_18000FE20 → CreateWindowInBandEx(0x200000,L"ApplicationFrameWindow",0,0x80cf0000,0,0,0x80000000,0x80000000,0,0,0x180000000,param_1,1,3)`, with its null-HWND branch calling `FUN_180045464(...,0x478,appframe.cpp)`. Raw CDB observed `dc72fec8 je dc75ab12`, `dc75ab1e mov edx,478h`, `dc75ab23 call dc765464`, and `dc765464 call dc764e80`. OBSERVED: `xrefs(0x18002ca11)` returned only `["0x180038ae0"]`, whose instruction is `LEA RAX,[0x18002ca11]` and whose catch-all stores the mapper HRESULT at the same stack slot; raw bytes at `dc74ca04` contain `ret`, so Ghidra “does not return” annotations are analyzer inferences, not proof. Literal `CreateWindowInBandEx` search in `src` found no matches; `src\com_hooks.cpp:1357-1361` hooks only `CreateWindowInBand`, explaining zero `scope=appframe` window lines. INFERENCE: `0x80070005` most likely originates from `HRESULT_FROM_WIN32(5)` after `ApplicationFrameWindow`/band-3 `CreateWindowInBandEx` returns NULL, propagated unchanged through worker state to the logged boundary; the catch-all path is a separate resume mechanism and not required to explain the value. UNKNOWN: the actual runtime HWND/last-error at that call, the vtable/interface identity, the exception-mapper callback behind `DAT_180087c00`, and whether any behavior change would complete startup. Recommendation (not implemented): next step is a log-and-forward hook at `USER32.dll!CreateWindowInBandEx` IAT RVA `0x6AE08` in `ApplicationFrame.dll`, with `Wrp81AppFrameScopeActive()` tagging and unchanged forwarding; do not implement a targeted fix or mutate HRESULT/arguments/window state/COM identity/exceptions. REA hygiene observed `binary_session open=true evidence_records=130 unknown_revisions=0 unknown_heads=0 cleanup_pending=false`; `export_evidence_bundle` `bytes=1821677 records=130 unknowns=0` SHA-256 `3D0256EBA4A2CD1EBD7B43666830399E41538A458C0E6FDD5CCC9462B545355E`; `close_binary` `bytes=1823198 primitive_entries=0 workflow_entries=0 evidence_records=130` SHA-256 `1E5093A1F1D7BF161C4873AADA6487BA6DFD905150D0240D3AF9438C89334866`; `reset_investigation` `cleared_evidence_records=130 cleared_unknown_revisions=0 cleared_unknown_heads=0 retained_target=false` with saved bundle SHA-256 `3D0256EBA4A2CD1EBD7B43666830399E41538A458C0E6FDD5CCC9462B545355E`; final `binary_session open=false evidence_records=0 unknown_revisions=0 unknown_heads=0 cleanup_pending=false`.
+**Finalization verification, run while the two placeholder tokens were still present, exact command and observed output.** `PLACEHOLDER_COUNT=2` is expected at this stage (one token in the report and one in this ledger); the post-clearing verification follows.
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+$status=@(& git -C $root status --porcelain)
+'STATUS_PORCELAIN_LINES=' + $status.Count
+'STATUS_PORCELAIN=' + ($status -join ' | ')
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'PLACEHOLDER_COUNT=' + ((Select-String -LiteralPath $report -Pattern 'FINAL_VERIFICATION_PLACEHOLDER' -AllMatches).Count + (Select-String -LiteralPath $ledger -Pattern 'FINAL_VERIFICATION_PLACEHOLDER' -AllMatches).Count)
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ 'HASH ' + (Split-Path $p -Leaf) + '=' + (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+$diff=& git -C $root diff --check 2>&1
+'DIFF_CHECK_EXIT=' + $LASTEXITCODE
+'DIFF_CHECK_OUTPUT=' + ($diff -join ' | ')
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=2
+STATUS_PORCELAIN= M docs/real-target-report.md |  M docs/superpowers/plans/ledger-wrp81.md
+REPORT_LINES=15145
+LEDGER_LINES=396
+SECTION_12_21_17_COUNT=1
+LEDGER_208_COUNT=1
+DBG_SOURCE_COUNT=0
+PLACEHOLDER_COUNT=2
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+HASH explorer.exe.4988.dmp=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+HASH cdb_analysis_explorer.exe.4988.txt=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HASH ApplicationFrame.dll=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+DIFF_CHECK_EXIT=0
+DIFF_CHECK_OUTPUT=
+```
+
+OBSERVED: only the two intended documentation files are modified; artifact hashes and the one-run guard are unchanged; `git diff --check` exited `0` with empty output. The `LF will be replaced by CRLF` warning from the first run was eliminated by normalizing the ledger append to the file's existing CRLF convention before this verification.
+
+
+**Post-clear verification exact command and observed output.** Run immediately before this block was appended; appending these lines only increases the reported `REPORT_LINES`/`LEDGER_LINES` and leaves every other value unchanged.
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+$status=@(& git -C $root status --porcelain)
+'STATUS_PORCELAIN_LINES=' + $status.Count
+'STATUS_PORCELAIN=' + ($status -join ' | ')
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'PLACEHOLDER_LINE_COUNT=' + ((Select-String -LiteralPath $report -Pattern '^FINAL_VERIFICATION_PLACEHOLDER$' -AllMatches).Count + (Select-String -LiteralPath $ledger -Pattern '^FINAL_VERIFICATION_PLACEHOLDER$' -AllMatches).Count)
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ 'HASH ' + (Split-Path $p -Leaf) + '=' + (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+$diff=& git -C $root diff --check 2>&1
+'DIFF_CHECK_EXIT=' + $LASTEXITCODE
+'DIFF_CHECK_OUTPUT=' + ($diff -join ' | ')
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=2
+STATUS_PORCELAIN= M docs/real-target-report.md |  M docs/superpowers/plans/ledger-wrp81.md
+REPORT_LINES=15195
+LEDGER_LINES=447
+SECTION_12_21_17_COUNT=1
+LEDGER_208_COUNT=1
+DBG_SOURCE_COUNT=0
+PLACEHOLDER_LINE_COUNT=0
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+HASH explorer.exe.4988.dmp=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+HASH cdb_analysis_explorer.exe.4988.txt=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HASH ApplicationFrame.dll=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+DIFF_CHECK_EXIT=0
+DIFF_CHECK_OUTPUT=
+```
+
+OBSERVED: the final documentation-only state has exactly the two intended modified files, one section `12.21.17`, one ledger entry `208`, zero MSVC linker-comment pragmas, zero standalone placeholder tokens, unchanged guard and artifact hashes, and `git diff --check` exit `0` with empty output.
+
