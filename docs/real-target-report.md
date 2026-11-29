@@ -14854,3 +14854,86 @@ Exact observed lines: `CDB_PATH=...\amd64\cdb.exe`, `CDB_DUMP_COUNT=1`, `CDB_LAU
 Final wiring test observed `PASS cdb dump wiring`, `TEST_EXIT=0`; parse counts for test, analyzer, and launcher all `0`.
 
 No Windows 8.1 shell success is claimed.
+
+#### 12.21.16 Log-only AppFrame boundary HRESULT trace with one disposable Sandbox run (2026-11-29)
+
+Scope: Candidate 0 from section 12.21.15 — narrow log-and-forward diagnostics only. No HRESULT, argument, object, COM identity, vtable, `FailFast_Hr`, or `RaiseFailFastException` was mutated or suppressed. Exactly one disposable Sandbox pass was authorized and performed. Spec: `docs/superpowers/specs/2026-11-29-appframe-boundary-logger-design.md`; plan: `docs/superpowers/plans/2026-11-29-appframe-boundary-logger.md`; execution ledger: `.superpowers\sdd\2026-11-29-appframe-boundary-logger\progress.md`.
+
+**Local TDD evidence (no target execution).** Task 1 RED after `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' wrp81.dll` observed `FAIL: missing Wrp81FormatAppFrameBoundaryDiagnostic export`, `APPFRAME_BOUNDARY_TEST_EXIT=1`, `TEST_EXIT=1`. Task 1 GREEN after `make tests` observed `APPFRAME_BOUNDARY_EXPORT_OK=1`, formatter line `... name=CreateFrameWithWrapper ... -> hr=0x80070005`, `APPFRAME_INSTALL=0 STATE=3 ALL_SITES_UNCHANGED=1`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, `APPFRAME_TEST_EXIT=0`, `MAKE_TESTS_EXIT=0`. Task 2 RED observed `APPFRAME_INSTALL_ACCEPT=0 STATE=3 ALL_SITES_PATCHED=0`, `FAIL: installer rejected all-correct signatures`, `APPFRAME_BOUNDARY_TEST_EXIT=1`, `TEST_EXIT=1`. Task 2 GREEN observed `APPFRAME_INSTALL=0 STATE=3 ALL_SITES_UNCHANGED=1`, `APPFRAME_INSTALL_ACCEPT=1 STATE=1 ALL_SITES_PATCHED=1`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, `TEST_EXIT=0`. Final local verification command `make clean; make wrp81.dll tests; tools\test_appframe_boundary_probe.exe; git diff --check` observed `CLEAN_EXIT=0`, `BUILD_EXIT=0`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, `TEST_EXIT=0`, `DIFF_CHECK_EXIT=0`.
+
+**Ruling: plain `make all tests` and plain `make sandbox-payload` are unusable in a clean tree.** Exact command `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' all tests` observed `make: *** No rule to make target 'settingsyncpolicy.def', needed by 'settingsyncpolicy.dll'. Stop.`, `BUILD_EXIT=2`; plain `sandbox-payload` observed `make: *** No rule to make target 'explorer.exe', needed by 'explorer_wrp.exe'.  Stop.`, `MAKE_SANDBOX_PAYLOAD_EXIT=2`. `settingsyncpolicy.def` is untracked and absent; no root `explorer.exe` is tracked. The payload prerequisites were replicated from tracked `WIN81SHELL CPP EDITION\explorer.exe` and the existing `sandbox\payload\settingsyncpolicy.dll` (not from any forbidden source), then the exact command `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` observed:
+
+```text
+PATCH: TLS_PATCH=OK tls_rva=0x282E0 callbacks_rva=0x35000 callbacks_va=0x37A8A5000
+PATCH: FORCE_INTEGRITY old=0xC1C0 new=0xC140 cleared=1
+PATCH: IMPORT_PATCH=OK descriptors=69 new_section_rva=0x261000 file_offset=0x262C00 raw_size=0x600 output=explorer_wrp.exe
+PATCH: ALL_OK
+... copy /Y dist\explorer.exe sandbox\payload\explorer.exe ... 1 file(s) copied.
+... copy /Y dist\wrp81.dll sandbox\payload\wrp81.dll ... 1 file(s) copied.
+... copy /Y dist\settingsyncpolicy.dll sandbox\payload\settingsyncpolicy.dll ... 1 file(s) copied.
+MAKE_SANDBOX_PAYLOAD_ALT3_EXIT=0
+PAYLOAD_WRP81_HASH=6592E311D953C25BE06719A2B9700C11741DE8FB392DBC492DF810F67647F77C
+PAYLOAD_EXPLORER_HASH=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030
+```
+
+`BEFORE_HASH=771C36362DC6E8E40BD5D545B3CDCFCE6FC479EDEFD862D8F84954F1C6A51408`; payload `wrp81.dll` changed as required.
+
+**Archive of prior authoritative evidence.** Exact command created `sandbox\prior_2026-11-29` and copied the prior dump, analysis, log, and summary; `Get-FileHash` observed:
+
+```text
+explorer.exe.5048.dmp 3979273 4E53F512FF801BA821FEA65F008D4627D6C1C79F502126FF269F7FEBE6A0BACE
+cdb_analysis_explorer.exe.5048.txt 45294 90AC88C4BFBF66A431DCEA593D4DD80B712156BE0705C01301FDE52FCC06A42A
+wrp81.log 339939 4D127B047CCCE5DFDC763308FD6A790238C8790B996DBD67F67D818773B361BA
+sandbox_summary.txt 39176 AA4098E5556816CAB261372A2784729C9C83D95F63FA2A2D3ABD00A97F7072FD
+```
+
+Ruling: the archived dump hash matched the plan's expected value; the actual archived analysis hash was `90AC88C4...`, **not** the plan's stale expectation `EF73B4850EDA904175C514DD81951478F58B658BE5314CA7F61D8664F3347599`. Bytes were copied verbatim and the actual hash recorded; no evidence was rewritten.
+
+**Guard and single run.** Exact commands `Get-Process -Name explorer ...` then `Remove-Item -LiteralPath sandbox\output\.sandbox_run_once -Force` then `Test-Path` observed `HOST_EXPLORER_BEFORE=6364,10824`, `GUARD_BEFORE=True`, `GUARD_AFTER_REMOVE=False`. Exactly one launch, exact command `& .\sandbox\run_sandbox_with_cdb.ps1`, observed:
+
+```text
+SANDBOX_LAUNCH_PID=12336
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+ANALYZER_EXIT=0
+HOST_CDB_ATTEMPT_COMPLETE=1
+HOST_CDB_LAUNCH_COMPLETE=1
+CDB_DUMP_COUNT=1
+CDB_DUMP_PATH=...\sandbox\output\dumps\explorer.exe.4988.dmp
+CDB_DUMP_BYTES=4015698
+CDB_ANALYSIS_PATH=...\sandbox\output\cdb_analysis_explorer.exe.4988.txt
+```
+
+In-VM summary observed `LAUNCH_PID=4988`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`. There was no second launch, no retry, and no host `explorer.exe` launch.
+
+**Post-run facts.** Host PIDs after the run were `HOST_EXPLORER_AFTER=6364,10824` (unchanged); guard `GUARD_AFTER_RUN=True` with marker `SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00`. New evidence hashes: dump `explorer.exe.4988.dmp` 4015698 bytes SHA-256 `72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8`; analysis `cdb_analysis_explorer.exe.4988.txt` 44792 bytes SHA-256 `9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC`. Ruling: all `sandbox/` artifacts are gitignored (`git check-ignore -v` reported `.gitignore:27:sandbox/`); per the plan they were reported by exact path/hash rather than force-added.
+
+**Boundary HRESULTs (verbatim from `sandbox\output\wrp81.log`, tid=5028).** Installation line: `[pid=4988 tid=5052] wrp81: appframe-boundary probe installed sites=6 state=1`. Only two of the six instrumented boundaries executed before the fail-fast:
+
+```text
+[pid=4988 tid=5028] wrp81: appframe-boundary site=twinui.pcshell.dll+0x1F47EC name=nested159 this=0x0000000002D05400 arg2=0x0000000002E5F620 arg3=0x0000000006571D80 vtable=0x00007FFADC787E18 target=0x00007FFADC74C910 -> hr=0x80070005
+[pid=4988 tid=5028] wrp81: appframe-boundary site=twinui.pcshell.dll+0x3B8607 name=CreateFrameWithWrapper this=0x0000000006461E80 arg2=0x0000000002E5F750 arg3=0x0000000006571D80 vtable=0x00007FFADCD6B0B0 target=0x00007FFADCA547B0 -> hr=0x80070005
+```
+
+Sites `+0x1F4844` (nested160), `+0x3B8653` (`FrameWrapper::GetFrame`), `+0x3B8678` (`CApplicationFrameWrapper::GetFrameWindow`), and `+0x3B8719` (`FrameWrapper::SetShellCloak`) produced **no line**. `scope=appframe` window lines = 0; `guard CreateWindowExW` lines = 0.
+
+**`CreateWindowInBand` failures (verbatim).** Four `err=5` calls were logged, none with the ` scope=appframe` tag:
+
+```text
+[pid=4988 tid=4992] wrp81: guard CreateWindowInBand class=Worker Window name=(null) style=0x80000000 ex=0x00000008 band=14 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ff6be840000 lpParam=000000000107f930 -> 0000000000000000 err=5
+[pid=4988 tid=5104] wrp81: guard CreateWindowInBand class=ApplicationManager_ImmersiveShellWindow name=(null) style=0x80000000 ex=0x08200000 band=12 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ffadc860000 lpParam=00000000034a45a8 -> 0000000000000000 err=5
+[pid=4988 tid=5104] wrp81: guard CreateWindowInBand class=ForegroundStaging name=(null) style=0x80000000 ex=0x08200088 band=16 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ffadc860000 lpParam=00000000034c3fe0 -> 0000000000000000 err=5
+[pid=4988 tid=3872] wrp81: guard CreateWindowInBand class=ForegroundStaging name=(null) style=0x80000000 ex=0x08200088 band=16 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ffadc860000 lpParam=00000000065c4440 -> 0000000000000000 err=5
+```
+
+A fifth, successful call was `class=ApplicationManager_DesktopShellWindow band=1 -> 0000000000020168 err=1400` (tid=5104). The `(class, band, err)` pairs with `err=5` are therefore `(Worker Window, 14, 5)`, `(ApplicationManager_ImmersiveShellWindow, 12, 5)`, and `(ForegroundStaging, 16, 5)` twice.
+
+**New minidump analysis (verbatim key lines).** `CDB_ANALYSIS ExceptionAddress: 00007ffadcc1b81f (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x000000000000024b)`, `ExceptionCode: c0000409`, `NumberParameters: 3`, `Parameter[0]: 0000000000000007`, `Parameter[1]: ffffffff80070005`, `Parameter[2]: 0000000000000b03`, `Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT`, `STACK_COMMAND: ~3s; .ecxr ; kb`, stack `FailFast_Hr+0x29` → `InitializeViewInfoIfNeeded+0x24b` → `<lambda_536d29ca497f1a4a88268fb5f9ff4d76>::operator()+0xd8` → `SHCore!WorkThreadManager::CThread::ThreadProc+0xf5`, `FAILURE_BUCKET_ID=FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException`.
+
+OBSERVED: the log-only probe installed at all six sites; the nested `vtable+0x18` call at `+0x1F47EC` returned `0x80070005`; `FrameFactory::CreateFrameWithWrapper` at `+0x3B8607` returned `0x80070005`; the fail-fast still occurred with the identical `0x80070005` WIL parameter and the same `InitializeViewInfoIfNeeded+0x24b` address; four `CreateWindowInBand` calls returned `NULL` with `GetLastError()==5`, but none carried the AppFrame scope tag.
+
+INFERENCE: `E_ACCESSDENIED` originates at the nested acquisition-manager `vtable+0x18` call and propagates unchanged through `CreateFrameWithWrapper` to `FailFast_Hr`; the later GetFrame/GetFrameWindow/SetShellCloak boundaries were never reached, so the failure occurs before frame-window acquisition or cloak handling. The `err=5` window failures are concurrent shell-startup activity on other threads, not calls made inside the instrumented AppFrame boundaries (zero `scope=appframe` window lines).
+
+UNKNOWN: why the nested `vtable+0x18` call returns `0x80070005`, the COM object/interface identity behind that vtable, whether the band-14/12/16 `err=5` failures are causally related to the fail-fast, why `ApplicationManager_DesktopShellWindow` logged `err=1400` despite returning a valid HWND, whether genuine Windows 8.1 has the same code, and whether any wrapper change would complete startup.
+
+No behavior fix was applied. No host `explorer.exe` was launched. No Windows 8.1 shell success is claimed.
