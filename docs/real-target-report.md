@@ -15427,3 +15427,138 @@ There is no new dump path or SHA-256. There are no `CreateWindowInBandEx` lines 
 | Live `GetLastError()` | UNKNOWN |
 
 OBSERVED: exactly one Sandbox launch was recorded (`SANDBOX_LAUNCH_PID=22976`), the archived prior dump/log/analysis hashes are unchanged, the guard blocks a second launch, and no host Explorer launch or Windows Sandbox process remained. INFERENCE: the wrapper's 120-second tool deadline terminated the host harness before it could observe `RUN_COMPLETE=1` or run the analyzer, so the one authorized pass yielded no trace or dump. UNKNOWN: every live `CreateWindowInBandEx` argument, result, error, thread, scope, and hook-install outcome. No fix was implemented and no Windows 8.1 shell success is claimed.
+#### 12.21.19 Clean 300-second Sandbox pass, offline analyzer, and ApplicationFrame IAT pin refusal (2026-11-29)
+
+This follow-up to section `12.21.18` was authorized by a three-part request: (1) check whether the terminated 120-second run (`PID 22976`, commit `2d617ed`) had landed valid output and, if so, run the offline analyzer without launching Sandbox; (2) if no valid output existed, clear `.sandbox_run_once`, run exactly one disposable Sandbox pass with a 300-second timeout, restore the guard, and log this section plus ledger `210`; and (3) safely clean old/redundant generated dumps and temp artifacts without touching installed games or game launchers. No Windows 8.1 shell success is claimed.
+
+**Step 1 - on-disk check of the terminated run.** Exact inspection command inspected `sandbox\output\` recursively, the host launch log, and process state. Exact observed output:
+
+```text
+HEAD=2d617ed
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+.sandbox_run_once
+cdb_commands.txt
+host_cdb_launch.log
+prior_2026-11-29T184500Z\cdb_analysis_explorer.exe.4988.txt
+prior_2026-11-29T184500Z\explorer.exe.4988.dmp
+prior_2026-11-29T184500Z\host_cdb_launch.log
+prior_2026-11-29T184500Z\prior_guard.txt
+PID=22976 NOT_RUNNING
+WINDOWS_SANDBOX_PROCESS_COUNT=0
+```
+
+No `wrp81.log`, `sandbox_summary.txt`, `cdb_analysis_*.txt`, or new `.dmp` from `PID 22976` existed. The conditions of step 2 therefore applied; there was no valid late output to analyze.
+
+**Step 2 - one 300-second Sandbox pass.** The authoritative harness `sandbox\run_sandbox_with_cdb.ps1` was copied to a temporary `sandbox\run_sandbox_with_cdb_300.ps1` with its single literal `$deadlineSeconds = 1200` changed to `$deadlineSeconds = 300`; no other harness logic was altered. The wrapper was launched with a 600-second tool deadline so it could not be killed before the harness completed and restored the guard. Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\task8-run-once-300.ps1
+```
+
+Exact authoritative observed output:
+
+```text
+HEAD=2d617ed
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+HARNESS_DEADLINE_SECONDS=300
+GUARD_REMOVED=1
+GUARD_ABSENT=1
+PRELAUNCH_UTC=2026-11-29T18:18:04.1510764+00:00
+HARNESS_INVOCATION_COUNT=1
+HOST_EXPLORER_PIDS_BEFORE=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+SANDBOX_LAUNCH_PID=19720
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+CDB_DUMP_COUNT=1
+CDB_ANALYSIS_BEGIN
+CDB_DUMP_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4216.dmp
+CDB_DUMP_BYTES=4066113
+CDB_OUTPUT_LINES=1001
+CDB_EXIT=0
+CDB_ANALYSIS_END
+CDB_ANALYSIS_SUCCESS=1
+ANALYZER_EXIT=0
+HOST_CDB_ATTEMPT_COMPLETE=1
+HOST_CDB_LAUNCH_COMPLETE=1
+HARNESS_EXIT=0
+GUARD_AFTER_HARNESS=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:18:04.2305762+00:00
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:18:51.3564064+00:00
+TEMP_HARNESS_DELETED=1
+HOST_EXPLORER_PIDS_AFTER=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+```
+
+Exact `sandbox_summary.txt` key lines from the same pass:
+
+```text
+LAUNCH_PID=4216
+TARGET_EXITED=1 EXIT_CODE=0x000005BB
+RUN_COMPLETE=1
+CDB_DUMP_COUNT=1
+```
+
+Exact new artifact SHA-256 values after the pass:
+
+```text
+sandbox\output\dumps\explorer.exe.4216.dmp SHA256=714FFC5415C401EE277E951B6618D50ABFD794A57DA8543BD0E46206AA2A6F18
+sandbox\output\cdb_analysis_explorer.exe.4216.txt SHA256=3291FC2D09FEEE91C352CF4728C6A107198BAEB55304467D10F1DD5325C4FCE5
+sandbox\output\wrp81.log SHA256=AAF6D83E1FE1991C0D2DA7508EADDD78A24410320843E7103EC0377C0D8522AD
+sandbox\output\sandbox_summary.txt SHA256=9A15690ECCC4ED221282053BE728FBDECC6EFDD79B1152FEB53544E5196E17FB
+sandbox\output\prior_2026-11-29T184500Z\explorer.exe.4988.dmp SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+```
+
+**Offline analyzer rerun (no Sandbox launch).** Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\analyze_cdb_dumps.ps1
+```
+
+Exact observed output (key lines):
+
+```text
+CDB_DUMP_COUNT=1
+CDB_COMMAND_ANALYZE=1 !analyze -v
+CDB_DUMP_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4216.dmp
+CDB_ANALYSIS_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\cdb_analysis_explorer.exe.4216.txt
+CDB_ANALYSIS Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+CDB_ANALYSIS MODULE_NAME: twinui_pcshell
+CDB_ANALYSIS IMAGE_NAME: twinui.pcshell.dll
+CDB_ANALYSIS FAILURE_BUCKET_ID: FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException
+CDB_ANALYSIS r9=0000000000000000
+CDB_ANALYSIS twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24b
+CDB_ANALYSIS_SUCCESS=1
+ANALYZER_EXIT=0
+```
+
+**Live ApplicationFrame result.** The only ApplicationFrame hook lines in the new `wrp81.log` are:
+
+```text
+349: [pid=4216 tid=4684] wrp81: loader notification applicationframe.dll
+350: [pid=4216 tid=4684] wrp81: ApplicationFrame CreateWindowInBandEx IAT hook FAILED rva=0x6AD10 expected=0x6AE08
+```
+
+Observed counts: `ApplicationFrame CreateWindowInBandEx tid=` call lines = `0`; ApplicationFrame IAT hook install lines = `1` (the failure above). Read-only PE import inspection of `C:\Windows\System32\ApplicationFrame.dll` observed:
+
+```text
+DESCRIPTOR index=51 dll=USER32.dll lookup=0x084738 first=0x06AD10
+  IMPORT name=CreateWindowInBandEx first_slot=0x06AE08
+```
+
+Root cause, from `src\dllmain.cpp` line 344: on a name match the locator returns `descriptor->FirstThunk`, which is the descriptor's first-slot base `0x6AD10`, instead of the matched entry's slot address `descriptor->FirstThunk + index * sizeof(IMAGE_THUNK_DATA)` = `0x6AE08`. The synthetic PE in `tools\test_applicationframe_iat_hook.cpp` places `CreateWindowInBandEx` as the first import, so there `FirstThunk` equals the slot and the test observed `DISCOVERED_RVA=0x6AE08`. The `slotRva != 0x6AE08` guard therefore refused to patch on the live module, which is fail-closed and wrote no wrong slot; it did not install the diagnostic hook.
+
+| Field | Result |
+| --- | --- |
+| Live install state succeeded | NO - observed FAILED; guard refused the patch |
+| Live locator output | `rva=0x6AD10`, expected `0x6AE08` (descriptor base, not slot) |
+| Live class / window name | UNKNOWN - no hook call was logged |
+| Live band / style / ex-style / geometry | UNKNOWN - no hook call was logged |
+| Live `tid` and `Wrp81AppFrameScopeActive()` scope `0` | UNKNOWN - no hook call was logged |
+| Live returned `HWND` | UNKNOWN - no hook call was logged |
+| Live `GetLastError()` | UNKNOWN - no hook call was logged |
+
+**Step 3 - cleanup.** Only generated repo/temp artifacts were removed; no installed game or launcher path was touched. Exact deleted items: repo-root `distexplorer.exe`, `distexplorer.exe.local`, `distexplorer_wrp.exe`, `distsettingsyncpolicy.dll`, `distwrp81.dll`, `sandboxpayloadexplorer.exe`, `sandboxpayloadsettingsyncpolicy.dll`, `sandboxpayloadwrp81.dll`, and root `wrp81.log` (7456 bytes); plus `C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime` (243 entries). Current primary build outputs `explorer_wrp.exe`, `settingsyncpolicy.dll`, and `wrp81.dll` in the repo root were retained because they are the current `make` outputs, not stale copies. All captured evidence under `sandbox\output\` was retained.
+
+OBSERVED: exactly one disposable Sandbox pass was launched (`SANDBOX_LAUNCH_PID=19720`, guest `LAUNCH_PID=4216`) with `SANDBOX_COMPLETE=1`, `RUN_COMPLETE=1`, `ANALYZER_EXIT=0`, and `CDB_ANALYSIS_SUCCESS=1`; the guard was restored and the host Explorer PIDs were unchanged. INFERENCE: the 300-second timeout removed the termination that prevented section `12.21.18` from capturing output, but the diagnostic hook itself did not install because the live locator returned the `USER32.dll` descriptor base rather than the `CreateWindowInBandEx` slot. UNKNOWN: every live `CreateWindowInBandEx` argument, result, error, thread, and scope, because no hook call was logged. No fix, no retry beyond the single authorized 300-second pass, no Windows 8.1 shell-success claim, and no push.
