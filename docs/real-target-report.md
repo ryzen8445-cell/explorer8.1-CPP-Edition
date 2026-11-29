@@ -15734,3 +15734,260 @@ HOST_LOG_LAUNCH_LINE_COUNT=1
 ```
 
 INFERENCE: correcting the slot RVA calculation allowed the fail-closed pin to match in the live guest, so the diagnostic now observes the call it was designed to log. UNKNOWN: why only one call was observed before the fail-fast, and whether additional calls would use the same band/style values; no further Sandbox launch was performed. No behavioral fix, no retry, no Windows 8.1 shell-success claim, and no push.
+
+#### 12.21.21 Direct `cdb.exe` dump pass: `FrameWrapper::SetWindowBand` is the observed failing boundary (2026-11-29)
+
+This section follows `12.21.20` but uses **no Sandbox launch**. The only actions were direct, read-only `cdb.exe` passes over `sandbox\output\dumps\explorer.exe.4928.dmp` and disassembly of the on-disk modules. No code, payload, guard, or hook was changed. No Windows 8.1 shell-success claim is made.
+
+**Authoritative inputs and exact hashes.** Exact command:
+
+```powershell
+Get-FileHash -Algorithm SHA256 'sandbox\output\dumps\explorer.exe.4928.dmp','C:\Windows\System32\ApplicationFrame.dll','C:\Windows\System32\twinui.pcshell.dll' | ForEach-Object { "$($_.Path) SHA256=$($_.Hash)" }
+```
+
+Exact observed output:
+
+```text
+C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4928.dmp SHA256=3D9EBBFFED6C65107478703BFE183663EBF078B20D578A54FFA3AB508C965E3C
+C:\Windows\System32\ApplicationFrame.dll SHA256=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+C:\Windows\System32\twinui.pcshell.dll SHA256=5B741C5BC9B0A74EFAA19A292573BCAAD570E5532A63B0082E93FAB4E1D12142
+```
+
+**Exact CDB invocation template.** Every pass below used the copied runtime because the AppX `cdb.exe` path failed with `Access is denied`. Exact form:
+
+```powershell
+& 'C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime\cdb.exe' `
+  '-y' 'srv*C:\Symbols*https://msdl.microsoft.com/download/symbols' `
+  '-z' 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4928.dmp' `
+  '-cf' '<one of the .txt scripts listed below>'
+```
+
+Full transcripts are retained under `.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\`: `cdb_task11_stack_output.txt`, `cdb_task11_thread37_output.txt`, `cdb_task11_disasm1_output.txt`, `cdb_task11_disasm2_output.txt`, `cdb_task11_disasm3_output.txt`, `cdb_task11_disasm4_output.txt`, `cdb_task11_disasm5_output.txt`, `cdb_task11_disasm6_output.txt`, and `cdb_task11_disasm7_output.txt`. All nine CDB processes exited `0`.
+
+**1. Failing thread and exception record — OBSERVED.** Script `cdb_task11_stack.txt` was exactly:
+
+```text
+!analyze -v
+~
+lmvm ApplicationFrame
+~2s
+.ecxr
+r
+kv
+kn
+dps @rsp-100 @rsp+200
+q
+```
+
+Exact key observed output:
+
+```text
+ExceptionAddress: 00007ffadc37b849 (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x0000000000000275)
+   ExceptionCode: c0000409 (Security check failure or stack buffer overrun)
+  NumberParameters: 3
+   Parameter[0]: 0000000000000007
+   Parameter[1]: ffffffff80070005
+   Parameter[2]: 0000000000000b07
+Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+ERROR_CODE: (NTSTATUS) 0x80070005 - Access is denied.
+```
+
+Exact `kn` frames observed:
+
+```text
+ 07 00000000`02f9f990 00007ffa`dc37b849     : 00000000`00000000 00000000`00000000 00000000`08b3adb0 00000000`000200d4 : twinui_pcshell!wil::details::in1diag3::FailFast_Hr+0x29
+ 08 00000000`02f9f9e0 00007ffa`dc08f848     : 00000000`012a7e40 00000000`08b3adb0 00000000`00000000 00000000`012f3b48 : twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x275
+ 09 00000000`02f9fa40 00007ffa`f538cf92     : 00000000`0622e1a0 00000000`012a7e40 00000000`02f9fc50 00000000`012a7e40 : twinui_pcshell!<lambda_536d29ca497f1a4a88268fb5f9ff4d76>::operator()+0xd8
+ 0a 00000000`02f9fb10 00007ffa`f5366cf5     : 00000000`012a7f10 00000000`02f9fc50 00000000`012a7e40 00000000`012a7e40 : SHCore!WorkThreadManager::CThread::RunCurrentTaskUnderLock+0x62
+ 0b 00000000`02f9fb50 00007ffa`f5366bcc     : 00000000`00000000 00000000`00000001 00000000`08af8410 00000000`00000000 : SHCore!WorkThreadManager::CThread::ThreadProc+0xf5
+```
+
+OBSERVED: the failing CDB thread is thread `2`, `Id: 1340.1368`; `~37s` in `cdb_task11_thread37_output.txt` observed `win32u!NtUserGetMessage+0x14` and `ApplicationFrame!<lambda_5067ad6e4661066f80b32d4449689e56>::<lambda_invoker_cdecl>+0x47`, i.e. a message pump. OBSERVED: `lmvm ApplicationFrame` resolved base `00007ffa`e21c0000`, end `00007ffa`e2269000`, version `10.0.19041.7663`, checksum `000A58C6`. OBSERVED: `dps @rsp-100 @rsp+200` covered `00000000`02f9dba0`–`00000000`02f9dea0`; no `80070005` literal appeared in that excerpt. The `0x80070005` value is verified in the exception record and in the higher targeted stack dump below.
+
+**2. ApplicationFrame disassembly — OBSERVED.** Script `cdb_task11_disasm1.txt` was exactly:
+
+```text
+.reload /f ApplicationFrame.dll
+lmvm ApplicationFrame
+uf ApplicationFrame+0x2c910
+u ApplicationFrame+0x2c910 L120
+u ApplicationFrame+0x442c4 L40
+u ApplicationFrame+0x44e80 L50
+u ApplicationFrame+0x45464 L40
+u ApplicationFrame+0xfe20 L60
+dps ApplicationFrame+0x6ae08 L1
+dps ApplicationFrame+0x6aff8 L1
+q
+```
+
+Exact key observed output:
+
+```text
+ApplicationFrame!CApplicationFrameManager::CreateFrame:
+00007ffa`e21ec94c e8cf000000      call    ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread (00007ffa`e21eca20)
+00007ffa`e21ec956 85c0            test    eax,eax
+00007ffa`e21ec958 0f88764b0100    js      ApplicationFrame!CApplicationFrameManager::CreateFrame+0x14bc4 (00007ffa`e22014d4)
+
+ApplicationFrame!CApplicationFrameManager::CreateFrame+0x14bc4:
+00007ffa`e22014d4 448bc8          mov     r9d,eax
+00007ffa`e22014d7 4c8d0592d30200  lea     r8,[ApplicationFrame!`string' (00007ffa`e222e870)]
+00007ffa`e22014de ba15000000      mov     edx,15h
+00007ffa`e22014e3 e8e0580000      call    ApplicationFrame!wil::details::in1diag3::_Throw_Hr (00007ffa`e2206dc8)
+```
+
+The same `uf ApplicationFrame+0x2c910` output resolved branch target `ApplicationFrame+0x2ca20` as `ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread`; exact key observed output:
+
+```text
+00007ffa`e21eca4d e88e000000      call    ApplicationFrame!CreateRefCountedObj<CApplicationFrame::ApplicationFrameCreationParams,...> (00007ffa`e21ecae0)
+00007ffa`e21eca57 4885db          test    rbx,rbx
+00007ffa`e21eca5a 0f84b44a0100    je      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14af4 (00007ffa`e2201514)
+00007ffa`e21eca77 48ff15fae10300  call    qword ptr [ApplicationFrame!_imp_SHCreateThread (00007ffa`e222ac78)]
+00007ffa`e21eca83 85c0            test    eax,eax
+00007ffa`e21eca85 0f84984a0100    je      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14b03 (00007ffa`e2201523)
+00007ffa`e21eca8e 85ff            test    edi,edi
+00007ffa`e21eca90 0f88aa4a0100    js      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14b20 (00007ffa`e2201540)
+00007ffa`e21ecaaf 85c0            test    eax,eax
+00007ffa`e21ecab1 0f88934a0100    js      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14b2a (00007ffa`e220154a)
+```
+
+The named callees requested in the task were resolved exactly:
+
+`ApplicationFrame+0x442c4` resolved as `ApplicationFrame!wil::details::GetLastErrorFail`:
+
+```text
+ApplicationFrame!wil::details::GetLastErrorFail:
+00007ffa`e22042db 48ff15166d0200  call    qword ptr [ApplicationFrame!_imp_GetLastError (00007ffa`e222aff8)]
+00007ffa`e22042e7 85c0            test    eax,eax
+00007ffa`e22042e9 7535            jne     ApplicationFrame!wil::details::GetLastErrorFail+0x5c (00007ffa`e2204320)
+00007ffa`e2204316 e80954fcff      call    ApplicationFrame!wil::details::ReportFailure_Hr (00007ffa`e21c9724)
+00007ffa`e220431b b89c020000      mov     eax,29Ch
+```
+
+`ApplicationFrame+0x44e80` resolved as `ApplicationFrame!wil::details::ReportFailure_GetLastErrorHr`:
+
+```text
+00007ffa`e2204ead e812f4ffff      call    ApplicationFrame!wil::details::GetLastErrorFail (00007ffa`e22042c4)
+00007ffa`e2204eb6 85db            test    ebx,ebx
+00007ffa`e2204eb8 7e09            jle     ApplicationFrame!wil::details::ReportFailure_GetLastErrorHr+0x43 (00007ffa`e2204ec3)
+00007ffa`e2204eba 0fb7db          movzx   ebx,bx
+00007ffa`e2204ebd 81cb00000780    or      ebx,80070000h
+00007ffa`e2204eed e88248fcff      call    ApplicationFrame!wil::details::ReportFailure (00007ffa`e21c9774)
+00007ffa`e2204ef7 8bc3            mov     eax,ebx
+```
+
+`ApplicationFrame+0x45464` resolved as `ApplicationFrame!wil::details::in1diag3::Return_GetLastError`:
+
+```text
+ApplicationFrame!wil::details::in1diag3::Return_GetLastError:
+00007ffa`e2205464 4883ec48        sub     rsp,48h
+00007ffa`e2205468 488b442448      mov     rax,qword ptr [rsp+48h]
+00007ffa`e220546d 4889442428      mov     qword ptr [rsp+28h],rax
+00007ffa`e2205472 e809faffff      call    ApplicationFrame!wil::details::ReportFailure_GetLastErrorHr (00007ffa`e2204e80)
+00007ffa`e2205477 4883c448        add     rsp,48h
+00007ffa`e220547b c3              ret
+```
+
+`ApplicationFrame+0x46dc8` resolved as `ApplicationFrame!wil::details::in1diag3::_Throw_Hr`:
+
+```text
+00007ffa`e2206de9 e83629fcff      call    ApplicationFrame!wil::details::ReportFailure_Hr (00007ffa`e21c9724)
+```
+
+OBSERVED: `ApplicationFrame+0xfe20` is `ApplicationFrame!CApplicationFrame::_CreateFrameWindow`. Exact key observed output:
+
+```text
+00007ffa`e21cfea2 48ff155faf0500  call    qword ptr [ApplicationFrame!_imp_CreateWindowInBandEx (00007ffa`e222ae08)]
+00007ffa`e21cfeb1 48894718        mov     qword ptr [rdi+18h],rax
+00007ffa`e21cfec5 4885c9          test    rcx,rcx
+00007ffa`e21cfec8 0f8444ac0200    je      ApplicationFrame!CApplicationFrame::_CreateFrameWindow+0x2acf2 (00007ffa`e21fab12)
+```
+
+OBSERVED from `cdb_task11_disasm2_output.txt`: `ApplicationFrame+0x3ab12` calls `ApplicationFrame!wil::details::in1diag3::Return_GetLastError (00007ffa`e2205464)` with `edx=478h`. OBSERVED: `dps ApplicationFrame+0x6ae08 L1` and `dps ApplicationFrame+0x6aff8 L1` both returned `????????` in this minidump; the IAT identities come from the import table/disassembly, not from mapped runtime slots. The existing live-hook line `566` logged the one `CreateWindowInBandEx` call as `-> 00000000000200d4 err=0`; the prior inference "CreateWindowInBandEx returned NULL / err=5" is therefore **not supported** and is not repeated here. UNKNOWN: whether any unlogged `CreateWindowInBandEx` call occurred; only one call line exists in `wrp81.log`.
+
+**3. `twinui_pcshell` failure path — OBSERVED.** Script `cdb_task11_disasm5.txt` contained `.reload /f twinui.pcshell.dll`, `u twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded L180`, `dps 0000000008ba74e0 L10`, `dps 0000000008b3adb0 L10`, and `q`. `cdb_task11_disasm4.txt` first resolved `lm m twinui*` as `twinui_pcshell 00007ffa`dbfc0000 00007ffa`dc674000`.
+
+Exact key observed instructions in `InitializeViewInfoIfNeeded`:
+
+```text
+00007ffa`dc37b70a e8b9ceffff      call    twinui_pcshell!TouchKeyboardExperienceManager::CreateAppFrameWrapper (00007ffa`dc3785c8)
+00007ffa`dc37b715 0f88f0000000    js      twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x237 (00007ffa`dc37b80b)
+
+00007ffa`dc37b726 e885fbffff      call    twinui_pcshell!TouchKeyboardExperienceManager::InitializeChromeOptionsAndGetTitleBar (00007ffa`dc37b2b0)
+00007ffa`dc37b731 0f88e9000000    js      twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24c (00007ffa`dc37b820)
+
+00007ffa`dc37b737 488b03          mov     rax,qword ptr [rbx]
+00007ffa`dc37b73a ba03000000      mov     edx,3
+00007ffa`dc37b73f 488bcb          mov     rcx,rbx
+00007ffa`dc37b742 488b4030        mov     rax,qword ptr [rax+30h]
+00007ffa`dc37b746 ff15ac781800    call    qword ptr [twinui_pcshell!_guard_dispatch_icall_fptr (00007ffa`dc502ff8)]
+00007ffa`dc37b750 85c0            test    eax,eax
+00007ffa`dc37b752 0f88dd000000    js      twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x261 (00007ffa`dc37b835)
+
+00007ffa`dc37b835 448bc8          mov     r9d,eax
+00007ffa`dc37b838 4c8d0571701a00  lea     r8,[twinui_pcshell!`string' (00007ffa`dc5228b0)]
+00007ffa`dc37b83f ba070b0000      mov     edx,0B07h
+00007ffa`dc37b844 e84fc6cdff      call    twinui_pcshell!wil::details::in1diag3::FailFast_Hr (00007ffa`dc057e98)
+00007ffa`dc37b849 cc              int     3
+```
+
+OBSERVED: the `js` targets above are the `0B03`, `0B04`, and `0B07` failure sites; the `0B07` site is the one reached in this dump because the exception record contains `Parameter[2] = 0000000000000b07`.
+
+OBSERVED: `Parameter[2] = 0000000000000b07` in the exception record matches the literal `edx=0B07h` on this exact `FailFast_Hr` branch. OBSERVED: `cdb_task11_disasm7_output.txt` contains `00007ffa`dc022024 4883ec48        sub     rsp,48h`, `00007ffa`dc022048 e80f000000      call    twinui_pcshell!wil::details::ReportFailure_Hr (00007ffa`dc02205c)`, `00007ffa`dc057ea9 c744243003000000 mov     dword ptr [rsp+30h],3`, and `00007ffa`dc057ebc e89ba1fcff      call    twinui_pcshell!wil::details::ReportFailure_Hr (00007ffa`dc02205c`), consistent with the `ReportFailure_Hr`/`ReportFailure`/`WilFailFast` frames in `kv`.
+
+OBSERVED: the FrameWrapper object dumped at `00000000`08b3adb0` contains:
+
+```text
+00000000`08b3adb0  00007ffa`dc4cee40 twinui_pcshell!FrameWrapper::`vftable'
+00000000`08b3add0  00000000`000200d4
+```
+
+OBSERVED: `dps 00007ffa`dc4cee40 L20` and `dps 00007ffa`dc4cee70 L1` from `cdb_task11_disasm6_output.txt` resolved the called slot exactly:
+
+```text
+00007ffa`dc4cee70  00007ffa`dc1b5930 twinui_pcshell!FrameWrapper::SetWindowBand
+```
+
+OBSERVED: `uf twinui_pcshell!FrameWrapper::SetWindowBand` from `cdb_task11_disasm4_output.txt`:
+
+```text
+twinui_pcshell!FrameWrapper::SetWindowBand:
+00007ffa`dc1b5930 4053            push    rbx
+00007ffa`dc1b5932 4883ec30        sub     rsp,30h
+00007ffa`dc1b5936 4c8b5118        mov     r10,qword ptr [rcx+18h]
+00007ffa`dc1b593a 448bca          mov     r9d,edx
+00007ffa`dc1b593d 488b5120        mov     rdx,qword ptr [rcx+20h]
+00007ffa`dc1b5941 4533c0          xor     r8d,r8d
+00007ffa`dc1b5944 498bca          mov     rcx,r10
+00007ffa`dc1b5947 498b02          mov     rax,qword ptr [r10]
+00007ffa`dc1b594a 488b4020        mov     rax,qword ptr [rax+20h]
+00007ffa`dc1b594e ff15a4d63400    call    qword ptr [twinui_pcshell!_guard_dispatch_icall_fptr (00007ffa`dc502ff8)]
+00007ffa`dc1b5954 8bd8            mov     ebx,eax
+00007ffa`dc1b5956 85c0            test    eax,eax
+00007ffa`dc1b5958 7919            jns     twinui_pcshell!FrameWrapper::SetWindowBand+0x43 (00007ffa`dc1b5973)
+
+twinui_pcshell!FrameWrapper::SetWindowBand+0x2a:
+00007ffa`dc1b595a 488b4c2438      mov     rcx,qword ptr [rsp+38h]
+00007ffa`dc1b595f 4c8d0502323b00  lea     r8,[twinui_pcshell!`string' (00007ffa`dc568b68)]
+00007ffa`dc1b5966 448bc8          mov     r9d,eax
+00007ffa`dc1b5969 ba66000000      mov     edx,66h
+00007ffa`dc1b596e e8b1c6e6ff      call    twinui_pcshell!wil::details::in1diag3::Return_Hr (00007ffa`dc022024)
+
+twinui_pcshell!FrameWrapper::SetWindowBand+0x43:
+00007ffa`dc1b5973 8bc3            mov     eax,ebx
+```
+
+OBSERVED: the object at `[FrameWrapper+0x18]` was `00000000`0626d230`, while `[FrameWrapper+0x20]` was `00000000`000200d4`, the same value logged by the live `CreateWindowInBandEx` hook as its returned HWND. OBSERVED: `dps 000000000626d230 L10` returned `????????` for all 16 qwords (128 bytes), so the exact inner interface method at vtable slot `+0x20` is **UNKNOWN**. UNKNOWN: the returned `EAX`/HRESULT value from the inner vtable `+0x20` call and the value tested at `dc1b5956`; no live register snapshot for that point exists in this minidump. What is observed is the failing IP at the `0B07` `FailFast_Hr` site.
+
+OBSERVED: targeted `dps 0000000002f9f900 0000000002f9fb20` from `cdb_task11_disasm3_output.txt` included:
+
+```text
+00000000`02f9f9c8  00000000`80070005
+00000000`02f9f9f8  00000000`000200d4
+00000000`02f9f998  00007ffa`dc1b5973 twinui_pcshell!FrameWrapper::SetWindowBand+0x43
+```
+
+OBSERVED: targeted `dps 0000000002f9e3f0 0000000002f9fa40` also contained `00000000`80070005` at `00000000`02f9e428`. These are stack values only; no claim is made that they are the failing instruction's immediate operands.
+
+**4. Exact next diagnostic hook — OBSERVED basis only.** The next hook must target `twinui_pcshell!FrameWrapper::SetWindowBand`, not `ApplicationFrame!CreateWindowInBandEx`. Exact observed pin: `twinui_pcshell!FrameWrapper::`vftable'+0x30` is runtime `00007ffa`dc4cee70`, RVA `0x50EE70` from module base `00007ffa`dbfc0000`, and contains `00007ffa`dc1b5930`. Hook that vtable slot (manual `VirtualProtect` write, zero third-party dependencies), log `this`, the incoming band in `edx` (observed `3` on this path), the value at `[this+0x20]` (observed `0x200d4`), and the returned `eax`/HRESULT; on a negative result also log `GetLastError()` immediately after the inner vtable `+0x20` call. If the exact inner callee is needed, hook that object's vtable `+0x20` only after its runtime vtable address is captured live, because the minidump leaves `00000000`0626d230` unmapped and its identity is UNKNOWN. No behavioral fix, no Sandbox run, and no retry were performed in this section.
+
+OBSERVED: all nine CDB runs exited `0`; the guard remained `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`. No fix, no push, no Windows 8.1 shell-success claim.
