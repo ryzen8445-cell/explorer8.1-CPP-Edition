@@ -15991,3 +15991,75 @@ OBSERVED: targeted `dps 0000000002f9e3f0 0000000002f9fa40` also contained `00000
 **4. Exact next diagnostic hook — OBSERVED basis only.** The next hook must target `twinui_pcshell!FrameWrapper::SetWindowBand`, not `ApplicationFrame!CreateWindowInBandEx`. Exact observed pin: `twinui_pcshell!FrameWrapper::`vftable'+0x30` is runtime `00007ffa`dc4cee70`, RVA `0x50EE70` from module base `00007ffa`dbfc0000`, and contains `00007ffa`dc1b5930`. Hook that vtable slot (manual `VirtualProtect` write, zero third-party dependencies), log `this`, the incoming band in `edx` (observed `3` on this path), the value at `[this+0x20]` (observed `0x200d4`), and the returned `eax`/HRESULT; on a negative result also log `GetLastError()` immediately after the inner vtable `+0x20` call. If the exact inner callee is needed, hook that object's vtable `+0x20` only after its runtime vtable address is captured live, because the minidump leaves `00000000`0626d230` unmapped and its identity is UNKNOWN. No behavioral fix, no Sandbox run, and no retry were performed in this section.
 
 OBSERVED: all nine CDB runs exited `0`; the guard remained `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`. No fix, no push, no Windows 8.1 shell-success claim.
+
+#### 12.21.22 Log-only `FrameWrapper::SetWindowBand` vtable-slot hook, one 300-second Sandbox retry, and fail-closed pin mismatch (2026-11-29)
+
+This section implements the §12.21.21 next hook as a log-only diagnostic and records **one** authorized 300-second Sandbox retry. No behavioral fix, no second retry, no push, and no Windows 8.1 shell-success claim.
+
+**1. Implementation (commits `30f64dc`, `c3a4c8a`).** Added a RED contract `tools/test_twinui_framewrapper_setwindowband_hook.cpp` and Makefile rule/`tests`/`clean` entries. Added `Wrp81FormatFrameWrapperSetWindowBandDiagnostic`, `Wrp81FindFrameWrapperSetWindowBandVtableSlotRva`, `Wrp81GetFrameWrapperSetWindowBandHookState`, `Wrp81ResetFrameWrapperSetWindowBandHookState`, `Wrp81InstallFrameWrapperSetWindowBandHook` in `src/com_hooks.h`, `src/com_hooks.cpp`, `src/dllmain.cpp`, exported in `wrp81.def`. The installer pins vtable slot RVA `0x50EE70` and expected target RVA `0x1B5930` (verified from §12.21.21 dump addresses `dc1b5930 - dbfc0000`); it writes only that slot via `VirtualProtect`/`WriteIatSlot`, fails closed on mismatch, stores the original target as the real forwarder, and logs through `Wrp81LogWideLine`. The hook logs `this`, `vtable`, `band`, `[this+0x20]` hwnd, returned `hr`, `GetLastError()` (`err`), `slotRva`, `targetRva`, `target`; it restores `GetLastError()` and returns HRESULT unchanged. Installed from both the loader-notification `twinui.pcshell.dll` branch and the already-loaded `InstallWrp81Hooks` path.
+
+**2. Exact RED/GREEN/build commands and observed output.**
+
+RED (after adding test/Makefile, before exports/impl): command `.\tools\test_twinui_framewrapper_setwindowband_hook.exe` observed:
+
+```text
+FAIL: missing FrameWrapper SetWindowBand hook exports
+FRAMEWRAPPER_HOOK_TEST_EXIT=1
+TEST_EXIT=1
+```
+
+GREEN: command `make.exe tests` exited `0`; `.\tools\test_twinui_framewrapper_setwindowband_hook.exe` observed:
+
+```text
+FORMATTER_LENGTH=193
+DISCOVERED_RVA=0x50EE70
+INSTALL first=1 state=1 slot=00007ff929aa28a0 expected_hook_inside=1
+NEIGHBORS_UNCHANGED=1
+FORWARD hr=0x80070005 err=5 calls=1
+INSTALL bad=0 state=3 slot=0000021c62b35930 unchanged=1
+FRAMEWRAPPER_HOOK_TEST_EXIT=0
+TEST_EXIT=0
+```
+
+Payload build: exact command `make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` exited `0` (`BUILD_EXIT=0`). Payload SHA-256: `wrp81.dll=4FA0A6E3D6C76C3A20F7723C791580D500E3D1F3B1E53EF061FE5ED89037C775`, `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+**3. One authorized 300-second Sandbox retry.** Prior 4928 evidence archived to `sandbox\output\prior_4928_20261129_191623\`. The first attempt with the existing wrapper failed before launch with `out-file ... host_cdb_launch.log ... being used by another process` because the wrapper Tee'd to the harness-owned host log; the guard was restored and no second Sandbox launch was performed. The wrapper was fixed to Tee to `.superpowers\sdd\2026-11-29-framewrapper-setwindowband-hook\task3-wrapper-host.log` and to avoid the `$host` reserved-variable collision. After explicit user authorization, guard was cleared once and exactly one 300-second harness invocation ran. Exact wrapper result:
+
+```text
+HEAD=c3a4c8a
+PAYLOAD_WRP81_SHA256=4FA0A6E3D6C76C3A20F7723C791580D500E3D1F3B1E53EF061FE5ED89037C775
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+GUARD_REMOVED=1
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb_300.ps1
+HARNESS_INVOCATION_COUNT=1
+HARNESS_DEADLINE_SECONDS=300
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=True
+HARNESS_EXIT=0
+```
+
+Host/guest observed: `SANDBOX_LAUNCH_PID=23216`, `SANDBOX_COMPLETE=1`, `LAUNCH_PID=4996`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`, `CDB_ANALYSIS_SUCCESS=1`, `ANALYZER_EXIT=0`, `HOST_CDB_LAUNCH_COMPLETE=1`. Guard restored: `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`.
+
+**4. Captured hook evidence.** `sandbox\output\wrp81.log` contains no forwarded `SetWindowBand` call line. The only FrameWrapper hook line is:
+
+```text
+[pid=4996 tid=5060] wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED rva=0x0 expected=0x50EE70
+```
+
+OBSERVED: the requested call fields (`this`, `band`, `hwnd`, `hr`, `err`) were **not captured** because the hook fail-closed before install; no vtable slot was written and no behavior changed.
+
+**5. Offline dump/CDB follow-up (read-only).** Dump `sandbox\output\dumps\explorer.exe.4996.dmp` SHA-256 `216C9AD58981F06581065879423C6FE1B6526D814EEAE9009C5B5C1E556F4232`; same `C:\Windows\System32\twinui.pcshell.dll` SHA-256 `5B741C5BC9B0A74EFAA19A292573BCAAD570E5532A63B0082E93FAB4E1D12142`. Direct CDB (`C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime\cdb.exe`, exit 0) observed:
+
+```text
+0:003> cdb: Reading initial command 'lmv m twinui_pcshell; ? twinui_pcshell+0x50ee70; dq twinui_pcshell+0x50ee70 L1; ? poi(twinui_pcshell+0x50ee70)-twinui_pcshell; ln poi(twinui_pcshell+0x50ee70); q'
+start             end                 module name
+00007ffa`dc7c0000 00007ffa`dce74000   twinui_pcshell   (deferred)
+Evaluate expression: 140715422969456 = 00007ffa`dcccee70
+00007ffa`dcccee70  00007ffa`dc9b5930
+Evaluate expression: 2054448 = 00000000`001f5930
+(00007ffa`dc9b5930)   twinui_pcshell!FrameWrapper::SetWindowBand   |  (00007ffa`dc9b5990)   twinui_pcshell!FrameFactory::UnregisterForFrameEvents
+```
+
+OBSERVED: in this dump, `twinui_pcshell` base is `00007ffa`dc7c0000` and slot `+0x50EE70` contains `00007ffa`dc9b5930` = `base + 0x1F5930`, while the installed pin expects `base + 0x1B5930`. The §12.21.21 dump had base `00007ffa`dbfc0000` and slot value `00007ffa`dc1b5930` = `base + 0x1B5930`, with the same on-disk DLL SHA-256. This is an OBSERVED RVA/base discrepancy across dumps for the same file hash; the cause is **UNKNOWN**. The fail-closed pin correctly avoided writing an unverified slot.
+
+**6. Exact next diagnostic.** Before any behavioral change, capture why the same on-disk `twinui.pcshell.dll` yields different `FrameWrapper::SetWindowBand` RVAs across dumps: log the live module base, full path, SizeOfImage, timestamp/checksum, and slot/target RVAs at install time; in CDB, compare `lmvm twinui_pcshell`, `!lmi twinui_pcshell`, and `? poi(twinui_pcshell+0x50ee70)-twinui_pcshell` across both dumps. Only after the RVA is explained should the pin be widened/adjusted under the same fail-closed contract. No retry performed.
