@@ -1,9 +1,11 @@
 // TDD test for the log-only ApplicationFrame CreateWindowInBandEx IAT hook.
 //
 // RED: wrp81.dll does not export the formatter/finder/state/installer.
-// GREEN: the synthetic fixture's pinned slot is discovered, the installer
-// patches only that slot, and the hook forwards all arguments plus GetLastError
-// unchanged while logging the specified fields.
+// GREEN: the synthetic fixture puts CreateWindowInBandEx at a non-zero import
+// index, so the finder must return the matched slot RVA rather than the USER32
+// descriptor's FirstThunk base; the installer patches only that slot and the
+// hook forwards all arguments plus GetLastError unchanged while logging the
+// specified fields.
 
 #include <windows.h>
 
@@ -73,7 +75,14 @@ constexpr DWORD kImportRva = 0x1000;
 constexpr DWORD kLookupRva = 0x2000;
 constexpr DWORD kDllNameRva = 0x3000;
 constexpr DWORD kHintNameRva = 0x4000;
+constexpr DWORD kDummyHintNameRvaA = 0x4100;
+constexpr DWORD kDummyHintNameRvaB = 0x4120;
 constexpr DWORD kPinnedSlotRva = 0x6AE08;
+constexpr DWORD kTargetImportIndex = 2;
+constexpr DWORD kFirstThunkRva = static_cast<DWORD>(
+    kPinnedSlotRva - kTargetImportIndex * sizeof(ULONG_PTR));
+constexpr ULONG_PTR kDummyValueA = 0x0000000000001111ULL;
+constexpr ULONG_PTR kDummyValueB = 0x0000000000002222ULL;
 const HWND kExpectedHwnd = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(0x1234));
 
 struct ForwardedCall {
@@ -237,20 +246,34 @@ bool MakeFakeApplicationFrame(HMODULE* module, HANDLE* file, HANDLE* mapping)
         image.data() + kImportRva);
     descriptor->OriginalFirstThunk = kLookupRva;
     descriptor->Name = kDllNameRva;
-    descriptor->FirstThunk = kPinnedSlotRva;
+    descriptor->FirstThunk = kFirstThunkRva;
 
     auto* lookup = reinterpret_cast<IMAGE_THUNK_DATA*>(image.data() + kLookupRva);
-    lookup[0].u1.AddressOfData = kHintNameRva;
-    lookup[1].u1.AddressOfData = 0;
+    lookup[0].u1.AddressOfData = kDummyHintNameRvaA;
+    lookup[1].u1.AddressOfData = kDummyHintNameRvaB;
+    lookup[2].u1.AddressOfData = kHintNameRva;
+    lookup[3].u1.AddressOfData = 0;
 
     auto* hintName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
         image.data() + kHintNameRva);
     hintName->Hint = 0;
     std::strcpy(hintName->Name, "CreateWindowInBandEx");
+    auto* dummyA = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
+        image.data() + kDummyHintNameRvaA);
+    dummyA->Hint = 0;
+    std::strcpy(dummyA->Name, "DummyImportA");
+    auto* dummyB = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
+        image.data() + kDummyHintNameRvaB);
+    dummyB->Hint = 0;
+    std::strcpy(dummyB->Name, "DummyImportB");
     std::strcpy(reinterpret_cast<char*>(image.data() + kDllNameRva), "USER32.dll");
 
     const ULONG_PTR original = reinterpret_cast<ULONG_PTR>(
         &FakeCreateWindowInBandEx);
+    std::memcpy(image.data() + kFirstThunkRva, &kDummyValueA,
+        sizeof(kDummyValueA));
+    std::memcpy(image.data() + kFirstThunkRva + sizeof(ULONG_PTR),
+        &kDummyValueB, sizeof(kDummyValueB));
     std::memcpy(image.data() + kPinnedSlotRva, &original, sizeof(original));
 
     DWORD written = 0;
@@ -366,7 +389,8 @@ int main()
     std::printf("DISCOVERED_RVA=0x%p\n",
         reinterpret_cast<void*>(discoveredRva));
     if (discoveredRva != kPinnedSlotRva) {
-        return Fail("fixture slot RVA was not discovered at 0x6AE08");
+        return Fail("finder returned descriptor FirstThunk instead of the "
+            "matched non-zero-index slot RVA 0x6AE08");
     }
 
     ULONG_PTR* slot = FindSlotInFixture(fixture);
@@ -390,6 +414,19 @@ int main()
         hookedSlot == originalSlot ||
         !AddressInsideModule(reinterpret_cast<void*>(hookedSlot), hooks)) {
         return Fail("installer did not patch the fixture slot with wrp81 hook");
+    }
+
+    auto* dummySlotA = reinterpret_cast<ULONG_PTR*>(
+        reinterpret_cast<BYTE*>(fixture) + kFirstThunkRva);
+    auto* dummySlotB = reinterpret_cast<ULONG_PTR*>(
+        reinterpret_cast<BYTE*>(fixture) + kFirstThunkRva + sizeof(ULONG_PTR));
+    std::printf("FIRST_THUNK_RVA=0x%p TARGET_INDEX=%u DUMMY_SLOTS_UNCHANGED=%d\n",
+        reinterpret_cast<void*>(static_cast<ULONG_PTR>(kFirstThunkRva)),
+        static_cast<unsigned>(kTargetImportIndex),
+        (*dummySlotA == kDummyValueA && *dummySlotB == kDummyValueB) ? 1 : 0);
+    if (*dummySlotA != kDummyValueA || *dummySlotB != kDummyValueB) {
+        return Fail("installer changed earlier IAT slots instead of only the "
+            "matched slot");
     }
 
     CreateWindowInBandExFn hookedCreate = nullptr;

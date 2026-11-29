@@ -303,9 +303,9 @@ BOOL PatchImport(HMODULE module, const char* dllName, const char* functionName,
     return FALSE;
 }
 
-// Read-only locator for the pinned ApplicationFrame import slot. The unit test
-// builds a synthetic PE with this exact RVA; the real module was observed with
-// the same slot during offline dump analysis.
+// Read-only locator for the pinned ApplicationFrame import slot. Returns the
+// matched entry's IAT slot RVA, not the USER32 descriptor's FirstThunk base;
+// CreateWindowInBandEx is not the first import in the real module.
 extern "C" ULONG_PTR WINAPI Wrp81FindApplicationFrameIatSlotRva(
     HMODULE module) noexcept {
     if (module == nullptr) {
@@ -332,16 +332,20 @@ extern "C" ULONG_PTR WINAPI Wrp81FindApplicationFrameIatSlotRva(
             descriptor->FirstThunk == 0) {
             continue;
         }
-        auto* lookup = reinterpret_cast<IMAGE_THUNK_DATA*>(
+        auto* lookupBase = reinterpret_cast<IMAGE_THUNK_DATA*>(
             base + descriptor->OriginalFirstThunk);
-        for (; lookup->u1.AddressOfData != 0; ++lookup) {
+        for (auto* lookup = lookupBase; lookup->u1.AddressOfData != 0;
+            ++lookup) {
             if ((lookup->u1.Ordinal & IMAGE_ORDINAL_FLAG) != 0) {
                 continue;
             }
             auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
                 base + lookup->u1.AddressOfData);
             if (std::strcmp(byName->Name, "CreateWindowInBandEx") == 0) {
-                return descriptor->FirstThunk;
+                const ULONG_PTR entryIndex =
+                    static_cast<ULONG_PTR>(lookup - lookupBase);
+                return descriptor->FirstThunk +
+                    entryIndex * sizeof(IMAGE_THUNK_DATA64);
             }
         }
     }

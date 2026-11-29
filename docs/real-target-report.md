@@ -15562,3 +15562,175 @@ Root cause, from `src\dllmain.cpp` line 344: on a name match the locator returns
 **Step 3 - cleanup.** Only generated repo/temp artifacts were removed; no installed game or launcher path was touched. Exact deleted items: repo-root `distexplorer.exe`, `distexplorer.exe.local`, `distexplorer_wrp.exe`, `distsettingsyncpolicy.dll`, `distwrp81.dll`, `sandboxpayloadexplorer.exe`, `sandboxpayloadsettingsyncpolicy.dll`, `sandboxpayloadwrp81.dll`, and root `wrp81.log` (7456 bytes); plus `C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime` (243 entries). Current primary build outputs `explorer_wrp.exe`, `settingsyncpolicy.dll`, and `wrp81.dll` in the repo root were retained because they are the current `make` outputs, not stale copies. All captured evidence under `sandbox\output\` was retained.
 
 OBSERVED: exactly one disposable Sandbox pass was launched (`SANDBOX_LAUNCH_PID=19720`, guest `LAUNCH_PID=4216`) with `SANDBOX_COMPLETE=1`, `RUN_COMPLETE=1`, `ANALYZER_EXIT=0`, and `CDB_ANALYSIS_SUCCESS=1`; the guard was restored and the host Explorer PIDs were unchanged. INFERENCE: the 300-second timeout removed the termination that prevented section `12.21.18` from capturing output, but the diagnostic hook itself did not install because the live locator returned the `USER32.dll` descriptor base rather than the `CreateWindowInBandEx` slot. UNKNOWN: every live `CreateWindowInBandEx` argument, result, error, thread, and scope, because no hook call was logged. No fix, no retry beyond the single authorized 300-second pass, no Windows 8.1 shell-success claim, and no push.
+#### 12.21.20 Exact ApplicationFrame IAT slot fix, multi-entry contract, and one captured 300-second Sandbox call (2026-11-29)
+
+This section follows `12.21.19`, where the live hook refused to patch because the read-only locator returned the `USER32.dll` descriptor base `0x6AD10` instead of the matched `CreateWindowInBandEx` slot `0x6AE08`. Scope remained log-only: patch only the pinned slot, forward every argument and result unchanged, preserve `GetLastError()` after logging, and implement no behavioral fix for the shell. No Windows 8.1 shell success is claimed.
+
+**Root cause and fix.** `src\dllmain.cpp` locator walked `OriginalFirstThunk` by name but returned `descriptor->FirstThunk` on match. It now computes the matched entry's exact IAT slot as `descriptor->FirstThunk + entryIndex * sizeof(IMAGE_THUNK_DATA64)`, where `entryIndex` is `lookup - lookupBase` from the `OriginalFirstThunk` walk. Ruling: the index must come from the lookup array, not from subtracting the `FirstThunk` pointer, because `OriginalFirstThunk` and `FirstThunk` are separate parallel arrays. An intermediate expression using `lookup - firstThunk` was observed to yield `0x2010` (it algebraically cancelled the descriptor base) and was corrected before commit. The `slotRva != 0x6AE08` fail-closed pin is unchanged.
+
+**TDD RED exact command and observed output.** The fixture was changed first so `CreateWindowInBandEx` sits at IAT index `2` behind `DummyImportA` and `DummyImportB`, with `FirstThunk = 0x6ADF8` and the expected slot still `0x6AE08`. Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FORMATTER_LENGTH=301
+DISCOVERED_RVA=0x000000000006adf8
+FAIL: finder returned descriptor FirstThunk instead of the matched non-zero-index slot RVA 0x6AE08
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=1
+```
+
+**TDD GREEN exact command and observed output.** Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FORMATTER_LENGTH=301
+DISCOVERED_RVA=0x000000000006ae08
+INSTALL first=1 state=1 slot=00007ff921302130 expected_hook_inside=1
+FIRST_THUNK_RVA=0x000000000006adf8 TARGET_INDEX=2 DUMMY_SLOTS_UNCHANGED=1
+FORWARD hwnd=0000000000001234 err=5 calls=1
+INSTALL bad=0 state=3 slot=00007ff6850f14d0 unchanged=1
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=0
+```
+
+OBSERVED: the finder returned the exact non-zero-index slot `0x6AE08` while `FirstThunk` remained `0x6ADF8`; install patched only the matched slot and left both earlier dummy slots unchanged; the hook forwarded all 13 arguments, the same fake `HWND`, and `ERROR_ACCESS_DENIED` with one real call; the terminal name-mismatch case still failed closed without changing the slot. `make.exe tests` exited `0`.
+
+**Payload build exact command and observed output.** Exact command, run with `C:\Users\Ryzen\Desktop\w64devkit\bin` prepended to `PATH`:
+
+```text
+make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload
+```
+
+Exact observed key output:
+
+```text
+PATCH: TLS_PATCH=OK tls_rva=0x295A0 callbacks_rva=0x38000 callbacks_va=0x37A8A8000
+PATCH: FORCE_INTEGRITY old=0xC1C0 new=0xC140 cleared=1
+PATCH: IMPORT_PATCH=OK descriptors=69 new_section_rva=0x261000 file_offset=0x262C00 raw_size=0x600 output=explorer_wrp.exe
+PATCH: ALL_OK
+PAYLOAD_BUILD_EXIT=0
+```
+
+Exact payload hashes:
+
+```text
+sandbox\payload\wrp81.dll SHA256=708899D770F6991E7E69D36663574960D29A31A2913D66A41D1DFA4D4F3149CF
+sandbox\payload\explorer.exe SHA256=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030
+sandbox\payload\settingsyncpolicy.dll SHA256=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B
+```
+
+Prior `4216` evidence was archived to `sandbox\output\prior_2026-11-29T181800Z` before the run; its dump SHA-256 `714FFC5415C401EE277E951B6618D50ABFD794A57DA8543BD0E46206AA2A6F18` and log SHA-256 `AAF6D83E1FE1991C0D2DA7508EADDD78A24410320843E7103EC0377C0D8522AD` were preserved.
+
+**One 300-second Sandbox pass.** The wrapper used a temporary copy of the authoritative harness with only `$deadlineSeconds = 1200` changed to `$deadlineSeconds = 300`, and a 600-second tool deadline. Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\task10-run-once-300.ps1
+```
+
+Exact observed authoritative output:
+
+```text
+HEAD=814b70e
+PAYLOAD_WRP81_SHA256=708899D770F6991E7E69D36663574960D29A31A2913D66A41D1DFA4D4F3149CF
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:18:51.3564064+00:00
+HARNESS_DEADLINE_SECONDS=300
+GUARD_REMOVED=1
+GUARD_ABSENT=1
+PRELAUNCH_UTC=2026-11-29T18:27:57.5681239+00:00
+HARNESS_INVOCATION_COUNT=1
+HOST_EXPLORER_PIDS_BEFORE=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+SANDBOX_LAUNCH_PID=14416
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+CDB_DUMP_COUNT=1
+CDB_ANALYSIS_BEGIN
+CDB_DUMP_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4928.dmp
+CDB_DUMP_BYTES=4306824
+CDB_ANALYSIS_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\cdb_analysis_explorer.exe.4928.txt
+CDB_OUTPUT_LINES=1004
+CDB_EXIT=0
+CDB_ANALYSIS_END
+CDB_ANALYSIS_SUCCESS=1
+ANALYZER_EXIT=0
+HOST_CDB_ATTEMPT_COMPLETE=1
+HOST_CDB_LAUNCH_COMPLETE=1
+HARNESS_EXIT=0
+GUARD_AFTER_HARNESS=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:27:58.2441234+00:00
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=1
+HOST_EXPLORER_PIDS_AFTER=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+```
+
+Exact `sandbox_summary.txt` key lines:
+
+```text
+LAUNCH_PID=4928
+TARGET_EXITED=1 EXIT_CODE=0x000005BB
+RUN_COMPLETE=1
+CDB_DUMP_COUNT=1
+```
+
+**Captured ApplicationFrame hook evidence.** Exact `wrp81.log` lines (line numbers included):
+
+```text
+348: [pid=4928 tid=5020] wrp81: loader notification applicationframe.dll
+349: [pid=4928 tid=5020] iat: USER32.dll!CreateWindowInBandEx old=00007ffaf4ec5a90 new=00007ffae4442130 writeback=ok
+350: [pid=4928 tid=5020] wrp81: ApplicationFrame CreateWindowInBandEx IAT hook installed rva=0x6AE08 real=00007ffaf4ec5a90
+566: [pid=4928 tid=4496] wrp81: ApplicationFrame CreateWindowInBandEx tid=4496 scope=0 class=ApplicationFrameWindow name=(null) band=1 style=0x80CF0000 ex=0x00200000 x=0 y=0 w=-2147483648 h=-2147483648 parent=0000000000000000 menu=0000000000000000 instance=00007ffae21c0000 lpParam=00000000080cd370 -> 00000000000200d4 err=0 rva=0x6AE08
+```
+
+Observed counts: ApplicationFrame `CreateWindowInBandEx` call lines = `1`; ApplicationFrame IAT hook install lines = `1`. Requested field values from the single call:
+
+| Field | Captured value |
+| --- | --- |
+| class | `ApplicationFrameWindow` |
+| band | `1` |
+| style | `0x80CF0000` |
+| ex-style | `0x00200000` |
+| tid | `4496` |
+| returned `HWND` | `0x00000000000200d4` |
+| `GetLastError()` | `0` (`err=0`, no error) |
+| scope | `0` (`Wrp81AppFrameScopeActive()` inactive on that thread) |
+| window name | `(null)` |
+| geometry | `x=0 y=0 w=-2147483648 h=-2147483648` |
+
+OBSERVED: the IAT slot at `0x6AE08` was patched in the live guest and one `CreateWindowInBandEx` call was logged with a non-null returned `HWND` and `err=0`; the exact-slot pin held at runtime.
+
+**Crash context from the same dump.** Exact cdb key lines:
+
+```text
+CDB_ANALYSIS Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+CDB_ANALYSIS ExceptionAddress: 00007ffadc37b849 (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x0000000000000275)
+CDB_ANALYSIS MODULE_NAME: twinui_pcshell
+CDB_ANALYSIS IMAGE_NAME: twinui.pcshell.dll
+CDB_ANALYSIS FAILURE_BUCKET_ID: FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException
+CDB_ANALYSIS r9=0000000000000000
+```
+
+The fail-fast signature remains `0x80070005` in `twinui.pcshell.dll`; this log-only diagnostic did not change that outcome and no targeted fix was applied.
+
+**Artifact hashes and guard.** Exact values after the pass:
+
+```text
+sandbox\output\dumps\explorer.exe.4928.dmp SHA256=3D9EBBFFED6C65107478703BFE183663EBF078B20D578A54FFA3AB508C965E3C
+sandbox\output\cdb_analysis_explorer.exe.4928.txt SHA256=D857927D6643F4601B70C6A7C624C4658BCDFF37B34F3AF31F06FE22106ED541
+sandbox\output\wrp81.log SHA256=0804411214D4FA19AFF771FB6D114FBC5AC82E493D5347F03F1B69F159C6CABE
+sandbox\output\sandbox_summary.txt SHA256=C0C8169BBB59052BFCCE1A795B2077159AF4ED0A79427D10FF55F6618311C003
+sandbox\output\prior_2026-11-29T184500Z\explorer.exe.4988.dmp SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+HOST_LOG_LAUNCH_LINE_COUNT=1
+```
+
+INFERENCE: correcting the slot RVA calculation allowed the fail-closed pin to match in the live guest, so the diagnostic now observes the call it was designed to log. UNKNOWN: why only one call was observed before the fail-fast, and whether additional calls would use the same band/style values; no further Sandbox launch was performed. No behavioral fix, no retry, no Windows 8.1 shell-success claim, and no push.
