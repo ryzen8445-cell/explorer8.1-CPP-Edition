@@ -54,14 +54,16 @@ if (Test-Path -LiteralPath $dumpDir) {
 }
 
 if ($dumps.Count -eq 0) {
-    Add-Summary 'CDB_ANALYSIS_NO_DUMP=1'
+    Get-ChildItem -LiteralPath $OutDir -Filter 'cdb_analysis_*.txt' -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    Add-Summary 'CDB_ANALYSIS_NO_DUMP=1 STALE_ANALYSIS_CLEARED=1'
     exit 0
 }
 
 $cdb = Find-Cdb
 if (-not $cdb) {
     Add-Summary 'CDB_NOT_FOUND=1'
-    exit 3
+    exit 1
 }
 Add-Summary ('CDB_PATH=' + $cdb)
 Add-Summary ('CDB_SYMBOL_PATH=' + $env:_NT_SYMBOL_PATH)
@@ -100,7 +102,12 @@ ln twinui.pcshell.dll+0x3bb81f
 q
 '@
 Set-Content -LiteralPath $commandFile -Encoding ASCII -Value $cdbCommands
+Add-Summary 'CDB_COMMAND_ANALYZE=1 !analyze -v'
+Add-Summary 'CDB_COMMAND_R_R9=1 r r9'
+Add-Summary 'CDB_COMMAND_K=1 k'
+Add-Summary 'CDB_COMMAND_LN_COUNT=4'
 
+$analysisFailed = $false
 $selectedPattern = ' BugCheck|FAILURE_BUCKET_ID|SYMBOL_NAME|MODULE_NAME|IMAGE_NAME|STACK_TEXT|STACK_COMMAND|FOLLOWUP_IP|PROCESS_NAME|EXCEPTION_CODE|DEFAULT_BUCKET_ID|twinui|pcshell|r9=|r9:|^r9|\+0x|child sp|RetAddr|Args to Child|WARNING|Unable to load|PDB'
 $priorityPattern = 'ln twinui\.pcshell\.dll\+0x|Exact matches:|twinui_pcshell!TouchKeyboardExperienceManager|twinui_pcshell!wil::details|^r9=|ExceptionAddress:|Subcode:|FAILURE_BUCKET_ID|SYMBOL_NAME|IMAGE_NAME|MODULE_NAME|PROCESS_NAME|STACK_COMMAND|Child-SP'
 
@@ -124,10 +131,19 @@ foreach ($dump in $dumps) {
             Add-Summary ('CDB_ANALYSIS ' + $one)
         }
         Add-Summary ('CDB_EXIT=' + $LASTEXITCODE)
+        if ($LASTEXITCODE -ne 0) {
+            $analysisFailed = $true
+        }
     } catch {
+        $analysisFailed = $true
         Add-Summary ('CDB_ANALYSIS_ERROR=' + $_.Exception.Message)
     }
     Add-Summary 'CDB_ANALYSIS_END'
 }
 
+if ($analysisFailed) {
+    Add-Summary 'CDB_ANALYSIS_FAILED=1'
+    exit 1
+}
+Add-Summary 'CDB_ANALYSIS_SUCCESS=1'
 exit 0

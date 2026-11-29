@@ -14730,6 +14730,28 @@ Execution worktree: `C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg
 PASS cdb dump wiring
 TEST_EXIT=0
 ```
+Exact CDB/PDB/parse command:
+
+```powershell
+$cdb='C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe'
+$f=Get-Item -LiteralPath $cdb
+'CDB_PATH=' + $f.FullName
+'CDB_BYTES=' + $f.Length
+'CDB_VERSION=' + $f.VersionInfo.FileVersion
+'CDB_SHA256=' + (Get-FileHash -LiteralPath $cdb -Algorithm SHA256).Hash
+$pdb='C:\Symbols\twinui.pcshell.pdb\a6a1f65c037c7b7b553f07a318466e511\twinui.pcshell.pdb'
+$f=Get-Item -LiteralPath $pdb
+'PDB_PATH=' + $f.FullName
+'PDB_BYTES=' + $f.Length
+'PDB_SHA256=' + (Get-FileHash -LiteralPath $pdb -Algorithm SHA256).Hash
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+foreach($name in @('sandbox\run_wrp81_sandbox.ps1','sandbox\analyze_cdb_dumps.ps1','sandbox\run_sandbox_with_cdb.ps1')){
+  $errors=$null
+  [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $name),[ref]$null,[ref]$errors)
+  $name + '_PARSE_ERRORS=' + @($errors).Count
+}
+```
+Exact observed output:
 ```text
 CDB_PATH=C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe
 CDB_BYTES=177976
@@ -14743,7 +14765,7 @@ sandbox\analyze_cdb_dumps.ps1_PARSE_ERRORS=0
 sandbox\run_sandbox_with_cdb.ps1_PARSE_ERRORS=0
 ```
 
-**Harness wiring (OBSERVED).** The worktree WSB originally mapped the main checkout and the in-VM payload copy of `run_wrp81_sandbox.ps1` had no LocalDumps block. Ruling: added a read-only `sandbox\harness` mapping with a byte-identical copy of the modified runner (`SHA256 FCCE33B42BB4AFE6E4D530279E341F1C8015F3DD599C4DD5A266533B7C84383C` for both) and pointed `LogonCommand` at `C:\wrp81_harness\run_wrp81_sandbox.ps1`; `sandbox\payload` was not modified. RED produced `FAIL missing C:\wrp81_harness\run_wrp81_sandbox.ps1 in sandbox config`, `FAIL sandbox config still maps the main checkout`, `FAIL missing in-VM harness runner`, `TEST_EXIT=1`; GREEN produced `PASS cdb dump wiring`, `TEST_EXIT=0`, `HARNESS_PARSE_ERRORS=0`.
+**Harness wiring (OBSERVED).** The worktree WSB originally mapped the main checkout and the in-VM payload copy of `run_wrp81_sandbox.ps1` had no LocalDumps block. Ruling: added a read-only `sandbox\harness` mapping with a byte-identical copy of the modified runner (`SHA256 FCCE33B42BB4AFE6E4D530279E341F1C8015F3DD599C4DD5A266533B7C84383C` for both) and pointed `LogonCommand` at `C:\wrp81_harness\run_wrp81_sandbox.ps1`; `sandbox\payload` was not modified. Exact RED/GREEN command was `& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\tools\test_cdb_dump_wiring.ps1'; 'TEST_EXIT=' + $LASTEXITCODE`. RED produced `FAIL missing C:\wrp81_harness\run_wrp81_sandbox.ps1 in sandbox config`, `FAIL sandbox config still maps the main checkout`, `FAIL missing in-VM harness runner`, `TEST_EXIT=1`; GREEN produced `PASS cdb dump wiring`, `TEST_EXIT=0`, `HARNESS_PARSE_ERRORS=0`.
 
 **Exactly one Sandbox run (OBSERVED).** Exact command:
 
@@ -14766,7 +14788,7 @@ CDB_ANALYSIS_ERROR=Program 'cdb.exe' failed to run: Access is denied
 HOST_CDB_LAUNCH_COMPLETE=1
 LAUNCHER_EXIT=0
 ```
-In-Sandbox summary: `LOCALDUMPS_CONFIGURED=1 KEY=HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe DUMP_FOLDER=C:\wrp81_out\dumps DUMP_TYPE=1 DUMP_COUNT=5`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`. Host Explorer PIDs were `6364,10824` before and `6364,10824` after; no host Explorer launch occurred. No second Sandbox run was made.
+In-Sandbox summary: `LOCALDUMPS_CONFIGURED=1 KEY=HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe DUMP_FOLDER=C:\wrp81_out\dumps DUMP_TYPE=1 DUMP_COUNT=5`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`. Host Explorer PIDs were checked with the exact command `'HOST_EXPLORER_BEFORE=' + (@(Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')` before the launch and the same command with `AFTER` in the label afterward; exact observed output was `HOST_EXPLORER_BEFORE=6364,10824` and `HOST_EXPLORER_AFTER=6364,10824`. No host Explorer launch occurred. No second Sandbox run was made.
 
 **CDB access-denied workaround (OBSERVED).** Direct execution of the packaged `cdb.exe` path failed even for `-version` with `Program 'cdb.exe' failed to run: Access is denied`; `BUILTIN\Users` has `ReadAndExecute`. Ruling: the analyzer copies the debugger's `amd64` folder to `%TEMP%\wrp81_cdb_runtime` and runs the copy. Host-only re-analysis (no Sandbox run) used:
 
@@ -14803,6 +14825,32 @@ Note: the earlier reduced-symbol probe reported `r9=7` at the instrumented bound
 
 OBSERVED: a true minidump was produced by WER LocalDumps and CDB resolved the fail-fast address to a named C++ method and WIL fail-fast chain.
 INFERENCE: `+0x3bb81f` is inside `TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded`, called from `CreateAppFrameWrapper` work on an SHCore worker thread; the failing HRESULT carried in the WIL parameter is `0x80070005` (`E_ACCESSDENIED`).
-UNKNOWN: the identity of the vtable/COM object behind `FUN_1803B85C8`, why `InitializeViewInfoIfNeeded` returns `0x80070005` in this host, whether genuine Windows 8.1 has the same code, and whether any wrapper change would complete startup. No fix was applied.
+UNKNOWN: the identity of the vtable/COM object behind `FUN_1803B85C8`, why `InitializeViewInfoIfNeeded` returns `0x80070005` in this host, whether genuine Windows 8.1 has the same code, and whether any wrapper change would complete startup. No fix was applied. Note: CDB `ln` reports the queried address against the nearest symbol and prints that symbol's base; for `+0x3bb81f` it prints base `dcbab5d4` and offset `+0x24b`, while the exception address itself is `dcbab81f`.
+
+**Post-review hardening (OBSERVED, no further Sandbox run).** A fresh-context review found that the launcher had no durable one-run guard, reported success on analysis failure, left stale analysis files, omitted the command markers from the summary, and that some report claims lacked exact commands. Fixed with a sentinel `sandbox\output\.sandbox_run_once`, nonzero exit codes, `HOST_CDB_ATTEMPT_COMPLETE=1` / `HOST_CDB_LAUNCH_FAILED=1`, stale `cdb_analysis_*.txt` cleanup, and explicit `CDB_COMMAND_*` markers. The historical markers `ANALYZER_EXIT=0`, `HOST_CDB_LAUNCH_COMPLETE=1`, and `LAUNCHER_EXIT=0` from the authorized run were emitted by the pre-hardening scripts; under the hardened scripts that same analysis failure would produce `ANALYZER_NONZERO=1` and exit 1. The original evidence was not rewritten.
+
+A sentinel was written for the already-completed run with `PRIOR_RUN_MARKER=SANDBOX_RUN_ONCE=1 AT=2026-11-29T07:48:19Z LAUNCH_PID=9948 HISTORICAL_PRE_GUARD=1`, then the launcher was re-invoked only to exercise the guard. Exact command:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1'
+'GUARD_EXIT=' + $LASTEXITCODE
+```
+Exact observed output:
+```text
+RUN_ALREADY_PERFORMED=1
+PRIOR_RUN_MARKER=SANDBOX_RUN_ONCE=1 AT=2026-11-29T07:48:19Z LAUNCH_PID=9948 HISTORICAL_PRE_GUARD=1
+HOST_LAUNCH_ABORTED=1
+GUARD_EXIT=1
+```
+`BEFORE_SUMMARY_SHA256=866835E4995B430C19C242C9BA09BD3B683D78D82B83BDFC0F6C0BECA2320A6B` and `AFTER_SUMMARY_SHA256=866835E4995B430C19C242C9BA09BD3B683D78D82B83BDFC0F6C0BECA2320A6B`; `HAS_LAUNCH_PID=True`, so the historical transcript survived.
+
+Exact host-only analyzer re-run command:
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\analyze_cdb_dumps.ps1' | Select-String -Pattern 'CDB_PATH=|CDB_LAUNCH_MODE=|CDB_COMMAND_|CDB_DUMP_COUNT=|CDB_OUTPUT_LINES=|CDB_EXIT=|CDB_ANALYSIS_SUCCESS=|CDB_ANALYSIS_FAILED='
+'ANALYZER_EXIT=' + $LASTEXITCODE
+```
+Exact observed lines: `CDB_PATH=...\amd64\cdb.exe`, `CDB_DUMP_COUNT=1`, `CDB_LAUNCH_MODE=COPIED CDB_COPY_DIR=C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime`, `CDB_COMMAND_ANALYZE=1 !analyze -v`, `CDB_COMMAND_R_R9=1 r r9`, `CDB_COMMAND_K=1 k`, `CDB_COMMAND_LN_COUNT=4`, `CDB_OUTPUT_LINES=1000`, `CDB_EXIT=0`, `CDB_ANALYSIS_SUCCESS=1`, `ANALYZER_EXIT=0`; summary marker counts each `1`. Behavioral no-dump probe with `-OutDir C:\Users\Ryzen\AppData\Local\Temp\opencode\wrp81_nodump_probe` observed `CDB_ANALYSIS_NO_DUMP=1 STALE_ANALYSIS_CLEARED=1`, `NO_DUMP_EXIT=0`, `STALE_ANALYSIS_EXISTS=False`.
+
+Final wiring test observed `PASS cdb dump wiring`, `TEST_EXIT=0`; parse counts for test, analyzer, and launcher all `0`.
 
 No Windows 8.1 shell success is claimed.

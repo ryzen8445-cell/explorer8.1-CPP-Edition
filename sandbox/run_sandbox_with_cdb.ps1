@@ -7,12 +7,22 @@ $wsb = Join-Path $scriptDir 'wrp81_sandbox.wsb'
 $analyzer = Join-Path $scriptDir 'analyze_cdb_dumps.ps1'
 $summary = Join-Path $outDir 'sandbox_summary.txt'
 $hostLog = Join-Path $outDir 'host_cdb_launch.log'
+$once = Join-Path $outDir '.sandbox_run_once'
 $sandboxExe = Join-Path $env:WINDIR 'System32\WindowsSandbox.exe'
 $deadlineSeconds = 1200
 
 function Write-HostLine([string]$Text) {
     Write-Output $Text
     Add-Content -LiteralPath $hostLog -Value $Text -Encoding UTF8 -ErrorAction SilentlyContinue
+}
+
+if (Test-Path -LiteralPath $once) {
+    $prior = (Get-Content -LiteralPath $once -Raw -ErrorAction SilentlyContinue).Trim()
+    Write-Output 'RUN_ALREADY_PERFORMED=1'
+    Write-Output ('PRIOR_RUN_MARKER=' + $prior)
+    Add-Content -LiteralPath $hostLog -Value 'RUN_ALREADY_PERFORMED=1' -Encoding UTF8 -ErrorAction SilentlyContinue
+    Write-Output 'HOST_LAUNCH_ABORTED=1'
+    exit 1
 }
 
 Set-Content -LiteralPath $hostLog -Encoding UTF8 -Value @(
@@ -40,6 +50,7 @@ foreach ($path in @($wsb, $analyzer)) {
 }
 
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+Set-Content -LiteralPath $once -Encoding UTF8 -Value ('SANDBOX_RUN_ONCE=1 AT=' + (Get-Date).ToString('o'))
 $dumpDir = Join-Path $outDir 'dumps'
 New-Item -ItemType Directory -Path $dumpDir -Force | Out-Null
 foreach ($path in @($summary, (Join-Path $outDir 'wrp81.log'), (Join-Path $outDir 'desktop_capture.bmp'))) {
@@ -49,6 +60,9 @@ foreach ($path in @($summary, (Join-Path $outDir 'wrp81.log'), (Join-Path $outDi
 }
 Get-ChildItem -LiteralPath $dumpDir -Filter '*.dmp' -File -ErrorAction SilentlyContinue |
     Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath $outDir -Filter 'cdb_analysis_*.txt' -File -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+$launchFailed = $false
 
 Write-HostLine ('HOST_SANDBOX_EXE=' + $sandboxExe)
 Write-HostLine ('HOST_WSB=' + $wsb)
@@ -78,6 +92,7 @@ $watch.Stop()
 if ($complete) {
     Write-HostLine 'SANDBOX_COMPLETE=1'
 } else {
+    $launchFailed = $true
     Write-HostLine ('SANDBOX_TIMEOUT=1 SECONDS=' + [int]$watch.Elapsed.TotalSeconds)
 }
 try {
@@ -90,11 +105,22 @@ try {
     Write-HostLine ('SANDBOX_EXIT_ERROR=' + $_.Exception.Message)
 }
 
+$analyzerExit = 1
 try {
     & $analyzer
-    Write-HostLine ('ANALYZER_EXIT=' + $LASTEXITCODE)
+    $analyzerExit = $LASTEXITCODE
+    Write-HostLine ('ANALYZER_EXIT=' + $analyzerExit)
 } catch {
     Write-HostLine ('ANALYZER_ERROR=' + $_.Exception.Message)
+}
+if ($analyzerExit -ne 0) {
+    $launchFailed = $true
+    Write-HostLine ('ANALYZER_NONZERO=1 EXIT=' + $analyzerExit)
+}
+Write-HostLine 'HOST_CDB_ATTEMPT_COMPLETE=1'
+if ($launchFailed) {
+    Write-HostLine 'HOST_CDB_LAUNCH_FAILED=1'
+    exit 1
 }
 Write-HostLine 'HOST_CDB_LAUNCH_COMPLETE=1'
 exit 0

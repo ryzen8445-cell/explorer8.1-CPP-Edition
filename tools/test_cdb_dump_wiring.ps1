@@ -24,6 +24,11 @@ if (-not (Test-Path -LiteralPath $runner)) {
             Fail "missing $needle in sandbox runner"
         }
     }
+    foreach ($needle in @("DumpCount' -Value 5", "DumpType' -Value 1", '-PropertyType ExpandString')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing value-level assertion $needle in sandbox runner"
+        }
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {
@@ -37,7 +42,9 @@ if (-not (Test-Path -LiteralPath $analyzer)) {
     $text = Get-Content -LiteralPath $analyzer -Raw
     foreach ($needle in @('_NT_SYMBOL_PATH', $symbolPath, 'Get-AppxPackage', '!analyze -v', 'r r9',
                           'CDB_ANALYSIS_NO_DUMP=1', 'CDB_NOT_FOUND=1', 'sandbox_summary.txt',
-                          'wrp81_cdb_runtime', 'CDB_LAUNCH_MODE=COPIED', 'Exact matches:')) {
+                          'wrp81_cdb_runtime', 'CDB_LAUNCH_MODE=COPIED', 'Exact matches:',
+                          'CDB_COMMAND_ANALYZE=1', 'CDB_COMMAND_R_R9=1', 'CDB_COMMAND_K=1',
+                          'cdb_analysis_*.txt', 'exit 1')) {
         if (-not $text.Contains($needle)) {
             Fail "missing $needle in cdb analyzer"
         }
@@ -57,10 +64,21 @@ if (-not (Test-Path -LiteralPath $launcher)) {
 } else {
     $text = Get-Content -LiteralPath $launcher -Raw
     foreach ($needle in @('WindowsSandbox.exe', 'wrp81_sandbox.wsb', 'RUN_COMPLETE=1', 'analyze_cdb_dumps.ps1',
-                          'WDAGUtilityAccount', 'HOST_CDB_LAUNCH_COMPLETE=1')) {
+                          'WDAGUtilityAccount', 'HOST_CDB_LAUNCH_COMPLETE=1', '.sandbox_run_once',
+                          'RUN_ALREADY_PERFORMED=1', 'HOST_CDB_ATTEMPT_COMPLETE=1', 'ANALYZER_NONZERO=1',
+                          'cdb_analysis_*.txt', 'SANDBOX_TIMEOUT=1')) {
         if (-not $text.Contains($needle)) {
             Fail "missing $needle in cdb launcher"
         }
+    }
+    $guard = $text.IndexOf('RUN_ALREADY_PERFORMED=1')
+    $logReset = $text.IndexOf('Set-Content -LiteralPath $hostLog')
+    if ($guard -ge 0 -and $logReset -ge 0 -and $guard -gt $logReset) {
+        Fail 'one-run guard appears after host log reset'
+    }
+    $onceWrites = @([regex]::Matches($text, 'Set-Content -LiteralPath \$once')).Count
+    if ($onceWrites -ne 1) {
+        Fail "expected exactly one sentinel write, found $onceWrites"
     }
 }
 
