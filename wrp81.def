@@ -103,3 +103,8 @@ EXPORTS
     Wrp81GetApplicationFrameIatHookState
     Wrp81ResetApplicationFrameIatHookState
     Wrp81InstallApplicationFrameIatHook
+    Wrp81FormatFrameWrapperSetWindowBandDiagnostic
+    Wrp81FindFrameWrapperSetWindowBandVtableSlotRva
+    Wrp81GetFrameWrapperSetWindowBandHookState
+    Wrp81ResetFrameWrapperSetWindowBandHookState
+    Wrp81InstallFrameWrapperSetWindowBandHook

@@ -344,6 +344,52 @@ extern "C" HWND WINAPI Hooked_CreateWindowInBandEx(DWORD exStyle,
     HINSTANCE instance, void* param, DWORD band) noexcept;
 void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept;
 
+// Read-only snapshot consumed by the FrameWrapper::SetWindowBand log formatter.
+// Fixed offsets keep the test contract and DLL ABI identical.
+struct Wrp81FrameWrapperSetWindowBandSnapshot {
+    ULONG_PTR thisPtr;
+    ULONG_PTR vtable;
+    ULONG_PTR slotRva;
+    ULONG_PTR targetFn;
+    ULONG_PTR targetRva;
+    DWORD band;
+    ULONG_PTR hwnd;
+    LONG hr;
+    DWORD err;
+    DWORD tid;
+};
+
+static_assert(sizeof(ULONG_PTR) == 8,
+    "FrameWrapper SetWindowBand snapshot is x64-only");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, thisPtr) == 0,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, vtable) == 8,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, slotRva) == 16,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, targetFn) == 24,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, targetRva) == 32,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, band) == 40,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, hwnd) == 48,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, hr) == 56,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, err) == 60,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, tid) == 64,
+    "layout");
+
+extern "C" size_t WINAPI Wrp81FormatFrameWrapperSetWindowBandDiagnostic(
+    const Wrp81FrameWrapperSetWindowBandSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept;
+extern "C" LONG WINAPI Hooked_FrameWrapperSetWindowBand(
+    ULONG_PTR thisPtr, DWORD band, ULONG_PTR arg3, ULONG_PTR arg4) noexcept;
+void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
+    ULONG_PTR targetRva) noexcept;
+
 extern "C" void WINAPI Wrp81RecordClassAtom(ATOM atom,
     const wchar_t* name) noexcept;
 extern "C" BOOL WINAPI Wrp81ResolveClassAtom(ATOM atom, wchar_t* out,

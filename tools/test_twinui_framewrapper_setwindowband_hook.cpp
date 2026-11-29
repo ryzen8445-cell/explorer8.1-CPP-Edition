@@ -53,7 +53,7 @@ using InstallFn = BOOL (WINAPI *)(HMODULE);
 using SetWindowBandFn = LONG (WINAPI *)(ULONG_PTR, DWORD, ULONG_PTR, ULONG_PTR);
 
 constexpr char kFakeModulePath[] = ".\\wrp81_fake_twinui_framewrapper.bin";
-constexpr DWORD kFakeImageSize = 0x70000;
+constexpr DWORD kFakeImageSize = 0x600000;
 constexpr DWORD kPeOffset = 0x80;
 constexpr DWORD kVtableRva = 0x50EE40;
 constexpr DWORD kSlotOffset = 0x30;
@@ -185,7 +185,8 @@ bool LogContainsSince(LONG_PTR start, const char* needle)
 
 bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
 {
-    *file = CreateFileA(kFakeModulePath, GENERIC_READ | GENERIC_WRITE, 0,
+    *file = CreateFileA(kFakeModulePath,
+        GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, 0,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (*file == INVALID_HANDLE_VALUE) {
         return false;
@@ -212,7 +213,7 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
         return false;
     }
 
-    *mapping = CreateFileMappingA(*file, nullptr, PAGE_READWRITE, 0,
+    *mapping = CreateFileMappingA(*file, nullptr, PAGE_EXECUTE_READWRITE, 0,
         kFakeImageSize, nullptr);
     if (*mapping == nullptr) {
         CloseHandle(*file);
@@ -221,7 +222,8 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
         return false;
     }
     *module = static_cast<HMODULE>(MapViewOfFile(*mapping,
-        FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, kFakeImageSize));
+        FILE_MAP_EXECUTE | FILE_MAP_READ | FILE_MAP_WRITE,
+        0, 0, kFakeImageSize));
     if (*module == nullptr) {
         CloseHandle(*mapping);
         *mapping = nullptr;
@@ -235,11 +237,6 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
     // that RVA so the installer-captured real forwarder really reaches the fake
     // function and forwarding is exercised end to end.
     BYTE* trampoline = reinterpret_cast<BYTE*>(*module) + kExpectedTargetRva;
-    DWORD trampolineProtection = 0;
-    if (!VirtualProtect(trampoline, 32, PAGE_EXECUTE_READWRITE,
-            &trampolineProtection)) {
-        return false;
-    }
     BYTE stub[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
         0, 0, 0, 0, 0, 0, 0, 0};
     const ULONG_PTR fakeFunction = reinterpret_cast<ULONG_PTR>(
@@ -270,6 +267,7 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
 
 int main()
 {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     HMODULE hooks = LoadLibraryA(".\\wrp81.dll");
     if (hooks == nullptr) {
         return Fail("load wrp81.dll");

@@ -414,6 +414,107 @@ extern "C" BOOL Wrp81InstallApplicationFrameIatHook(HMODULE module) noexcept {
     return ok ? TRUE : FALSE;
 }
 
+// ---- twinui.pcshell.dll FrameWrapper::SetWindowBand vtable slot hook -------
+// Log only. The slot and target RVAs come from the direct-CDB pass recorded in
+// docs/real-target-report.md section 12.21.21. Any mismatch fails closed: the
+// slot is not written and the hook state becomes terminal failure.
+constexpr ULONG_PTR kFrameWrapperSlotRva = 0x50EE70;
+constexpr ULONG_PTR kFrameWrapperTargetRva = 0x1B5930;
+
+extern "C" ULONG_PTR WINAPI
+Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(HMODULE module) noexcept {
+    if (module == nullptr) {
+        return 0;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr ||
+        nt->OptionalHeader.SizeOfImage <=
+            kFrameWrapperSlotRva + sizeof(ULONG_PTR)) {
+        return 0;
+    }
+    const ULONG_PTR expected =
+        reinterpret_cast<ULONG_PTR>(module) + kFrameWrapperTargetRva;
+    const ULONG_PTR* slot = reinterpret_cast<const ULONG_PTR*>(
+        reinterpret_cast<BYTE*>(module) + kFrameWrapperSlotRva);
+    return *slot == expected ? kFrameWrapperSlotRva : 0;
+}
+
+static volatile LONG g_frameWrapperSetWindowBandHookState = 0;
+
+extern "C" LONG WINAPI
+Wrp81GetFrameWrapperSetWindowBandHookState() noexcept {
+    return InterlockedCompareExchange(&g_frameWrapperSetWindowBandHookState,
+        0, 0);
+}
+
+extern "C" void WINAPI
+Wrp81ResetFrameWrapperSetWindowBandHookState() noexcept {
+    InterlockedExchange(&g_frameWrapperSetWindowBandHookState, 0);
+}
+
+extern "C" BOOL Wrp81InstallFrameWrapperSetWindowBandHook(
+    HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&Wrp81InstallFrameWrapperSetWindowBandHook),
+        &self);
+    if (module == self) {
+        return FALSE;
+    }
+
+    const LONG prior = InterlockedCompareExchange(
+        &g_frameWrapperSetWindowBandHookState, 2, 0);
+    if (prior != 0) {
+        return prior == 1 ? TRUE : FALSE;
+    }
+
+    const ULONG_PTR slotRva =
+        Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(module);
+    ULONG_PTR* slot = nullptr;
+    ULONG_PTR previous = 0;
+    BOOL ok = FALSE;
+    if (slotRva != kFrameWrapperSlotRva) {
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED "
+            "rva=0x%llX expected=0x%llX\r\n",
+            static_cast<unsigned long long>(slotRva),
+            static_cast<unsigned long long>(kFrameWrapperSlotRva));
+        Wrp81LogMessage(line);
+    } else {
+        slot = reinterpret_cast<ULONG_PTR*>(
+            reinterpret_cast<BYTE*>(module) + slotRva);
+        previous = *slot;
+        const ULONG_PTR hook =
+            reinterpret_cast<ULONG_PTR>(&Hooked_FrameWrapperSetWindowBand);
+        if (previous == hook) {
+            ok = TRUE;
+        } else {
+            Wrp81SetRealFrameWrapperSetWindowBand(
+                reinterpret_cast<void*>(previous), kFrameWrapperTargetRva);
+            ok = WriteIatSlot(slot, hook) ? TRUE : FALSE;
+        }
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: twinui FrameWrapper SetWindowBand vtable hook %s "
+            "rva=0x%llX real=%p targetRva=0x%llX\r\n",
+            ok ? "installed" : "FAILED",
+            static_cast<unsigned long long>(slotRva),
+            reinterpret_cast<void*>(previous),
+            static_cast<unsigned long long>(kFrameWrapperTargetRva));
+        Wrp81LogMessage(line);
+    }
+
+    InterlockedExchange(&g_frameWrapperSetWindowBandHookState,
+        ok ? 1 : 3);
+    return ok ? TRUE : FALSE;
+}
+
 // ---- Diagnostic RaiseFailFastException capture -----------------------------
 // Read-only/log-and-forward only. The hook records the exact EXCEPTION_RECORD,
 // flushes the log, then calls the original function with the same arguments.
@@ -3146,6 +3247,7 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
         Wrp81InstallOrdinal2567Hook(module);
         Wrp81InstallTwinui9C670SubcallProbe(module);
         Wrp81InstallAppFrameBoundaryProbe(module);
+        Wrp81InstallFrameWrapperSetWindowBandHook(module);
     } else if (twinuiSystem) {
         Wrp81InstallTwinuiVtable38Probe(module);
         Wrp81InstallTwinui9C670BranchProbe(module);
@@ -4321,6 +4423,7 @@ extern "C" BOOL InstallWrp81Hooks() {
         Wrp81InstallSiteProbe(existingTwinui);
         Wrp81InstallTwinui9C670SubcallProbe(existingTwinui);
         Wrp81InstallAppFrameBoundaryProbe(existingTwinui);
+        Wrp81InstallFrameWrapperSetWindowBandHook(existingTwinui);
     }
     HMODULE existingSystemTwinui = GetModuleHandleW(L"twinui.dll");
     if (existingSystemTwinui != nullptr) {
