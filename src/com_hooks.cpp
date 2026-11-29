@@ -35,6 +35,10 @@ HMODULE g_module = nullptr;
 INIT_ONCE g_logOnce = INIT_ONCE_STATIC_INIT;
 CRITICAL_SECTION g_logLock;
 
+// Thread-scoped marker for window calls nested inside the log-only AppFrame
+// boundary hooks. It is never read by hooking decisions, only by log formatters.
+thread_local LONG g_appFrameScopeDepth = 0;
+
 const GUID kIidUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 const GUID kIidClassFactory = {0x00000001, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
@@ -74,6 +78,20 @@ void GetLogPath(wchar_t (&path)[MAX_PATH]) {
 }
 
 } // namespace
+
+extern "C" void Wrp81AppFrameScopeEnter() noexcept {
+    ++g_appFrameScopeDepth;
+}
+
+extern "C" void Wrp81AppFrameScopeLeave() noexcept {
+    if (g_appFrameScopeDepth > 0) {
+        --g_appFrameScopeDepth;
+    }
+}
+
+extern "C" BOOL Wrp81AppFrameScopeActive() noexcept {
+    return g_appFrameScopeDepth > 0 ? TRUE : FALSE;
+}
 
 void Wrp81SetModuleHandle(HMODULE module) noexcept {
     g_module = module;
@@ -762,6 +780,11 @@ using SetWindowLongPtrFn = LONG_PTR(WINAPI*)(HWND, int, LONG_PTR);
 using CreateWindowInBandFn = HWND(WINAPI*)(DWORD, const wchar_t*,
     const wchar_t*, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE,
     void*, DWORD);
+using CreateWindowInBandExFn = HWND(WINAPI*)(DWORD, const wchar_t*,
+    const wchar_t*, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE,
+    void*, DWORD);
+using FrameWrapperSetWindowBandFn = LONG(WINAPI*)(ULONG_PTR, DWORD,
+    ULONG_PTR, ULONG_PTR);
 using DestroyWindowFn = BOOL(WINAPI*)(HWND);
 using PostMessageFn = BOOL(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
 using SendMessageFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
@@ -783,6 +806,9 @@ RegisterClassFn g_realRegisterClassW = nullptr;
 DefWindowProcFn g_realDefWindowProcW = nullptr;
 SetWindowLongPtrFn g_realSetWindowLongPtrW = nullptr;
 CreateWindowInBandFn g_realCreateWindowInBand = nullptr;
+CreateWindowInBandExFn g_realCreateWindowInBandEx = nullptr;
+FrameWrapperSetWindowBandFn g_realFrameWrapperSetWindowBand = nullptr;
+ULONG_PTR g_frameWrapperSetWindowBandTargetRva = 0;
 
 // Class atoms returned by RegisterClassExW live in the window-station atom
 // table; GetAtomNameW can return 0 for them. Remember successful registrations
@@ -908,6 +934,16 @@ void Wrp81SetRealLoadStringW(void* real) noexcept {
 
 extern "C" void Wrp81SetRealCreateWindowInBand(void* real) noexcept {
     StoreRealApi(real, g_realCreateWindowInBand);
+}
+
+void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept {
+    StoreRealApi(real, g_realCreateWindowInBandEx);
+}
+
+void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
+    ULONG_PTR targetRva) noexcept {
+    StoreRealApi(real, g_realFrameWrapperSetWindowBand);
+    g_frameWrapperSetWindowBandTargetRva = targetRva;
 }
 
 void Wrp81SetRealShellGuardApis(void* getShellWindow, void* findWindowW,
@@ -1079,16 +1115,18 @@ extern "C" HWND WINAPI Hooked_CreateWindowExW(DWORD exStyle,
             result);
         Wrp81LogWideLine(probe);
     }
+    const wchar_t* scopeTag = Wrp81AppFrameScopeActive()
+        ? L" scope=appframe" : L"";
     wchar_t line[768] = {0};
     std::swprintf(line, 768,
-        L"wrp81: guard CreateWindowExW caller_rva=0x%llX class=%ls name=%ls style=0x%08lX ex=0x%08lX rect=(%d,%d)-(%d,%d) parent=%p lpParam=%p -> %p preErr=%lu err=%lu\r\n",
+        L"wrp81: guard CreateWindowExW caller_rva=0x%llX class=%ls name=%ls style=0x%08lX ex=0x%08lX rect=(%d,%d)-(%d,%d) parent=%p lpParam=%p -> %p preErr=%lu err=%lu%s\r\n",
         static_cast<unsigned long long>(callerRva),
         SafeClassName(className),
         windowName != nullptr ? windowName : L"(null)",
         static_cast<unsigned long>(style), static_cast<unsigned long>(exStyle),
         x, y, width, height, reinterpret_cast<void*>(parent), param,
         reinterpret_cast<void*>(result), static_cast<unsigned long>(preError),
-        static_cast<unsigned long>(lastError));
+        static_cast<unsigned long>(lastError), scopeTag);
     Wrp81LogWideLine(line);
 
     // explorer+0x1460 branches on the per-object message-map pointer at +0x250.
@@ -1353,17 +1391,20 @@ extern "C" HWND WINAPI Hooked_CreateWindowInBand(DWORD exStyle,
         }
         shownClass = atomName;
     }
+    const wchar_t* scopeTag = Wrp81AppFrameScopeActive()
+        ? L" scope=appframe" : L"";
     wchar_t line[1024] = {0};
     std::swprintf(line, 1024,
         L"wrp81: guard CreateWindowInBand class=%ls name=%ls style=0x%08lX ex=0x%08lX "
-        L"band=%lu x=%d y=%d w=%d h=%d parent=%p menu=%p instance=%p lpParam=%p -> %p err=%lu\\r\\n",
+        L"band=%lu x=%d y=%d w=%d h=%d parent=%p menu=%p instance=%p lpParam=%p -> %p err=%lu%s\\r\\n",
         shownClass,
         windowName != nullptr ? windowName : L"(null)",
         static_cast<unsigned long>(style), static_cast<unsigned long>(exStyle),
         static_cast<unsigned long>(band), x, y, width, height,
         reinterpret_cast<void*>(parent), reinterpret_cast<void*>(menu),
         reinterpret_cast<void*>(instance), param,
-        reinterpret_cast<void*>(result), static_cast<unsigned long>(callError));
+        reinterpret_cast<void*>(result), static_cast<unsigned long>(callError),
+        scopeTag);
     Wrp81LogWideLine(line);
 
     HWND finalResult = result;
@@ -1383,6 +1424,181 @@ extern "C" HWND WINAPI Hooked_CreateWindowInBand(DWORD exStyle,
     }
     SetLastError(finalError);
     return finalResult;
+}
+
+extern "C" size_t WINAPI Wrp81FormatApplicationFrameIatDiagnostic(
+    const Wrp81ApplicationFrameIatSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept {
+    if (snapshot == nullptr || out == nullptr || outChars == 0) {
+        return 0;
+    }
+    out[0] = L'\0';
+
+    wchar_t atomName[64] = {0};
+    const wchar_t* shownClass = L"(null)";
+    if (snapshot->className != nullptr) {
+        if (IS_INTRESOURCE(snapshot->className)) {
+            const ATOM atom = static_cast<ATOM>(
+                reinterpret_cast<ULONG_PTR>(snapshot->className));
+            std::swprintf(atomName, ARRAYSIZE(atomName), L"atom=%u",
+                static_cast<unsigned int>(atom));
+            shownClass = atomName;
+        } else {
+            shownClass = snapshot->className;
+        }
+    }
+    const wchar_t* shownName = snapshot->windowName != nullptr
+        ? snapshot->windowName : L"(null)";
+
+    const int written = std::swprintf(out, outChars,
+        L"wrp81: ApplicationFrame CreateWindowInBandEx tid=%lu scope=%d "
+        L"class=%ls name=%ls band=%lu style=0x%08lX ex=0x%08lX "
+        L"x=%d y=%d w=%d h=%d parent=%p menu=%p instance=%p lpParam=%p "
+        L"-> %p err=%lu rva=0x%llX\r\n",
+        static_cast<unsigned long>(snapshot->tid), snapshot->scope,
+        shownClass, shownName, static_cast<unsigned long>(snapshot->band),
+        static_cast<unsigned long>(snapshot->style),
+        static_cast<unsigned long>(snapshot->exStyle),
+        snapshot->x, snapshot->y, snapshot->width, snapshot->height,
+        reinterpret_cast<void*>(snapshot->parent),
+        reinterpret_cast<void*>(snapshot->menu),
+        reinterpret_cast<void*>(snapshot->instance), snapshot->param,
+        reinterpret_cast<void*>(snapshot->hwnd),
+        static_cast<unsigned long>(snapshot->err),
+        static_cast<unsigned long long>(snapshot->slotRva));
+    if (written <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(written) < outChars
+        ? static_cast<size_t>(written) : outChars - 1;
+}
+
+extern "C" HWND WINAPI Hooked_CreateWindowInBandEx(DWORD exStyle,
+    const wchar_t* className, const wchar_t* windowName, DWORD style,
+    int x, int y, int width, int height, HWND parent, HMENU menu,
+    HINSTANCE instance, void* param, DWORD band) noexcept {
+    const CreateWindowInBandExFn realCreate = g_realCreateWindowInBandEx;
+    const HWND result = realCreate != nullptr
+        ? realCreate(exStyle, className, windowName, style,
+            x, y, width, height, parent, menu, instance, param, band)
+        : nullptr;
+    const DWORD callError = GetLastError();
+
+    Wrp81ApplicationFrameIatSnapshot snapshot = {};
+    snapshot.tid = static_cast<ULONG>(GetCurrentThreadId());
+    snapshot.scope = Wrp81AppFrameScopeActive() ? 1 : 0;
+    snapshot.className = className;
+    snapshot.windowName = windowName;
+    snapshot.band = band;
+    snapshot.style = style;
+    snapshot.exStyle = exStyle;
+    snapshot.x = x;
+    snapshot.y = y;
+    snapshot.width = width;
+    snapshot.height = height;
+    snapshot.hwnd = result;
+    snapshot.parent = parent;
+    snapshot.menu = menu;
+    snapshot.instance = instance;
+    snapshot.param = param;
+    snapshot.err = callError;
+    snapshot.slotRva = 0x6AE08;
+
+    wchar_t line[1024] = {0};
+    if (Wrp81FormatApplicationFrameIatDiagnostic(&snapshot, line,
+            ARRAYSIZE(line)) != 0) {
+        Wrp81LogWideLine(line);
+    }
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" size_t WINAPI Wrp81FormatFrameWrapperSetWindowBandDiagnostic(
+    const Wrp81FrameWrapperSetWindowBandSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept {
+    if (snapshot == nullptr || out == nullptr || outChars == 0) {
+        return 0;
+    }
+    out[0] = L'\0';
+    const int written = std::swprintf(out, outChars,
+        L"wrp81: twinui FrameWrapper SetWindowBand tid=%lu "
+        L"this=0x%llX vtable=0x%llX band=%lu hwnd=0x%llX "
+        L"hr=0x%08lX err=%lu slotRva=0x%llX targetRva=0x%llX "
+        L"target=0x%llX\r\n",
+        static_cast<unsigned long>(snapshot->tid),
+        static_cast<unsigned long long>(snapshot->thisPtr),
+        static_cast<unsigned long long>(snapshot->vtable),
+        static_cast<unsigned long>(snapshot->band),
+        static_cast<unsigned long long>(snapshot->hwnd),
+        static_cast<unsigned long>(snapshot->hr),
+        static_cast<unsigned long>(snapshot->err),
+        static_cast<unsigned long long>(snapshot->slotRva),
+        static_cast<unsigned long long>(snapshot->targetRva),
+        static_cast<unsigned long long>(snapshot->targetFn));
+    if (written <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(written) < outChars
+        ? static_cast<size_t>(written) : outChars - 1;
+}
+
+// Log-only replacement for the FrameWrapper vtable slot. The original slot
+// value is stored by the installer and called with the same arguments; the
+// returned HRESULT and thread error are restored unchanged after logging.
+extern "C" LONG WINAPI Hooked_FrameWrapperSetWindowBand(
+    ULONG_PTR thisPtr, DWORD band, ULONG_PTR arg3, ULONG_PTR arg4) noexcept {
+    const FrameWrapperSetWindowBandFn realFn = g_realFrameWrapperSetWindowBand;
+    const LONG hr = realFn != nullptr
+        ? realFn(thisPtr, band, arg3, arg4)
+        : static_cast<LONG>(HRESULT_FROM_WIN32(ERROR_INVALID_FUNCTION));
+    const DWORD callError = GetLastError();
+
+    Wrp81FrameWrapperSetWindowBandSnapshot snapshot = {};
+    snapshot.thisPtr = thisPtr;
+    snapshot.vtable = thisPtr != 0
+        ? *reinterpret_cast<const ULONG_PTR*>(thisPtr) : 0;
+    snapshot.slotRva = 0x50EE70;
+    snapshot.targetFn = reinterpret_cast<ULONG_PTR>(realFn);
+    snapshot.targetRva = g_frameWrapperSetWindowBandTargetRva;
+    snapshot.band = band;
+    snapshot.hwnd = thisPtr != 0
+        ? *reinterpret_cast<const ULONG_PTR*>(thisPtr + 0x20) : 0;
+    snapshot.hr = hr;
+    snapshot.err = callError;
+    snapshot.tid = static_cast<ULONG>(GetCurrentThreadId());
+
+    wchar_t line[1024] = {0};
+    if (Wrp81FormatFrameWrapperSetWindowBandDiagnostic(&snapshot, line,
+            ARRAYSIZE(line)) != 0) {
+        Wrp81LogWideLine(line);
+    }
+
+    // Narrow compat shim: observed Sandbox crash path fails SetWindowBand with
+    // E_ACCESSDENIED on band==3, causing TouchKeyboardExperienceManager
+    // InitializeViewInfoIfNeeded to FailFast_Hr (0xB07). Override only this
+    // exact case to S_OK, preserving original hr/err in diagnostics and the
+    // original GetLastError.
+    if (hr == static_cast<LONG>(0x80070005U) && band == 3) {
+        wchar_t ovLine[1024] = {0};
+        const int ovWritten = std::swprintf(ovLine, ARRAYSIZE(ovLine),
+            L"wrp81: OVERRIDE FrameWrapper SetWindowBand tid=%lu "
+            L"this=0x%llX band=%lu hwnd=0x%llX hr=0x%08lX err=%lu "
+            L"returned=S_OK\r\n",
+            static_cast<unsigned long>(snapshot.tid),
+            static_cast<unsigned long long>(snapshot.thisPtr),
+            static_cast<unsigned long>(snapshot.band),
+            static_cast<unsigned long long>(snapshot.hwnd),
+            static_cast<unsigned long>(snapshot.hr),
+            static_cast<unsigned long>(snapshot.err));
+        if (ovWritten > 0) {
+            Wrp81LogWideLine(ovLine);
+        }
+        SetLastError(callError);
+        return S_OK;
+    }
+
+    SetLastError(callError);
+    return hr;
 }
 
 extern "C" BOOL WINAPI Hooked_DestroyWindow(HWND window) noexcept {

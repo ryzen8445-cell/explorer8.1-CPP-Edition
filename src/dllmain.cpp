@@ -12,6 +12,17 @@
 
 static BYTE* AllocateNearStub(ULONG_PTR site);
 
+struct Wrp81AppFrameBoundarySnapshot {
+    ULONG_PTR siteRva;
+    ULONG_PTR thisPtr;
+    ULONG_PTR arg2;
+    ULONG_PTR arg3;
+    ULONG_PTR vtable;
+    ULONG_PTR targetFn;
+    LONG hr;
+    char name[64];
+};
+
 namespace {
 
 const GUID kIidClassFactoryForTest = {
@@ -290,6 +301,279 @@ BOOL PatchImport(HMODULE module, const char* dllName, const char* functionName,
         }
     }
     return FALSE;
+}
+
+// Read-only locator for the pinned ApplicationFrame import slot. Returns the
+// matched entry's IAT slot RVA, not the USER32 descriptor's FirstThunk base;
+// CreateWindowInBandEx is not the first import in the real module.
+extern "C" ULONG_PTR WINAPI Wrp81FindApplicationFrameIatSlotRva(
+    HMODULE module) noexcept {
+    if (module == nullptr) {
+        return 0;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr) {
+        return 0;
+    }
+    IMAGE_DATA_DIRECTORY* directory =
+        &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (directory->VirtualAddress == 0 || directory->Size == 0) {
+        return 0;
+    }
+
+    auto* base = reinterpret_cast<BYTE*>(module);
+    auto* descriptor = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
+        base + directory->VirtualAddress);
+    for (; descriptor->Name != 0; ++descriptor) {
+        const char* importedDll =
+            reinterpret_cast<const char*>(base + descriptor->Name);
+        if (_stricmp(importedDll, "USER32.dll") != 0 ||
+            descriptor->OriginalFirstThunk == 0 ||
+            descriptor->FirstThunk == 0) {
+            continue;
+        }
+        auto* lookupBase = reinterpret_cast<IMAGE_THUNK_DATA*>(
+            base + descriptor->OriginalFirstThunk);
+        for (auto* lookup = lookupBase; lookup->u1.AddressOfData != 0;
+            ++lookup) {
+            if ((lookup->u1.Ordinal & IMAGE_ORDINAL_FLAG) != 0) {
+                continue;
+            }
+            auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
+                base + lookup->u1.AddressOfData);
+            if (std::strcmp(byName->Name, "CreateWindowInBandEx") == 0) {
+                const ULONG_PTR entryIndex =
+                    static_cast<ULONG_PTR>(lookup - lookupBase);
+                return descriptor->FirstThunk +
+                    entryIndex * sizeof(IMAGE_THUNK_DATA64);
+            }
+        }
+    }
+    return 0;
+}
+
+static volatile LONG g_appFrameIatHookState = 0;
+
+extern "C" LONG WINAPI Wrp81GetApplicationFrameIatHookState() noexcept {
+    return InterlockedCompareExchange(&g_appFrameIatHookState, 0, 0);
+}
+
+extern "C" void WINAPI Wrp81ResetApplicationFrameIatHookState() noexcept {
+    InterlockedExchange(&g_appFrameIatHookState, 0);
+}
+
+extern "C" BOOL Wrp81InstallApplicationFrameIatHook(HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&Wrp81InstallApplicationFrameIatHook), &self);
+    if (module == self) {
+        return FALSE;
+    }
+
+    const LONG prior =
+        InterlockedCompareExchange(&g_appFrameIatHookState, 2, 0);
+    if (prior != 0) {
+        return prior == 1 ? TRUE : FALSE;
+    }
+
+    const ULONG_PTR slotRva = Wrp81FindApplicationFrameIatSlotRva(module);
+    void* const hook = reinterpret_cast<void*>(&Hooked_CreateWindowInBandEx);
+    void* previous = nullptr;
+    BOOL ok = FALSE;
+    if (slotRva != 0x6AE08) {
+        char line[192] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: ApplicationFrame CreateWindowInBandEx IAT hook FAILED "
+            "rva=0x%llX expected=0x6AE08\r\n",
+            static_cast<unsigned long long>(slotRva));
+        Wrp81LogMessage(line);
+    } else {
+        ok = PatchImport(module, "USER32.dll", "CreateWindowInBandEx", 0,
+            false, hook, &previous);
+        const BOOL previousIsSelf = ok && previous == hook;
+        if (ok && previous != nullptr && !previousIsSelf) {
+            Wrp81SetRealApplicationFrameCreateWindowInBandEx(previous);
+        } else {
+            ok = FALSE;
+        }
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: ApplicationFrame CreateWindowInBandEx IAT hook %s "
+            "rva=0x%llX real=%p\r\n",
+            ok ? "installed" : "FAILED",
+            static_cast<unsigned long long>(slotRva), previous);
+        Wrp81LogMessage(line);
+    }
+
+    InterlockedExchange(&g_appFrameIatHookState, ok ? 1 : 3);
+    return ok ? TRUE : FALSE;
+}
+
+// ---- twinui.pcshell.dll FrameWrapper::SetWindowBand vtable slot hook -------
+// Log only. The slot and target RVAs come from the direct-CDB pass recorded in
+// docs/real-target-report.md section 12.21.21. Any mismatch fails closed: the
+// slot is not written and the hook state becomes terminal failure.
+constexpr ULONG_PTR kFrameWrapperSlotRva = 0x50EE70;
+constexpr ULONG_PTR kFrameWrapperTargetRva = 0x1B5930;
+constexpr ULONG_PTR kFrameWrapperTargetRvaAlt = 0x1F5930;
+constexpr BYTE kFrameWrapperSetWindowBandPrologue[] = {
+    0x40, 0x53,                         // push rbx
+    0x48, 0x83, 0xEC, 0x30,             // sub rsp,30h
+    0x4C, 0x8B, 0x51, 0x18,             // mov r10,[rcx+18h]
+    0x44, 0x8B, 0xCA,                   // mov r9d,edx
+    0x48, 0x8B, 0x51, 0x20,             // mov rdx,[rcx+20h]
+    0x45, 0x33, 0xC0,                   // xor r8d,r8d
+    0x49, 0x8B, 0xCA,                   // mov rcx,r10
+    0x49, 0x8B, 0x02,                   // mov rax,[r10]
+    0x48, 0x8B, 0x40, 0x20,             // mov rax,[rax+20h]
+};
+
+static bool Wrp81IsAllowedFrameWrapperSetWindowBandTarget(
+    HMODULE module, ULONG_PTR target, ULONG_PTR* outTargetRva) noexcept {
+    if (outTargetRva != nullptr) {
+        *outTargetRva = 0;
+    }
+    if (module == nullptr) {
+        return false;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr) {
+        return false;
+    }
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(module);
+    const ULONG_PTR imageEnd =
+        base + static_cast<ULONG_PTR>(nt->OptionalHeader.SizeOfImage);
+    if (target < base || target + sizeof(kFrameWrapperSetWindowBandPrologue) > imageEnd) {
+        return false;
+    }
+    const ULONG_PTR targetRva = target - base;
+    if (targetRva != kFrameWrapperTargetRva &&
+        targetRva != kFrameWrapperTargetRvaAlt) {
+        return false;
+    }
+    if (std::memcmp(reinterpret_cast<const void*>(target),
+            kFrameWrapperSetWindowBandPrologue,
+            sizeof(kFrameWrapperSetWindowBandPrologue)) != 0) {
+        return false;
+    }
+    if (outTargetRva != nullptr) {
+        *outTargetRva = targetRva;
+    }
+    return true;
+}
+
+extern "C" ULONG_PTR WINAPI
+Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(HMODULE module) noexcept {
+    if (module == nullptr) {
+        return 0;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr ||
+        nt->OptionalHeader.SizeOfImage <=
+            kFrameWrapperSlotRva + sizeof(ULONG_PTR)) {
+        return 0;
+    }
+    const ULONG_PTR* slot = reinterpret_cast<const ULONG_PTR*>(
+        reinterpret_cast<BYTE*>(module) + kFrameWrapperSlotRva);
+    ULONG_PTR targetRva = 0;
+    return Wrp81IsAllowedFrameWrapperSetWindowBandTarget(module, *slot,
+        &targetRva) ? kFrameWrapperSlotRva : 0;
+}
+
+static volatile LONG g_frameWrapperSetWindowBandHookState = 0;
+
+extern "C" LONG WINAPI
+Wrp81GetFrameWrapperSetWindowBandHookState() noexcept {
+    return InterlockedCompareExchange(&g_frameWrapperSetWindowBandHookState,
+        0, 0);
+}
+
+extern "C" void WINAPI
+Wrp81ResetFrameWrapperSetWindowBandHookState() noexcept {
+    InterlockedExchange(&g_frameWrapperSetWindowBandHookState, 0);
+}
+
+extern "C" BOOL Wrp81InstallFrameWrapperSetWindowBandHook(
+    HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&Wrp81InstallFrameWrapperSetWindowBandHook),
+        &self);
+    if (module == self) {
+        return FALSE;
+    }
+
+    const LONG prior = InterlockedCompareExchange(
+        &g_frameWrapperSetWindowBandHookState, 2, 0);
+    if (prior != 0) {
+        return prior == 1 ? TRUE : FALSE;
+    }
+
+    const ULONG_PTR slotRva =
+        Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(module);
+    ULONG_PTR* slot = nullptr;
+    ULONG_PTR previous = 0;
+    ULONG_PTR targetRva = 0;
+    BOOL ok = FALSE;
+    if (slotRva != kFrameWrapperSlotRva) {
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED "
+            "rva=0x%llX expected=0x%llX\r\n",
+            static_cast<unsigned long long>(slotRva),
+            static_cast<unsigned long long>(kFrameWrapperSlotRva));
+        Wrp81LogMessage(line);
+    } else {
+        slot = reinterpret_cast<ULONG_PTR*>(
+            reinterpret_cast<BYTE*>(module) + slotRva);
+        previous = *slot;
+        const bool allowed = Wrp81IsAllowedFrameWrapperSetWindowBandTarget(
+            module, previous, &targetRva);
+        const ULONG_PTR hook =
+            reinterpret_cast<ULONG_PTR>(&Hooked_FrameWrapperSetWindowBand);
+        if (previous == hook) {
+            targetRva = kFrameWrapperTargetRva;
+            ok = TRUE;
+        } else if (!allowed) {
+            char line[320] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED "
+                "slotRva=0x%llX target=%p targetRva=0x%llX prologue_mismatch\r\n",
+                static_cast<unsigned long long>(slotRva),
+                reinterpret_cast<void*>(previous),
+                static_cast<unsigned long long>(targetRva));
+            Wrp81LogMessage(line);
+        } else {
+            Wrp81SetRealFrameWrapperSetWindowBand(
+                reinterpret_cast<void*>(previous), targetRva);
+            ok = WriteIatSlot(slot, hook) ? TRUE : FALSE;
+        }
+        if (ok || previous == hook) {
+            char line[256] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: twinui FrameWrapper SetWindowBand vtable hook %s "
+                "rva=0x%llX real=%p targetRva=0x%llX\r\n",
+                ok ? "installed" : "FAILED",
+                static_cast<unsigned long long>(slotRva),
+                reinterpret_cast<void*>(previous),
+                static_cast<unsigned long long>(targetRva));
+            Wrp81LogMessage(line);
+        }
+    }
+
+    InterlockedExchange(&g_frameWrapperSetWindowBandHookState,
+        ok ? 1 : 3);
+    return ok ? TRUE : FALSE;
 }
 
 // ---- Diagnostic RaiseFailFastException capture -----------------------------
@@ -1553,6 +1837,362 @@ extern "C" LONG WINAPI Wrp81GetTwinui9C670SubcallProbeState() noexcept {
     return g_twinui9C670SubcallProbeState;
 }
 
+namespace {
+
+struct Wrp81AppFrameBoundarySite {
+    ULONG_PTR rva;
+    const char* name;
+    size_t length;
+    BYTE expected[6];
+};
+
+static LONG g_appFrameBoundaryProbeState = 0;
+static ULONG_PTR g_appFrameBoundaryModuleBase = 0;
+
+static const Wrp81AppFrameBoundarySite kAppFrameBoundarySites[] = {
+    {0x3B8607ULL, "CreateFrameWithWrapper", 6,
+        {0xFF, 0x15, 0xEB, 0xA9, 0x18, 0x00}},
+    {0x1F47ECULL, "nested159", 6,
+        {0xFF, 0x15, 0x06, 0xE8, 0x34, 0x00}},
+    {0x1F4844ULL, "nested160", 5,
+        {0xE8, 0x43, 0xFC, 0xFF, 0xFF, 0x00}},
+    {0x3B8653ULL, "GetFrame", 6,
+        {0xFF, 0x15, 0x9F, 0xA9, 0x18, 0x00}},
+    {0x3B8678ULL, "GetFrameWindow", 6,
+        {0xFF, 0x15, 0x7A, 0xA9, 0x18, 0x00}},
+    {0x3B8719ULL, "SetShellCloak", 6,
+        {0xFF, 0x15, 0xD9, 0xA8, 0x18, 0x00}},
+};
+
+static void Wrp81BuildAppFrameExpectedSignature(ULONG_PTR callSite,
+    BYTE* expected, size_t count) noexcept {
+    if (expected == nullptr) {
+        return;
+    }
+    std::memset(expected, 0, count);
+    // The runtime installer and the test pass absolute image addresses, while
+    // hooks and the formatter use raw RVAs. Prefer the active module base, then
+    // the pinned raw DLL base; the low-24-bit fallback only covers synthetic
+    // callers whose base is not registered.
+    ULONG_PTR siteRva = callSite & 0x00FFFFFFULL;
+    if (g_appFrameBoundaryModuleBase != 0 &&
+        callSite >= g_appFrameBoundaryModuleBase &&
+        callSite < g_appFrameBoundaryModuleBase + 0x400000ULL) {
+        siteRva = callSite - g_appFrameBoundaryModuleBase;
+    } else if (callSite >= 0x180000000ULL &&
+        callSite < 0x180000000ULL + 0x400000ULL) {
+        siteRva = callSite - 0x180000000ULL;
+    }
+    for (const auto& site : kAppFrameBoundarySites) {
+        if (site.rva == siteRva && site.length >= count) {
+            std::memcpy(expected, site.expected, count);
+            return;
+        }
+    }
+}
+
+} // namespace
+
+extern "C" size_t WINAPI Wrp81FormatAppFrameBoundaryDiagnostic(
+    const Wrp81AppFrameBoundarySnapshot* snapshot, char* out,
+    size_t outSize) noexcept {
+    if (snapshot == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const char* name = snapshot->name[0] != '\0' ? snapshot->name : "unknown";
+    const int used = std::snprintf(out, outSize,
+        "wrp81: appframe-boundary site=twinui.pcshell.dll+0x%06llX name=%s "
+        "this=0x%016llX arg2=0x%016llX arg3=0x%016llX "
+        "vtable=0x%016llX target=0x%016llX -> hr=0x%08lX\r\n",
+        static_cast<unsigned long long>(snapshot->siteRva),
+        name,
+        static_cast<unsigned long long>(snapshot->thisPtr),
+        static_cast<unsigned long long>(snapshot->arg2),
+        static_cast<unsigned long long>(snapshot->arg3),
+        static_cast<unsigned long long>(snapshot->vtable),
+        static_cast<unsigned long long>(snapshot->targetFn),
+        static_cast<unsigned long>(static_cast<unsigned int>(snapshot->hr)));
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" void WINAPI Wrp81BuildAppFrameIndirect6Patch(
+    ULONG_PTR callSite, ULONG_PTR stub, BYTE* expected,
+    BYTE* replacement) noexcept {
+    if (expected == nullptr || replacement == nullptr) {
+        return;
+    }
+    Wrp81BuildAppFrameExpectedSignature(callSite, expected, 6);
+    const INT32 rel32 = static_cast<INT32>(
+        static_cast<INT64>(stub) - (static_cast<INT64>(callSite) + 5));
+    replacement[0] = 0xE8;
+    std::memcpy(replacement + 1, &rel32, sizeof(rel32));
+    replacement[5] = 0x90;
+}
+
+extern "C" void WINAPI Wrp81BuildAppFrameDirect5Patch(
+    ULONG_PTR callSite, ULONG_PTR stub, BYTE* expected,
+    BYTE* replacement) noexcept {
+    if (expected == nullptr || replacement == nullptr) {
+        return;
+    }
+    Wrp81BuildAppFrameExpectedSignature(callSite, expected, 5);
+    const INT32 rel32 = static_cast<INT32>(
+        static_cast<INT64>(stub) - (static_cast<INT64>(callSite) + 5));
+    replacement[0] = 0xE8;
+    std::memcpy(replacement + 1, &rel32, sizeof(rel32));
+}
+
+extern "C" void WINAPI Wrp81BuildAppFrameNearStub(
+    ULONG_PTR hook, BYTE* stub) noexcept {
+    if (stub == nullptr) {
+        return;
+    }
+    static const BYTE kJump[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+    std::memcpy(stub, kJump, sizeof(kJump));
+    for (unsigned i = 0; i < 8; ++i) {
+        stub[6 + i] = static_cast<BYTE>((hook >> (8 * i)) & 0xFF);
+    }
+}
+
+extern "C" LONG WINAPI Wrp81GetAppFrameBoundaryProbeState() noexcept {
+    return g_appFrameBoundaryProbeState;
+}
+
+extern "C" void WINAPI Wrp81ResetAppFrameBoundaryProbeState() noexcept {
+    InterlockedExchange(&g_appFrameBoundaryProbeState, 0);
+}
+
+using Wrp81AppFrameFn = HRESULT (WINAPI *)(ULONG_PTR, ULONG_PTR,
+    ULONG_PTR, ULONG_PTR);
+
+static void Wrp81LogAppFrameBoundary(ULONG_PTR siteRva, const char* name,
+    ULONG_PTR thisPtr, ULONG_PTR arg2, ULONG_PTR arg3, ULONG_PTR vtable,
+    ULONG_PTR targetFn, HRESULT hr) noexcept {
+    Wrp81AppFrameBoundarySnapshot snapshot = {};
+    snapshot.siteRva = siteRva;
+    snapshot.thisPtr = thisPtr;
+    snapshot.arg2 = arg2;
+    snapshot.arg3 = arg3;
+    snapshot.vtable = vtable;
+    snapshot.targetFn = targetFn;
+    snapshot.hr = static_cast<LONG>(hr);
+    std::snprintf(snapshot.name, sizeof(snapshot.name), "%s", name);
+    char line[1024] = {0};
+    if (Wrp81FormatAppFrameBoundaryDiagnostic(&snapshot, line,
+            sizeof(line)) != 0) {
+        Wrp81LogMessage(line);
+        Wrp81FlushLog();
+    }
+}
+
+// The original CFG-dispatch sites put the real target in RAX immediately
+// before the call. Read the same vtable slot here and forward with the exact
+// incoming register values; no HRESULT or object identity is changed.
+static HRESULT Wrp81InvokeAppFrameCfgBoundary(ULONG_PTR siteRva,
+    const char* name, ULONG_PTR slot, ULONG_PTR thisPtr, ULONG_PTR arg2,
+    ULONG_PTR arg3, ULONG_PTR arg4) noexcept {
+    ULONG_PTR vtable = 0;
+    ULONG_PTR targetFn = 0;
+    if (thisPtr != 0 &&
+        !IsBadReadPtr(reinterpret_cast<const void*>(thisPtr),
+            sizeof(ULONG_PTR))) {
+        std::memcpy(&vtable, reinterpret_cast<const void*>(thisPtr),
+            sizeof(vtable));
+        if (vtable != 0 &&
+            !IsBadReadPtr(reinterpret_cast<const void*>(vtable + slot),
+                sizeof(ULONG_PTR))) {
+            std::memcpy(&targetFn,
+                reinterpret_cast<const void*>(vtable + slot),
+                sizeof(targetFn));
+        }
+    }
+
+    Wrp81AppFrameFn fn = nullptr;
+    std::memcpy(&fn, &targetFn, sizeof(fn));
+    Wrp81AppFrameScopeEnter();
+    const HRESULT hr = fn(thisPtr, arg2, arg3, arg4);
+    Wrp81AppFrameScopeLeave();
+
+    Wrp81LogAppFrameBoundary(siteRva, name, thisPtr, arg2, arg3, vtable,
+        targetFn, hr);
+    return hr;
+}
+
+static HRESULT WINAPI Wrp81AppFrameFactoryHook(ULONG_PTR thisPtr,
+    ULONG_PTR arg2, ULONG_PTR arg3, ULONG_PTR arg4) noexcept {
+    return Wrp81InvokeAppFrameCfgBoundary(0x3B8607,
+        "CreateFrameWithWrapper", 0x18, thisPtr, arg2, arg3, arg4);
+}
+
+static HRESULT WINAPI Wrp81AppFrameNested159Hook(ULONG_PTR thisPtr,
+    ULONG_PTR arg2, ULONG_PTR arg3, ULONG_PTR arg4) noexcept {
+    return Wrp81InvokeAppFrameCfgBoundary(0x1F47EC,
+        "nested159", 0x18, thisPtr, arg2, arg3, arg4);
+}
+
+static HRESULT WINAPI Wrp81AppFrameGetFrameHook(ULONG_PTR thisPtr,
+    ULONG_PTR arg2, ULONG_PTR arg3, ULONG_PTR arg4) noexcept {
+    return Wrp81InvokeAppFrameCfgBoundary(0x3B8653,
+        "GetFrame", 0x20, thisPtr, arg2, arg3, arg4);
+}
+
+static HRESULT WINAPI Wrp81AppFrameGetFrameWindowHook(ULONG_PTR thisPtr,
+    ULONG_PTR arg2, ULONG_PTR arg3, ULONG_PTR arg4) noexcept {
+    return Wrp81InvokeAppFrameCfgBoundary(0x3B8678,
+        "GetFrameWindow", 0x18, thisPtr, arg2, arg3, arg4);
+}
+
+static HRESULT WINAPI Wrp81AppFrameSetShellCloakHook(ULONG_PTR thisPtr,
+    ULONG_PTR arg2, ULONG_PTR arg3, ULONG_PTR arg4) noexcept {
+    return Wrp81InvokeAppFrameCfgBoundary(0x3B8719,
+        "SetShellCloak", 0x28, thisPtr, arg2, arg3, arg4);
+}
+
+// Direct MakeAndInitialize<FrameWrapper,...> call at +0x1F4844. The target is
+// pinned by the exact PDB and the original call supplies three arguments.
+static HRESULT WINAPI Wrp81AppFrameNested160Hook(ULONG_PTR out,
+    ULONG_PTR frame, ULONG_PTR privileged, ULONG_PTR unused) noexcept {
+    const ULONG_PTR targetFn = g_appFrameBoundaryModuleBase + 0x1F448CULL;
+    using DirectFn = HRESULT (WINAPI *)(ULONG_PTR, ULONG_PTR, ULONG_PTR);
+    DirectFn fn = nullptr;
+    std::memcpy(&fn, &targetFn, sizeof(fn));
+    Wrp81AppFrameScopeEnter();
+    const HRESULT hr = fn(out, frame, privileged);
+    Wrp81AppFrameScopeLeave();
+    Wrp81LogAppFrameBoundary(0x1F4844, "nested160", out, frame, privileged,
+        0, targetFn, hr);
+    (void)unused;
+    return hr;
+}
+
+extern "C" BOOL WINAPI Wrp81InstallAppFrameBoundaryProbe(
+    HMODULE module) noexcept {
+    const LONG prior = InterlockedCompareExchange(
+        &g_appFrameBoundaryProbeState, 2, 0);
+    if (prior != 0) {
+        return prior == 1;
+    }
+    if (module == nullptr) {
+        Wrp81LogMessage(
+            "wrp81: appframe-boundary install FAILED (null module)\r\n");
+        InterlockedExchange(&g_appFrameBoundaryProbeState, 3);
+        return FALSE;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr ||
+        static_cast<DWORD64>(0x3B871FULL) > nt->OptionalHeader.SizeOfImage) {
+        Wrp81LogMessage(
+            "wrp81: appframe-boundary install FAILED (image too small)\r\n");
+        InterlockedExchange(&g_appFrameBoundaryProbeState, 3);
+        return FALSE;
+    }
+
+    constexpr size_t kSiteCount =
+        sizeof(kAppFrameBoundarySites) / sizeof(kAppFrameBoundarySites[0]);
+    const ULONG_PTR hooks[kSiteCount] = {
+        reinterpret_cast<ULONG_PTR>(&Wrp81AppFrameFactoryHook),
+        reinterpret_cast<ULONG_PTR>(&Wrp81AppFrameNested159Hook),
+        reinterpret_cast<ULONG_PTR>(&Wrp81AppFrameNested160Hook),
+        reinterpret_cast<ULONG_PTR>(&Wrp81AppFrameGetFrameHook),
+        reinterpret_cast<ULONG_PTR>(&Wrp81AppFrameGetFrameWindowHook),
+        reinterpret_cast<ULONG_PTR>(&Wrp81AppFrameSetShellCloakHook),
+    };
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(module);
+    g_appFrameBoundaryModuleBase = base;
+    ULONG_PTR sites[kSiteCount] = {};
+    BYTE* stubs[kSiteCount] = {};
+    for (size_t i = 0; i < kSiteCount; ++i) {
+        sites[i] = base + kAppFrameBoundarySites[i].rva;
+        stubs[i] = AllocateNearStub(sites[i]);
+        if (stubs[i] == nullptr) {
+            char line[200] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: appframe-boundary install FAILED (no near stub %zu)\r\n",
+                i);
+            Wrp81LogMessage(line);
+            InterlockedExchange(&g_appFrameBoundaryProbeState, 3);
+            return FALSE;
+        }
+    }
+
+    for (size_t i = 0; i < kSiteCount; ++i) {
+        DWORD oldProtection = 0;
+        if (!VirtualProtect(stubs[i], 256, PAGE_READWRITE, &oldProtection)) {
+            Wrp81LogMessage(
+                "wrp81: appframe-boundary install FAILED (stub protect)\r\n");
+            InterlockedExchange(&g_appFrameBoundaryProbeState, 3);
+            return FALSE;
+        }
+        Wrp81BuildAppFrameNearStub(hooks[i], stubs[i]);
+        DWORD ignored = 0;
+        VirtualProtect(stubs[i], 256, oldProtection, &ignored);
+        FlushInstructionCache(GetCurrentProcess(), stubs[i], 14);
+    }
+
+    BYTE expected[kSiteCount][6] = {};
+    BYTE replacement[kSiteCount][6] = {};
+    for (size_t i = 0; i < kSiteCount; ++i) {
+        if (kAppFrameBoundarySites[i].length == 5) {
+            Wrp81BuildAppFrameDirect5Patch(sites[i],
+                reinterpret_cast<ULONG_PTR>(stubs[i]), expected[i],
+                replacement[i]);
+        } else {
+            Wrp81BuildAppFrameIndirect6Patch(sites[i],
+                reinterpret_cast<ULONG_PTR>(stubs[i]), expected[i],
+                replacement[i]);
+        }
+    }
+
+    // Every pinned signature is checked before the first byte is written; a
+    // different twinui.pcshell.dll build is left completely untouched.
+    for (size_t i = 0; i < kSiteCount; ++i) {
+        const size_t count = kAppFrameBoundarySites[i].length;
+        if (std::memcmp(reinterpret_cast<const void*>(sites[i]),
+                replacement[i], count) == 0) {
+            continue;
+        }
+        if (std::memcmp(reinterpret_cast<const void*>(sites[i]),
+                expected[i], count) != 0) {
+            char line[256] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: appframe-boundary install FAILED (signature MISMATCH "
+                "site=%zu rva=0x%06llX)\r\n",
+                i,
+                static_cast<unsigned long long>(
+                    kAppFrameBoundarySites[i].rva));
+            Wrp81LogMessage(line);
+            InterlockedExchange(&g_appFrameBoundaryProbeState, 3);
+            return FALSE;
+        }
+    }
+
+    g_appFrameBoundaryModuleBase = base;
+    for (size_t i = 0; i < kSiteCount; ++i) {
+        if (WriteCheckedCodeBytes(reinterpret_cast<BYTE*>(sites[i]),
+                expected[i], replacement[i],
+                kAppFrameBoundarySites[i].length)) {
+            continue;
+        }
+        char failure[200] = {0};
+        std::snprintf(failure, sizeof(failure),
+            "wrp81: appframe-boundary install FAILED (write site=%zu)\r\n", i);
+        Wrp81LogMessage(failure);
+        InterlockedExchange(&g_appFrameBoundaryProbeState, 3);
+        return FALSE;
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(base),
+        0x3B871F);
+
+    Wrp81LogMessage(
+        "wrp81: appframe-boundary probe installed sites=6 state=1\r\n");
+    InterlockedExchange(&g_appFrameBoundaryProbeState, 1);
+    return TRUE;
+}
+
 static ULONG_PTR g_twinui9C670SubcallModuleBase = 0;
 
 static void Wrp81Init9C670SubcallSnapshot(
@@ -2494,6 +3134,11 @@ static bool Wrp81IsServiceProviderBaseName(
         L"windows.immersiveshell.serviceprovider.dll");
 }
 
+static bool Wrp81IsApplicationFrameBaseName(
+    const Wrp81UnicodeString* name) noexcept {
+    return Wrp81BaseNameEquals(name, L"applicationframe.dll");
+}
+
 static volatile LONG g_twinuiShimState = 0;
 static PVOID g_twinuiNotificationCookie = nullptr;
 
@@ -2640,13 +3285,17 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
     const bool twinuiSystem = Wrp81IsTwinuiSystemBaseName(data->BaseDllName);
     const bool serviceProvider =
         Wrp81IsServiceProviderBaseName(data->BaseDllName);
-    if (!twinui && !twinuiSystem && !serviceProvider) {
+    const bool applicationFrame =
+        Wrp81IsApplicationFrameBaseName(data->BaseDllName);
+    if (!twinui && !twinuiSystem && !serviceProvider && !applicationFrame) {
         return;
     }
     if (twinui) {
         Wrp81LogMessage("wrp81: loader notification twinui.pcshell.dll\r\n");
     } else if (twinuiSystem) {
         Wrp81LogMessage("wrp81: loader notification twinui.dll\r\n");
+    } else if (applicationFrame) {
+        Wrp81LogMessage("wrp81: loader notification applicationframe.dll\r\n");
     } else {
         Wrp81LogMessage(
             "wrp81: loader notification windows.immersiveshell.serviceprovider.dll\r\n");
@@ -2658,9 +3307,13 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
         Wrp81InstallOrdinal2564LogHook(module);
         Wrp81InstallOrdinal2567Hook(module);
         Wrp81InstallTwinui9C670SubcallProbe(module);
+        Wrp81InstallAppFrameBoundaryProbe(module);
+        Wrp81InstallFrameWrapperSetWindowBandHook(module);
     } else if (twinuiSystem) {
         Wrp81InstallTwinuiVtable38Probe(module);
         Wrp81InstallTwinui9C670BranchProbe(module);
+    } else if (applicationFrame) {
+        Wrp81InstallApplicationFrameIatHook(module);
     } else {
         Wrp81InstallServiceProviderHooks(module);
         Wrp81InstallServiceProviderProbe(module);
@@ -3830,10 +4483,16 @@ extern "C" BOOL InstallWrp81Hooks() {
         Wrp81InstallTwinuiCreateWindowInBandShim(existingTwinui);
         Wrp81InstallSiteProbe(existingTwinui);
         Wrp81InstallTwinui9C670SubcallProbe(existingTwinui);
+        Wrp81InstallAppFrameBoundaryProbe(existingTwinui);
+        Wrp81InstallFrameWrapperSetWindowBandHook(existingTwinui);
     }
     HMODULE existingSystemTwinui = GetModuleHandleW(L"twinui.dll");
     if (existingSystemTwinui != nullptr) {
         Wrp81InstallTwinuiVtable38Probe(existingSystemTwinui);
+    }
+    HMODULE existingApplicationFrame = GetModuleHandleW(L"applicationframe.dll");
+    if (existingApplicationFrame != nullptr) {
+        Wrp81InstallApplicationFrameIatHook(existingApplicationFrame);
     }
 
     void* previous = nullptr;

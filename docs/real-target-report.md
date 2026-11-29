@@ -1667,57 +1667,57 @@ Get-Content -LiteralPath "$t\build_no_gdi.txt" -Encoding UTF8
 Exact observed output (`BUILD_NO_GDI_EXIT=1`):
 
 ```
-g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool 
+g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool
 {anonymous}::RemoteExportRva(HANDLE, ULONG_PTR, const char*, ULONG_PTR*)' defined but not used [-Wunused-function]
 At line:5 char:1
 + & $g -std=c++20 -Wall -Wextra -o "$t\test_explorer_real_no_gdi.exe" " ...
 + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     + CategoryInfo          : NotSpecified: (C:\Users\Ryzen\...nused-function]:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
- 
+
   151 | bool RemoteExportRva(HANDLE process, ULONG_PTR moduleBase, const char* exportName,
       |      ^~~~~~~~~~~~~~~
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x31c5): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x31c5): undefined reference to
 `__imp_CreateCompatibleDC'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3212): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3212): undefined reference to
 `__imp_CreateCompatibleBitmap'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3268): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3268): undefined reference to
 `__imp_GetDeviceCaps'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3286): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3286): undefined reference to
 `__imp_GetDeviceCaps'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32bf): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32bf): undefined reference to
 `__imp_CreateCompatibleBitmap'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32e7): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x32e7): undefined reference to
 `__imp_DeleteObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x330f): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x330f): undefined reference to
 `__imp_SelectObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3341): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3341): undefined reference to
 `__imp_GetObjectA'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x339f): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x339f): undefined reference to
 `__imp_BitBlt'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3486): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3486): undefined reference to
 `__imp_BitBlt'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3588): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3588): undefined reference to
 `__imp_GetDIBits'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3878): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3878): undefined reference to
 `__imp_SelectObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x38fc): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x38fc): undefined reference to
 `__imp_DeleteObject'
-C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe: 
-C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3919): undefined reference to 
+C:/Users/Ryzen/Desktop/w64devkit/bin/ld.exe:
+C:\Users\Ryzen\AppData\Local\Temp\cciAtNmU.o:test_explorer_real.cpp:(.text+0x3919): undefined reference to
 `__imp_DeleteDC'
 collect2.exe: error: ld returned 1 exit status
 ```
@@ -1734,14 +1734,14 @@ Get-Content -LiteralPath "$t\build_with_gdi.txt" -Encoding UTF8
 
 ```
 HARNESS_BUILD_EXIT=0
-g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool 
+g++.exe : C:\Users\Ryzen\AppData\Local\Temp\opencode\test_explorer_real.cpp:151:6: warning: 'bool
 {anonymous}::RemoteExportRva(HANDLE, ULONG_PTR, const char*, ULONG_PTR*)' defined but not used [-Wunused-function]
 At line:5 char:1
 + & $g -std=c++20 -Wall -Wextra -o "$t\test_explorer_real.exe" "$t\test ...
 + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     + CategoryInfo          : NotSpecified: (C:\Users\Ryzen\...nused-function]:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
- 
+
   151 | bool RemoteExportRva(HANDLE process, ULONG_PTR moduleBase, const char* exportName,
       |      ^~~~~~~~~~~~~~~
 ```
@@ -2015,14 +2015,14 @@ Exact command:
 Exact observed output:
 
 ```
-& : The term 'make' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the 
+& : The term 'make' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the
 spelling of the name, or if a path was included, verify that the path is correct and try again.
 At line:3 char:3
 + & make tools/test_taskbar_com_proxy.exe
 +   ~~~~
     + CategoryInfo          : ObjectNotFound: (make:String) [], CommandNotFoundException
     + FullyQualifiedErrorId : CommandNotFoundException
- 
+
 BUILD_EXIT=
 ```
 
@@ -2131,7 +2131,7 @@ Relevant exact output:
    vma:            Hint    Time      Forward  DLL       First
                    Table   Stamp     Chain    Name      Thunk
    00261000	0026158c 00000000 00000000 002615c0 0026159c
-  
+
   	DLL Name: wrp81.dll
   	vma:     Ordinal  Hint  Member-Name  Bound-To
   	0026159c  <none>  0000  InstallWrp81Hooks
@@ -5732,13 +5732,13 @@ SHUTDOWN_EXIT=0
 Exact process/command lines from the same summary:
 ```text
 LAUNCH_PID=5004
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4324
 ```
 
 Exact decisive event-log lines (flattened by the harness; the `EVENTLOG_XML` lines carry the same `EventData` values):
 ```text
-EVENTLOG time=2026-11-24T17:54:29.2282715+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: twinui.pcshell.dll, version: 10.0.19041.7663, time stamp: 0x5c984af3 Exception code: 0x80270233 Fault offset: 0x00000000004dc6ec Faulting process id: 0x138c Faulting application start time: 0x01dd7c3cd9770746 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\Windows\system32\twinui.pcshell.dll Report Id: f9c8e2d2-dcef-4342-ae70-97ede4043149 Faulting package full name: Faulting package-relative application ID: 
+EVENTLOG time=2026-11-24T17:54:29.2282715+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: twinui.pcshell.dll, version: 10.0.19041.7663, time stamp: 0x5c984af3 Exception code: 0x80270233 Fault offset: 0x00000000004dc6ec Faulting process id: 0x138c Faulting application start time: 0x01dd7c3cd9770746 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\Windows\system32\twinui.pcshell.dll Report Id: f9c8e2d2-dcef-4342-ae70-97ede4043149 Faulting package full name: Faulting package-relative application ID:
 EVENTLOG time=2026-11-24T17:54:30.1037087+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T17:54:31.9167684+00:00 provider=Windows Error Reporting id=1001 level=Information msg=Fault bucket 1628526004816133739, type 4 Event Name: APPCRASH Response: Not available Cab Id: 0 Problem signature: P1: explorer.exe P2: 6.3.9600.17415 P3: 54503a3a P4: twinui.pcshell.dll P5: 10.0.19041.7663 P6: 5c984af3 P7: 80270233 P8: 00000000004dc6ec P9: P10: Attached files: \\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WERACE9.tmp.WERInternalMetadata.xml These files may be available here: \\?\C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_9cf6d1870b94b9b4590c0345eb22328a05556_541e3791_e1277b7f-59bd-4f27-9444-9afec6d351d5 Analysis symbol: Rechecking for solution: 0 Report Id: f9c8e2d2-dcef-4342-ae70-97ede4043149 Report Status: 268435456 Hashed bucket: ef680c9cd0f
 EVENTLOG_COUNT=5
@@ -5869,7 +5869,7 @@ Exact observed output for the new test (archive lines 87-91):
 TOOL=test_raise_fail_fast_hook.exe EXIT=0
   FORMATTER_EXPORT=00007ffb97292b20 INSTALLER_EXPORT=00007ffb97293030
   FORMATTER_USED=185 LINE=raise-fail-fast code=0x80270233 flags=0x00000001 n=4 hresult=0x80070490 p0=0xFFFFFFFF80070490 p1=0x0000000000000011 p2=0x0000000000000022 p3=0x0000000000000033 record=00000072455ffb30
-  
+
   RAISE_FAIL_FAST_TEST_EXIT=0
 ```
 
@@ -6914,7 +6914,7 @@ SANDBOX_LAUNCH_PID=10012
 SANDBOX_COMPLETE=True
 SANDBOX_EXIT=0
 LAUNCH_PID=4932
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4248
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -6990,7 +6990,7 @@ Exact observed downstream fail-fast evidence from `sandbox\output\wrp81.log`:
 Exact observed Application Error / Winlogon / WER lines from `sandbox\output\sandbox_summary.txt`:
 
 ```text
-EVENTLOG time=2026-11-24T21:06:41.3520926+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x1344 Faulting application start time: 0x01dd7c57b30ba349 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: a4485265-f36c-4cbb-93ec-7a1ade7a6ee1 Faulting package full name: Faulting package-relative application ID: 
+EVENTLOG time=2026-11-24T21:06:41.3520926+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x1344 Faulting application start time: 0x01dd7c57b30ba349 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: a4485265-f36c-4cbb-93ec-7a1ade7a6ee1 Faulting package full name: Faulting package-relative application ID:
 EVENTLOG time=2026-11-24T21:06:42.2769567+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T21:06:44.4358962+00:00 provider=Windows Error Reporting id=1001 level=Information msg=Fault bucket 1761210173903455171, type 4 Event Name: APPCRASH Response: Not available Cab Id: 0 Problem signature: P1: explorer.exe P2: 6.3.9600.17415 P3: 54503a3a P4: wrp81.dll P5: 0.0.0.0 P6: 00000000 P7: 80270233 P8: 0000000000003190 P9: P10: Attached files: \\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WERAECE.tmp.WERInternalMetadata.xml These files may be available here: \\?\C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_47bd9fc08a9d611da4a9c8ef0cc93ed8f57b11_541e3791_93de4253-4a6b-4d64-8ad7-1cd3546493ea Analysis symbol: Rechecking for solution: 0 Report Id: a4485265-f36c-4cbb-93ec-7a1ade7a6ee1 Report Status: 268435456 Hashed bucket: 5180425a3cc8438938711352665
 WER_FILE_LINE path=C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_47bd9fc08a9d611da4a9c8ef0cc93ed8f57b11_541e3791_93de4253-4a6b-4d64-8ad7-1cd3546493ea\Report.wer line=Sig[6].Name=Exception Code
@@ -7301,7 +7301,7 @@ SANDBOX_LAUNCH_PID=11416
 SANDBOX_COMPLETE=True
 SANDBOX_EXIT=0
 LAUNCH_PID=4988
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4324
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -7373,7 +7373,7 @@ The `hresult=0x80070005` observed in §11 is gone in this run, but the fail-fast
 Exact observed Application Error, Winlogon, and WER lines from `sandbox\output\sandbox_summary.txt`:
 
 ```text
-EVENTLOG time=2026-11-24T21:16:58.9663472+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x137c Faulting application start time: 0x01dd7c5923276c87 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: e56b6f9f-d35b-4bb4-86db-8060ba8293c4 Faulting package full name: Faulting package-relative application ID: 
+EVENTLOG time=2026-11-24T21:16:58.9663472+00:00 provider=Application Error id=1000 level=Error msg=Faulting application name: explorer.exe, version: 6.3.9600.17415, time stamp: 0x54503a3a Faulting module name: wrp81.dll, version: 0.0.0.0, time stamp: 0x00000000 Exception code: 0x80270233 Fault offset: 0x0000000000003190 Faulting process id: 0x137c Faulting application start time: 0x01dd7c5923276c87 Faulting application path: C:\wrp81_test\explorer.exe Faulting module path: C:\wrp81_test\wrp81.dll Report Id: e56b6f9f-d35b-4bb4-86db-8060ba8293c4 Faulting package full name: Faulting package-relative application ID:
 EVENTLOG time=2026-11-24T21:16:56.7475930+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T21:16:59.9830824+00:00 provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.
 EVENTLOG time=2026-11-24T21:17:02.1727634+00:00 provider=Windows Error Reporting id=1001 level=Information msg=Fault bucket 1761210173903455171, type 4 Event Name: APPCRASH Response: Not available Cab Id: 0 Problem signature: P1: explorer.exe P2: 6.3.9600.17415 P3: 54503a3a P4: wrp81.dll P5: 0.0.0.0 P6: 00000000 P7: 80270233 P8: 0000000000003190 P9: P10: Attached files: \\?\C:\ProgramData\Microsoft\Windows\WER\Temp\WERB025.tmp.WERInternalMetadata.xml These files may be available here: \\?\C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_explorer.exe_47bd9fc08a9d611da4a9c8ef0cc93ed8f57b11_541e3791_cbbebb8e-4c85-4a0e-a8c4-9acb9527f9d3 Analysis symbol: Rechecking for solution: 0 Report Id: e56b6f9f-d35b-4bb4-86db-8060ba8293c4 Report Status: 268435456 Hashed bucket: 5180425a3cc8438938711352665
@@ -12386,7 +12386,7 @@ COMPUTER=5CDFABB9-FBF8-4
 SANDBOX_EXPLORER_BEFORE=3812
 SANDBOX_EXPLORER_AFTER=
 LAUNCH_PID=4964
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4240
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -12800,7 +12800,7 @@ COMPUTER=5CDFABB9-FBF8-4
 SANDBOX_EXPLORER_BEFORE=4000
 SANDBOX_EXPLORER_AFTER=
 LAUNCH_PID=5000
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4320
 OTHER_EXPLORER_PIDS=
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
@@ -13501,7 +13501,7 @@ RUN_AT=2026-11-26T22:55:16.0621927+00:00
 USER=WDAGUtilityAccount
 COMPUTER=5CDFABB9-FBF8-4
 LAUNCH_PID=4992
-TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe" 
+TARGET_COMMANDLINE="C:\wrp81_test\explorer.exe"
 TARGET_PARENT_PID=4356
 TARGET_EXITED=1 EXIT_CODE=0x000005BB
 EXPLORER_PROCESS pid=4764 parent=2704 cmd=explorer.exe
@@ -14714,3 +14714,1458 @@ DBG_SOURCE_COUNT=0
 STRICT_UTF8_real-target-report.md=OK
 STRICT_UTF8_ledger-wrp81.md=OK
 ```
+
+#### 12.21.15 WinDbg/CDB symbol resolution and WER minidump capture for `twinui.pcshell.dll+0x3bb81f` (2026-11-29)
+
+Execution worktree: `C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture`, branch `windbg-dump-capture`. No DLL payload, C++ source, `.def`, or Makefile was changed. No host `explorer.exe` was launched. No Windows 8.1 shell success is claimed.
+
+**Toolchain installation (OBSERVED).** `winget install --id Microsoft.WinDbg -e --accept-source-agreements --accept-package-agreements` failed with `0x80070422`. Official bundle `https://windbg.download.prss.microsoft.com/dbazure/prod/1-2611-4001-0/windbg.msixbundle` was resumed with `curl.exe -L -C -`; final size `1226005547` bytes and SHA-256 `158F6365F365A939429977F7BC4CA3D15F8C2A39BC3ACD2B297FC36A31D69274`. `Add-AppxPackage` installed `Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe`.
+
+**Preflight (OBSERVED).** Exact command and output:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\tools\test_cdb_dump_wiring.ps1'; 'TEST_EXIT=' + $LASTEXITCODE
+```
+```text
+PASS cdb dump wiring
+TEST_EXIT=0
+```
+Exact CDB/PDB/parse command:
+
+```powershell
+$cdb='C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe'
+$f=Get-Item -LiteralPath $cdb
+'CDB_PATH=' + $f.FullName
+'CDB_BYTES=' + $f.Length
+'CDB_VERSION=' + $f.VersionInfo.FileVersion
+'CDB_SHA256=' + (Get-FileHash -LiteralPath $cdb -Algorithm SHA256).Hash
+$pdb='C:\Symbols\twinui.pcshell.pdb\a6a1f65c037c7b7b553f07a318466e511\twinui.pcshell.pdb'
+$f=Get-Item -LiteralPath $pdb
+'PDB_PATH=' + $f.FullName
+'PDB_BYTES=' + $f.Length
+'PDB_SHA256=' + (Get-FileHash -LiteralPath $pdb -Algorithm SHA256).Hash
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+foreach($name in @('sandbox\run_wrp81_sandbox.ps1','sandbox\analyze_cdb_dumps.ps1','sandbox\run_sandbox_with_cdb.ps1')){
+  $errors=$null
+  [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $name),[ref]$null,[ref]$errors)
+  $name + '_PARSE_ERRORS=' + @($errors).Count
+}
+```
+Exact observed output:
+```text
+CDB_PATH=C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe
+CDB_BYTES=177976
+CDB_VERSION=10.0.29680.1004 (WinBuild.160101.0800)
+CDB_SHA256=7EAE4369BFBCC39FB50BC3918B8073E9509D53ABA3294071C1B084FE4FCAB4F2
+PDB_PATH=C:\Symbols\twinui.pcshell.pdb\a6a1f65c037c7b7b553f07a318466e511\twinui.pcshell.pdb
+PDB_BYTES=20425728
+PDB_SHA256=3B937E758E29BFF1BE182DF1E5F0572DD42134CD07DE5BCA84ED338111CCE1B4
+sandbox\run_wrp81_sandbox.ps1_PARSE_ERRORS=0
+sandbox\analyze_cdb_dumps.ps1_PARSE_ERRORS=0
+sandbox\run_sandbox_with_cdb.ps1_PARSE_ERRORS=0
+```
+
+**Harness wiring (OBSERVED).** The worktree WSB originally mapped the main checkout and the in-VM payload copy of `run_wrp81_sandbox.ps1` had no LocalDumps block. Ruling: added a read-only `sandbox\harness` mapping with a byte-identical copy of the modified runner (`SHA256 FCCE33B42BB4AFE6E4D530279E341F1C8015F3DD599C4DD5A266533B7C84383C` for both) and pointed `LogonCommand` at `C:\wrp81_harness\run_wrp81_sandbox.ps1`; `sandbox\payload` was not modified. Exact RED/GREEN command was `& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\tools\test_cdb_dump_wiring.ps1'; 'TEST_EXIT=' + $LASTEXITCODE`. RED produced `FAIL missing C:\wrp81_harness\run_wrp81_sandbox.ps1 in sandbox config`, `FAIL sandbox config still maps the main checkout`, `FAIL missing in-VM harness runner`, `TEST_EXIT=1`; GREEN produced `PASS cdb dump wiring`, `TEST_EXIT=0`, `HARNESS_PARSE_ERRORS=0`.
+
+**Exactly one Sandbox run (OBSERVED).** Exact command:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1'
+'LAUNCHER_EXIT=' + $LASTEXITCODE
+```
+Observed lines:
+```text
+HOST_SANDBOX_EXE=C:\Windows\System32\WindowsSandbox.exe
+HOST_WSB=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\wrp81_sandbox.wsb
+SANDBOX_LAUNCH_PID=9948
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+CDB_PATH=C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe
+CDB_DUMP_COUNT=1
+CDB_DUMP_PATH=...\sandbox\output\dumps\explorer.exe.5048.dmp
+CDB_DUMP_BYTES=3979273
+CDB_ANALYSIS_ERROR=Program 'cdb.exe' failed to run: Access is denied
+HOST_CDB_LAUNCH_COMPLETE=1
+LAUNCHER_EXIT=0
+```
+In-Sandbox summary: `LOCALDUMPS_CONFIGURED=1 KEY=HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe DUMP_FOLDER=C:\wrp81_out\dumps DUMP_TYPE=1 DUMP_COUNT=5`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`. Host Explorer PIDs were checked with the exact command `'HOST_EXPLORER_BEFORE=' + (@(Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')` before the launch and the same command with `AFTER` in the label afterward; exact observed output was `HOST_EXPLORER_BEFORE=6364,10824` and `HOST_EXPLORER_AFTER=6364,10824`. No host Explorer launch occurred. No second Sandbox run was made.
+
+**CDB access-denied workaround (OBSERVED).** Direct execution of the packaged `cdb.exe` path failed even for `-version` with `Program 'cdb.exe' failed to run: Access is denied`; `BUILTIN\Users` has `ReadAndExecute`. Ruling: the analyzer copies the debugger's `amd64` folder to `%TEMP%\wrp81_cdb_runtime` and runs the copy. Host-only re-analysis (no Sandbox run) used:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\analyze_cdb_dumps.ps1'
+'ANALYZER_EXIT=' + $LASTEXITCODE
+```
+Observed: `CDB_LAUNCH_MODE=COPIED CDB_COPY_DIR=C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime`, `CDB_OUTPUT_LINES=1000`, `CDB_EXIT=0`, `ANALYZER_EXIT=0`. Artifacts: `sandbox\output\dumps\explorer.exe.5048.dmp` `3979273` bytes; `sandbox\output\cdb_analysis_explorer.exe.5048.txt` `45294` bytes. Symbol loading evidence: `SYMSRV: PATH: c:\symbols\twinui.pcshell.pdb\A6A1F65C037C7B7B553F07A318466E511\twinui.pcshell.pdb` and `DBGHELP: twinui_pcshell - public symbols`.
+
+**Resolved symbols (OBSERVED, exact CDB output).**
+```text
+(00007ffa`dcbab880)   twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfosIfNeeded   |  (00007ffa`dcbab903)   twinui_pcshell!`TouchKeyboardExperienceManager::InitializeViewInfosIfNeeded'::`1'::dtor$0
+(00007ffa`dcbab5d4)   twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded   |  (00007ffa`dcbab85f)   twinui_pcshell!`TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded'::`1'::dtor$1
+(00007ffa`dcba85c8)   twinui_pcshell!TouchKeyboardExperienceManager::CreateAppFrameWrapper   |  (00007ffa`dcba876e)   twinui_pcshell!`TouchKeyboardExperienceManager::CreateAppFrameWrapper'::`1'::dtor$0
+(00007ffa`dcbab5d4)   twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24b   |  (00007ffa`dcbab85f)   twinui_pcshell!`TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded'::`1'::dtor$1
+```
+These correspond respectively to `+0x3bb880`, `+0x3bb5d4`, `+0x3b85c8` (`FUN_1803B85C8`), and `+0x3bb81f`. The exception record and stack (OBSERVED):
+```text
+ExceptionAddress: 00007ffadcbab81f (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x000000000000024b)
+ExceptionCode: c0000409
+Parameter[0]: 0000000000000007
+Parameter[1]: ffffffff80070005
+Parameter[2]: 0000000000000b03
+Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+r9=0000000000000000
+twinui_pcshell!wil::details::in1diag3::FailFast_Hr+0x29
+twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24b
+twinui_pcshell!<lambda_536d29ca497f1a4a88268fb5f9ff4d76>::operator()+0xd8
+SHCore!WorkThreadManager::CThread::RunCurrentTaskUnderLock+0x62
+SYMBOL_NAME:  twinui_pcshell!wil::details::WilDynamicLoadRaiseFailFastException+55
+FAILURE_BUCKET_ID:  FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException
+```
+Note: the earlier reduced-symbol probe reported `r9=7` at the instrumented boundary; this dump's `.ecxr` context reports `r9=0`. Both are OBSERVED values from different contexts and no equivalence is claimed.
+
+OBSERVED: a true minidump was produced by WER LocalDumps and CDB resolved the fail-fast address to a named C++ method and WIL fail-fast chain.
+INFERENCE: `+0x3bb81f` is inside `TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded`, called from `CreateAppFrameWrapper` work on an SHCore worker thread; the failing HRESULT carried in the WIL parameter is `0x80070005` (`E_ACCESSDENIED`).
+UNKNOWN: the identity of the vtable/COM object behind `FUN_1803B85C8`, why `InitializeViewInfoIfNeeded` returns `0x80070005` in this host, whether genuine Windows 8.1 has the same code, and whether any wrapper change would complete startup. No fix was applied. Note: CDB `ln` reports the queried address against the nearest symbol and prints that symbol's base; for `+0x3bb81f` it prints base `dcbab5d4` and offset `+0x24b`, while the exception address itself is `dcbab81f`.
+
+**Post-review hardening (OBSERVED, no further Sandbox run).** A fresh-context review found that the launcher had no durable one-run guard, reported success on analysis failure, left stale analysis files, omitted the command markers from the summary, and that some report claims lacked exact commands. Fixed with a sentinel `sandbox\output\.sandbox_run_once`, nonzero exit codes, `HOST_CDB_ATTEMPT_COMPLETE=1` / `HOST_CDB_LAUNCH_FAILED=1`, stale `cdb_analysis_*.txt` cleanup, and explicit `CDB_COMMAND_*` markers. The historical markers `ANALYZER_EXIT=0`, `HOST_CDB_LAUNCH_COMPLETE=1`, and `LAUNCHER_EXIT=0` from the authorized run were emitted by the pre-hardening scripts; under the hardened scripts that same analysis failure would produce `ANALYZER_NONZERO=1` and exit 1. The original evidence was not rewritten.
+
+A sentinel was written for the already-completed run with `PRIOR_RUN_MARKER=SANDBOX_RUN_ONCE=1 AT=2026-11-29T07:48:19Z LAUNCH_PID=9948 HISTORICAL_PRE_GUARD=1`, then the launcher was re-invoked only to exercise the guard. Exact command:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1'
+'GUARD_EXIT=' + $LASTEXITCODE
+```
+Exact observed output:
+```text
+RUN_ALREADY_PERFORMED=1
+PRIOR_RUN_MARKER=SANDBOX_RUN_ONCE=1 AT=2026-11-29T07:48:19Z LAUNCH_PID=9948 HISTORICAL_PRE_GUARD=1
+HOST_LAUNCH_ABORTED=1
+GUARD_EXIT=1
+```
+`BEFORE_SUMMARY_SHA256=866835E4995B430C19C242C9BA09BD3B683D78D82B83BDFC0F6C0BECA2320A6B` and `AFTER_SUMMARY_SHA256=866835E4995B430C19C242C9BA09BD3B683D78D82B83BDFC0F6C0BECA2320A6B`; `HAS_LAUNCH_PID=True`, so the historical transcript survived.
+
+Exact host-only analyzer re-run command:
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\analyze_cdb_dumps.ps1' | Select-String -Pattern 'CDB_PATH=|CDB_LAUNCH_MODE=|CDB_COMMAND_|CDB_DUMP_COUNT=|CDB_OUTPUT_LINES=|CDB_EXIT=|CDB_ANALYSIS_SUCCESS=|CDB_ANALYSIS_FAILED='
+'ANALYZER_EXIT=' + $LASTEXITCODE
+```
+Exact observed lines: `CDB_PATH=...\amd64\cdb.exe`, `CDB_DUMP_COUNT=1`, `CDB_LAUNCH_MODE=COPIED CDB_COPY_DIR=C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime`, `CDB_COMMAND_ANALYZE=1 !analyze -v`, `CDB_COMMAND_R_R9=1 r r9`, `CDB_COMMAND_K=1 k`, `CDB_COMMAND_LN_COUNT=4`, `CDB_OUTPUT_LINES=1000`, `CDB_EXIT=0`, `CDB_ANALYSIS_SUCCESS=1`, `ANALYZER_EXIT=0`; summary marker counts each `1`. Behavioral no-dump probe with `-OutDir C:\Users\Ryzen\AppData\Local\Temp\opencode\wrp81_nodump_probe` observed `CDB_ANALYSIS_NO_DUMP=1 STALE_ANALYSIS_CLEARED=1`, `NO_DUMP_EXIT=0`, `STALE_ANALYSIS_EXISTS=False`.
+
+Final wiring test observed `PASS cdb dump wiring`, `TEST_EXIT=0`; parse counts for test, analyzer, and launcher all `0`.
+
+No Windows 8.1 shell success is claimed.
+
+#### 12.21.16 Log-only AppFrame boundary HRESULT trace with one disposable Sandbox run (2026-11-29)
+
+Scope: Candidate 0 from section 12.21.15 — narrow log-and-forward diagnostics only. No HRESULT, argument, object, COM identity, vtable, `FailFast_Hr`, or `RaiseFailFastException` was mutated or suppressed. Exactly one disposable Sandbox pass was authorized and performed. Spec: `docs/superpowers/specs/2026-11-29-appframe-boundary-logger-design.md`; plan: `docs/superpowers/plans/2026-11-29-appframe-boundary-logger.md`; execution ledger: `.superpowers\sdd\2026-11-29-appframe-boundary-logger\progress.md`.
+
+**Local TDD evidence (no target execution).** Task 1 RED after `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' wrp81.dll` observed `FAIL: missing Wrp81FormatAppFrameBoundaryDiagnostic export`, `APPFRAME_BOUNDARY_TEST_EXIT=1`, `TEST_EXIT=1`. Task 1 GREEN after `make tests` observed `APPFRAME_BOUNDARY_EXPORT_OK=1`, formatter line `... name=CreateFrameWithWrapper ... -> hr=0x80070005`, `APPFRAME_INSTALL=0 STATE=3 ALL_SITES_UNCHANGED=1`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, `APPFRAME_TEST_EXIT=0`, `MAKE_TESTS_EXIT=0`. Task 2 RED observed `APPFRAME_INSTALL_ACCEPT=0 STATE=3 ALL_SITES_PATCHED=0`, `FAIL: installer rejected all-correct signatures`, `APPFRAME_BOUNDARY_TEST_EXIT=1`, `TEST_EXIT=1`. Task 2 GREEN observed `APPFRAME_INSTALL=0 STATE=3 ALL_SITES_UNCHANGED=1`, `APPFRAME_INSTALL_ACCEPT=1 STATE=1 ALL_SITES_PATCHED=1`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, `TEST_EXIT=0`. Final local verification command `make clean; make wrp81.dll tests; tools\test_appframe_boundary_probe.exe; git diff --check` observed `CLEAN_EXIT=0`, `BUILD_EXIT=0`, `APPFRAME_BOUNDARY_TEST_EXIT=0`, `TEST_EXIT=0`, `DIFF_CHECK_EXIT=0`.
+
+**Ruling: plain `make all tests` and plain `make sandbox-payload` are unusable in a clean tree.** Exact command `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' all tests` observed `make: *** No rule to make target 'settingsyncpolicy.def', needed by 'settingsyncpolicy.dll'. Stop.`, `BUILD_EXIT=2`; plain `sandbox-payload` observed `make: *** No rule to make target 'explorer.exe', needed by 'explorer_wrp.exe'.  Stop.`, `MAKE_SANDBOX_PAYLOAD_EXIT=2`. `settingsyncpolicy.def` is untracked and absent; no root `explorer.exe` is tracked. The payload prerequisites were replicated from tracked `WIN81SHELL CPP EDITION\explorer.exe` and the existing `sandbox\payload\settingsyncpolicy.dll` (not from any forbidden source), then the exact command `& 'C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe' -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` observed:
+
+```text
+PATCH: TLS_PATCH=OK tls_rva=0x282E0 callbacks_rva=0x35000 callbacks_va=0x37A8A5000
+PATCH: FORCE_INTEGRITY old=0xC1C0 new=0xC140 cleared=1
+PATCH: IMPORT_PATCH=OK descriptors=69 new_section_rva=0x261000 file_offset=0x262C00 raw_size=0x600 output=explorer_wrp.exe
+PATCH: ALL_OK
+... copy /Y dist\explorer.exe sandbox\payload\explorer.exe ... 1 file(s) copied.
+... copy /Y dist\wrp81.dll sandbox\payload\wrp81.dll ... 1 file(s) copied.
+... copy /Y dist\settingsyncpolicy.dll sandbox\payload\settingsyncpolicy.dll ... 1 file(s) copied.
+MAKE_SANDBOX_PAYLOAD_ALT3_EXIT=0
+PAYLOAD_WRP81_HASH=6592E311D953C25BE06719A2B9700C11741DE8FB392DBC492DF810F67647F77C
+PAYLOAD_EXPLORER_HASH=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030
+```
+
+`BEFORE_HASH=771C36362DC6E8E40BD5D545B3CDCFCE6FC479EDEFD862D8F84954F1C6A51408`; payload `wrp81.dll` changed as required.
+
+**Archive of prior authoritative evidence.** Exact command created `sandbox\prior_2026-11-29` and copied the prior dump, analysis, log, and summary; `Get-FileHash` observed:
+
+```text
+explorer.exe.5048.dmp 3979273 4E53F512FF801BA821FEA65F008D4627D6C1C79F502126FF269F7FEBE6A0BACE
+cdb_analysis_explorer.exe.5048.txt 45294 90AC88C4BFBF66A431DCEA593D4DD80B712156BE0705C01301FDE52FCC06A42A
+wrp81.log 339939 4D127B047CCCE5DFDC763308FD6A790238C8790B996DBD67F67D818773B361BA
+sandbox_summary.txt 39176 AA4098E5556816CAB261372A2784729C9C83D95F63FA2A2D3ABD00A97F7072FD
+```
+
+Ruling: the archived dump hash matched the plan's expected value; the actual archived analysis hash was `90AC88C4...`, **not** the plan's stale expectation `EF73B4850EDA904175C514DD81951478F58B658BE5314CA7F61D8664F3347599`. Bytes were copied verbatim and the actual hash recorded; no evidence was rewritten.
+
+**Guard and single run.** Exact commands `Get-Process -Name explorer ...` then `Remove-Item -LiteralPath sandbox\output\.sandbox_run_once -Force` then `Test-Path` observed `HOST_EXPLORER_BEFORE=6364,10824`, `GUARD_BEFORE=True`, `GUARD_AFTER_REMOVE=False`. Exactly one launch, exact command `& .\sandbox\run_sandbox_with_cdb.ps1`, observed:
+
+```text
+SANDBOX_LAUNCH_PID=12336
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+ANALYZER_EXIT=0
+HOST_CDB_ATTEMPT_COMPLETE=1
+HOST_CDB_LAUNCH_COMPLETE=1
+CDB_DUMP_COUNT=1
+CDB_DUMP_PATH=...\sandbox\output\dumps\explorer.exe.4988.dmp
+CDB_DUMP_BYTES=4015698
+CDB_ANALYSIS_PATH=...\sandbox\output\cdb_analysis_explorer.exe.4988.txt
+```
+
+In-VM summary observed `LAUNCH_PID=4988`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`. There was no second launch, no retry, and no host `explorer.exe` launch.
+
+**Post-run facts.** Host PIDs after the run were `HOST_EXPLORER_AFTER=6364,10824` (unchanged); guard `GUARD_AFTER_RUN=True` with marker `SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00`. New evidence hashes: dump `explorer.exe.4988.dmp` 4015698 bytes SHA-256 `72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8`; analysis `cdb_analysis_explorer.exe.4988.txt` 44792 bytes SHA-256 `9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC`. Ruling: all `sandbox/` artifacts are gitignored (`git check-ignore -v` reported `.gitignore:27:sandbox/`); per the plan they were reported by exact path/hash rather than force-added.
+
+**Boundary HRESULTs (verbatim from `sandbox\output\wrp81.log`, tid=5028).** Installation line: `[pid=4988 tid=5052] wrp81: appframe-boundary probe installed sites=6 state=1`. Only two of the six instrumented boundaries executed before the fail-fast:
+
+```text
+[pid=4988 tid=5028] wrp81: appframe-boundary site=twinui.pcshell.dll+0x1F47EC name=nested159 this=0x0000000002D05400 arg2=0x0000000002E5F620 arg3=0x0000000006571D80 vtable=0x00007FFADC787E18 target=0x00007FFADC74C910 -> hr=0x80070005
+[pid=4988 tid=5028] wrp81: appframe-boundary site=twinui.pcshell.dll+0x3B8607 name=CreateFrameWithWrapper this=0x0000000006461E80 arg2=0x0000000002E5F750 arg3=0x0000000006571D80 vtable=0x00007FFADCD6B0B0 target=0x00007FFADCA547B0 -> hr=0x80070005
+```
+
+Sites `+0x1F4844` (nested160), `+0x3B8653` (`FrameWrapper::GetFrame`), `+0x3B8678` (`CApplicationFrameWrapper::GetFrameWindow`), and `+0x3B8719` (`FrameWrapper::SetShellCloak`) produced **no line**. `scope=appframe` window lines = 0; `guard CreateWindowExW` lines = 0.
+
+**`CreateWindowInBand` failures (verbatim).** Four `err=5` calls were logged, none with the ` scope=appframe` tag:
+
+```text
+[pid=4988 tid=4992] wrp81: guard CreateWindowInBand class=Worker Window name=(null) style=0x80000000 ex=0x00000008 band=14 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ff6be840000 lpParam=000000000107f930 -> 0000000000000000 err=5
+[pid=4988 tid=5104] wrp81: guard CreateWindowInBand class=ApplicationManager_ImmersiveShellWindow name=(null) style=0x80000000 ex=0x08200000 band=12 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ffadc860000 lpParam=00000000034a45a8 -> 0000000000000000 err=5
+[pid=4988 tid=5104] wrp81: guard CreateWindowInBand class=ForegroundStaging name=(null) style=0x80000000 ex=0x08200088 band=16 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ffadc860000 lpParam=00000000034c3fe0 -> 0000000000000000 err=5
+[pid=4988 tid=3872] wrp81: guard CreateWindowInBand class=ForegroundStaging name=(null) style=0x80000000 ex=0x08200088 band=16 x=0 y=0 w=0 h=0 parent=0000000000000000 menu=0000000000000000 instance=00007ffadc860000 lpParam=00000000065c4440 -> 0000000000000000 err=5
+```
+
+A fifth, successful call was `class=ApplicationManager_DesktopShellWindow band=1 -> 0000000000020168 err=1400` (tid=5104). The `(class, band, err)` pairs with `err=5` are therefore `(Worker Window, 14, 5)`, `(ApplicationManager_ImmersiveShellWindow, 12, 5)`, and `(ForegroundStaging, 16, 5)` twice.
+
+**New minidump analysis (verbatim key lines).** `CDB_ANALYSIS ExceptionAddress: 00007ffadcc1b81f (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x000000000000024b)`, `ExceptionCode: c0000409`, `NumberParameters: 3`, `Parameter[0]: 0000000000000007`, `Parameter[1]: ffffffff80070005`, `Parameter[2]: 0000000000000b03`, `Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT`, `STACK_COMMAND: ~3s; .ecxr ; kb`, stack `FailFast_Hr+0x29` → `InitializeViewInfoIfNeeded+0x24b` → `<lambda_536d29ca497f1a4a88268fb5f9ff4d76>::operator()+0xd8` → `SHCore!WorkThreadManager::CThread::ThreadProc+0xf5`, `FAILURE_BUCKET_ID=FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException`.
+
+OBSERVED: the log-only probe installed at all six sites; the nested `vtable+0x18` call at `+0x1F47EC` returned `0x80070005`; `FrameFactory::CreateFrameWithWrapper` at `+0x3B8607` returned `0x80070005`; the fail-fast still occurred with the identical `0x80070005` WIL parameter and the same `InitializeViewInfoIfNeeded+0x24b` address; four `CreateWindowInBand` calls returned `NULL` with `GetLastError()==5`, but none carried the AppFrame scope tag.
+
+INFERENCE: `E_ACCESSDENIED` originates at the nested acquisition-manager `vtable+0x18` call and propagates unchanged through `CreateFrameWithWrapper` to `FailFast_Hr`; the later GetFrame/GetFrameWindow/SetShellCloak boundaries were never reached, so the failure occurs before frame-window acquisition or cloak handling. The `err=5` window failures are concurrent shell-startup activity on other threads, not calls made inside the instrumented AppFrame boundaries (zero `scope=appframe` window lines).
+
+UNKNOWN: why the nested `vtable+0x18` call returns `0x80070005`, the COM object/interface identity behind that vtable, whether the band-14/12/16 `err=5` failures are causally related to the fail-fast, why `ApplicationManager_DesktopShellWindow` logged `err=1400` despite returning a valid HWND, whether genuine Windows 8.1 has the same code, and whether any wrapper change would complete startup.
+
+No behavior fix was applied. No host `explorer.exe` was launched. No Windows 8.1 shell success is claimed.
+
+#### 12.21.17 Offline static/dump resolution of `0x80070005` and hook-vs-fix decision (2026-11-29)
+
+Scope: read-only continuation of the section 12.21.16 evidence. No new Windows Sandbox pass, no `sandbox\output\.sandbox_run_once` clearance, no host `explorer.exe` launch, no build, no hook installation, no behavior fix, no HRESULT/argument/object/COM-identity/exception mutation, no commit, and no push. All conclusions below are from the existing `pid=4988` minidump, existing CDB analysis, the shipped `C:\Windows\System32\ApplicationFrame.dll`, REA/Ghidra static analysis, and the already-captured `wrp81.log`.
+
+**Baseline exact command and observed output.** Command executed before analysis:
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+'STATUS_PORCELAIN_LINES=' + (@(& git -C $root status --porcelain).Count)
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ $h=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash; "$(Split-Path $p -Leaf) SHA256=$h" }
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=0
+REPORT_LINES=14939
+LEDGER_LINES=394
+SECTION_12_21_17_COUNT=0
+LEDGER_208_COUNT=0
+DBG_SOURCE_COUNT=0
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+explorer.exe.4988.dmp SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+cdb_analysis_explorer.exe.4988.txt SHA256=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+ApplicationFrame.dll SHA256=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+```
+
+**Target and module identity.** The logged target `0x00007FFADC74C910` is not in `twinui.pcshell.dll`; it resolves inside `ApplicationFrame.dll`. Exact CDB command `& $cdb '-y' 'C:\Symbols' '-z' $dmp '-c' 'lmvm ApplicationFrame'` observed, among other lines:
+
+```text
+00007ffa`dc720000 00007ffa`dc7c9000   ApplicationFrame   (deferred)
+    Mapped memory image file: C:\Windows\System32\ApplicationFrame.dll
+    Image was built with /Brepro flag.
+    Timestamp:        19AF6D1F (This is a reproducible build file hash, not a timestamp)
+    CheckSum:         000A58C6
+    File version:     10.0.19041.7663
+```
+
+OBSERVED: `0x00007FFADC74C910 - 0x00007FFADC720000 = 0x2C910`; CDB `dps 00007ffa`dc787e18 L6` observed `00007ffa`dc787e30  00007ffa`dc74c910 ApplicationFrame+0x2c910` at vtable slot `+0x18`. The target function starts at `dc74c910`, has its main return at `dc74ca04`, and contains the isolated return stub at `dc74ca11`.
+
+**Raw converter leaf and `HRESULT_FROM_WIN32`.** Exact CDB command used in the final leaf pass:
+
+```powershell
+$cmd='u 00007ffa`dc7642c4 L20; u 00007ffa`dc764e80 L30; u 00007ffa`dc75aabb L30; u 00007ffa`dc75aae0 L20; dps 00007ffa`dc78aff8 L1; dps 00007ffa`dc78ae08 L1'
+& $cdb '-y' 'C:\Symbols' '-z' $dmp '-c' $cmd
+```
+
+Exact key observed output (full transcript: `C:\Users\Ryzen\AppData\Local\Temp\opencode\wrp81_offline_pass10_final_leaf.txt`):
+
+```text
+00007ffa`dc7642db 48ff15166d0200  call    qword ptr [ApplicationFrame!DllGetActivationFactory+0x24a58 (00007ffa`dc78aff8)]
+00007ffa`dc7642e7 85c0            test    eax,eax
+00007ffa`dc7642e9 7535            jne     ApplicationFrame!DllGetClassObject+0x13a00 (00007ffa`dc764320)
+...
+00007ffa`dc764316 e80954fcff      call    ApplicationFrame+0x9724 (00007ffa`dc729724)
+00007ffa`dc76431b b89c020000      mov     eax,29Ch
+00007ffa`dc764320 488b5c2450      mov     rbx,qword ptr [rsp+50h]
+00007ffa`dc76432f c3              ret
+...
+00007ffa`dc764ead e812f4ffff      call    ApplicationFrame!DllGetClassObject+0x139a4 (00007ffa`dc7642c4)
+00007ffa`dc764eb2 8bd8            mov     ebx,eax
+00007ffa`dc764eb4 33c0            xor     eax,eax
+00007ffa`dc764eb6 85db            test    ebx,ebx
+00007ffa`dc764eb8 7e09            jle     ApplicationFrame!DllGetClassObject+0x145a3 (00007ffa`dc764ec3)
+00007ffa`dc764eba 0fb7db          movzx   ebx,bx
+00007ffa`dc764ebd 81cb00000780    or      ebx,80070000h
+00007ffa`dc764eed e88248fcff      call    ApplicationFrame+0x9774 (00007ffa`dc729774)
+00007ffa`dc764ef7 8bc3            mov     eax,ebx
+00007ffa`dc764f0e c3              ret
+00007ffa`dc78aff8  ????????`????????
+00007ffa`dc78ae08  ????????`????????
+```
+
+REA exact call `tools.rea.batch_decompile({addresses:["0x1800442c4"],detail:"summary"})` retained parent `ev_ab37107abd7f6d7b27189f90fe892bcc24dd692094df1e82b70de16fac44b548` and observed:
+
+```text
+DWORD FUN_1800442c4(undefined8 param_1,int param_2,undefined8 param_3)
+{ DVar1 = GetLastError();
+  if (DVar1 == 0) { FUN_180009724(param_1,param_2,param_3,0); DVar1 = 0x29c; }
+  return DVar1; }
+```
+
+REA exact call `tools.rea.batch_decompile({addresses:["0x1800442c4","0x180044e80","0x180009774"],detail:"summary"})` retained parent `ev_a7114f2cfa0670d6ccfe5e56c47acb593c867878fb209538accdb6ecd21b3019` and observed for index 1:
+
+```text
+DWORD FUN_180044e80(undefined8 param_1,int param_2,undefined8 param_3)
+{ DVar1 = FUN_1800442c4(param_1,param_2,param_3);
+  if (0 < (int)DVar1) DVar1 = DVar1 & 0xffff | 0x80070000;
+  FUN_180009774(param_1,param_2,param_3,0);
+  return DVar1; }
+```
+
+OBSERVED: `FUN_1800442c4` returns the raw `GetLastError()` value; `FUN_180044e80` folds a positive Win32 error into the HRESULT form `0x80070000 | error`. The runtime IAT slots are unmapped in the minidump (`????????`), so the import table supplies the identity, not runtime memory: `tools.rea.inspect_pe_imports({path:"C:\\Windows\\System32\\ApplicationFrame.dll"})` observed `api-ms-win-core-errorhandling-l1-1-0.dll!GetLastError` at `iat_rva=438264` (`0x6AFF8`) and `USER32.dll!CreateWindowInBandEx` at `iat_rva=437768` (`0x6AE08`). REA `xrefs({address:"0x18006ae08"})` observed exactly one incoming reference: `["0x18000fea2"]` (evidence `ev_4bd3e5130f2f34697f05ff64624d9368e5d76f31fd7cc30736f07879cdee14fc`).
+
+**Resolved worker path to the window call.** REA exact call `tools.rea.batch_decompile({addresses:["0x180010898","0x18000fe20","0x18002ca20"],detail:"summary"})` retained parent `ev_0c7b59663ce7baa02921541b38e51b9672a05c2cca0010196bd14b3655d287f4`; key observed lines:
+
+```text
+BVar1 = SHCreateThread(FUN_18002a180,local_res20,0x28,FUN_18000fbb0);
+iVar4 = (int)local_res20[1];
+if (iVar4 < 0) { iVar3 = 0x7d; }
+...
+FUN_18000fbb0:
+uVar2 = FUN_18000fc24(param_1 + 4,(longlong *)&local_res8);
+*(int *)(param_1 + 1) = (int)uVar2;
+...
+FUN_18000fc24:
+uVar3 = FUN_180010898(puVar2,*param_2);
+...
+FUN_180010898:
+uVar5 = FUN_18000fe20((longlong)param_1);
+if ((int)uVar5 < 0) { FUN_180008884(unaff_retaddr,0x8e,"pcshell\\shell\\applicationframe\\frame\\lib\\appframe.cpp"); }
+...
+FUN_18000fe20:
+uVar2 = CreateWindowInBandEx(0x200000,L"ApplicationFrameWindow",0,0x80cf0000,0,0,0x80000000,0x80000000,0,0,0x180000000,param_1,1,3);
+*(undefined8 *)(param_1 + 0x18) = uVar2;
+if (*(HWND *)(param_1 + 0x18) == (HWND)0x0) {
+  uVar1 = FUN_180045464(unaff_retaddr,0x478,"pcshell\\shell\\applicationframe\\frame\\lib\\appframe.cpp");
+}
+```
+
+Caller checks observed exactly one caller each: `procedure_callers(0x18000fe20)` → `["0x180010898"]` (`ev_06f727cb4e4138222a40b99cab5946ad37d7488f779a287ea56a21d339bf16d2`); `procedure_callers(0x180010898)` → `["0x18000fc24"]` (`ev_d35bfbaa0d64597ef39f1f93b71afb1f95044e63992cdc204bff24ad17d6b86f`); `procedure_callers(0x18000fc24)` → `["0x18000fbb0"]` (`ev_44801066958561e6a8577db30b77e2f67c436a036ba1e6fcc90ef0e2f3edeb49`). The `SHCreateThread` initializer is `FUN_18000fbb0`, so the returned worker HRESULT is stored in `state[1]` and read back by `FUN_18002ca20`, which returns it to `ApplicationFrame+0x2C910`.
+
+Raw window-failure branch, exact CDB command `u 00007ffa`dc72fe20 L45; dps 00007ffa`dc78ae08 L1` (full transcript `C:\Users\Ryzen\AppData\Local\Temp\opencode\wrp81_offline_pass10_fe20_fixed.txt`) observed:
+
+```text
+00007ffa`dc72fea2 48ff155faf0500  call    qword ptr [ApplicationFrame!DllGetActivationFactory+0x24868 (00007ffa`dc78ae08)]
+00007ffa`dc72fec5 4885c9          test    rcx,rcx
+00007ffa`dc72fec8 0f8444ac0200    je      ApplicationFrame!DllGetClassObject+0xa1f2 (00007ffa`dc75ab12)
+...
+00007ffa`dc75ab12 488b4c2478      mov     rcx,qword ptr [rsp+78h]
+00007ffa`dc75ab17 4c8d05c2270300  lea     r8,[ApplicationFrame!DllGetActivationFactory+0x26d40 (00007ffa`dc78d2e0)]
+00007ffa`dc75ab1e ba78040000      mov     edx,478h
+00007ffa`dc75ab23 e83ca90000      call    ApplicationFrame!DllGetClassObject+0x14b44 (00007ffa`dc765464)
+00007ffa`dc78ae08  ????????`????????
+```
+
+`dc765464` is `ApplicationFrame+0x45464`; exact CDB `u 00007ffa`dc765464 L40` observed `call ApplicationFrame!DllGetClassObject+0x14560 (00007ffa`dc764e80)` followed by `ret`. Thus the null `CreateWindowInBandEx` branch invokes the same `GetLastError → HRESULT_FROM_WIN32` converter proved above.
+
+**Reachability of `+0x2CA11` and the analyzer “does not return” caveat.** Raw `ApplicationFrame+0x2C910` observed `00007ffa`dc74ca04 c3 ret` and the isolated stub `00007ffa`dc74ca11 8b442460 mov eax,dword ptr [rsp+60h] / 00007ffa`dc74ca15 ebe0 jmp 00007ffa`dc74c9f7`. REA `xrefs({address:"0x18002ca11"})` observed exactly one incoming reference, `["0x180038ae0"]` (evidence `ev_0745023e81b5789961a712e330f238ff557f57043766637611e8a480c569d63c`), and `inspect_native_instruction({address:"0x180038ae0"})` observed `LEA RAX,[0x18002ca11]` (evidence `ev_01775002512fb98af1b7d5d1f55f9ae7dc8b943012a5bf42cf8a4c3fc7db798b`). REA batch decompile retained parent `ev_2cfa34d7743d8f697b562bdca5eb2ad3e551bd0e607afbcab8071a41a850cab5` and observed:
+
+```text
+Catch_All_180038abb(...)
+{ uVar1 = FUN_180046d58(*(undefined8 *)(param_2 + 0x58),0x2b,
+                        "pcshell\\shell\\applicationframe\\frame\\lib\\appframemanager.cpp",param_4);
+  *(undefined4 *)(param_2 + 0x60) = uVar1;
+  return &DAT_18002ca11; }
+```
+
+OBSERVED: the isolated `+0x2CA11` is a catch-all resume address, not a normal branch inside `+0x2C910`; its `eax` comes from the exception mapper’s stored HRESULT. INFERENCE: REA/Ghidra’s “does not return” annotations on the WIL reporting helpers are analyzer inferences and must not be treated as proof of non-return, because raw bytes contain reachable `ret` instructions and the wrapper logged a real return from the target. UNKNOWN: the exact exception object and the mapper callback behind `DAT_180087c00`; REA retained parent `ev_aecef1aa65a0346481d89f567771cb1b393bd96174a84653122ac5268548fe87` observed `FUN_180046c70` calling an indirect callback and a fallback `-0x7ff8fdc2` (`0x8007023E`), but no PDB is present to name that callback or the caught exception.
+
+**Runtime values versus static state.** Exact CDB command `db 00000000`02d05400 L40; db 00000000`02e5f620 L40; db 00000000`06571d80 L40; dps 00007ffa`dc787e18 L6; dps 00007ffa`dc78b6b0 L1` observed:
+
+```text
+00000000`02d05400  ?? ?? ?? ?? ?? ?? ?? ??-?? ?? ?? ?? ?? ?? ?? ??  ????????????????
+00000000`02e5f640  05 00 07 80 00 00 00 00-a0 20 8c dc fa 7f 00 00
+00000000`06571d80  ?? ?? ?? ?? ?? ?? ?? ??-?? ?? ?? ?? ?? ?? ?? ??  ????????????????
+00007ffa`dc787e30  00007ffa`dc74c910 ApplicationFrame+0x2c910
+00007ffa`dc78b6b0  00007ffa`dc756730 ApplicationFrame!DllGetClassObject+0x5e10
+```
+
+OBSERVED: `this=0x2D05400` and `arg3=0x6571D80` are unmapped in this minidump; `arg2=0x2E5F620` is partially mapped and contains the bytes `05 00 07 80` at `+0x20`; vtable slot `+0x18` points to the logged target. UNKNOWN: whether that stack copy of `0x80070005` is the returned HRESULT, a WIL parameter, or unrelated shell state. Raw `+0x2C910` shows `arg2` is used as an output pointer (`mov qword ptr [r14],rax` at `dc74c9e8`), so it is not treated as an input proving the cause.
+
+**Why the existing window hook saw no AppFrame call.** `src\dllmain.cpp:1743-1749` logs the direct return of the resolved target and then returns that exact `hr`; therefore the logged `hr=0x80070005` is the target’s return, not a wrapper artifact. `src\com_hooks.cpp:1357-1361` defines `Hooked_CreateWindowInBand`, and `ResolveRealCreateWindowInBand()` at lines 892-913 resolves the literal API name `"CreateWindowInBand"`. Literal search for `CreateWindowInBandEx` in `src` found no matches. REA `xrefs({address:"0x18006ae08"})` proves `ApplicationFrame.dll` imports `USER32.dll!CreateWindowInBandEx` at IAT `0x6AE08` and calls it only from `0x18000FEA2`. This explains OBSERVED zero `scope=appframe` window lines in section 12.21.16: the installed guard covers the non-`Ex` API, while the resolved helper calls the `Ex` variant. It does not make the four logged `err=5` non-AppFrame window calls causally relevant.
+
+**Synthesis with labels.**
+
+- OBSERVED: the nested `vtable+0x18` boundary returned `0x80070005`; the fail-fast parameter remained `ffffffff80070005`; `ApplicationFrame+0x2C910` is the resolved target; `FUN_1800442C4` reads `GetLastError()` and `FUN_180044E80` converts a positive Win32 error to `0x80070000 | error`; `FUN_18000FE20` is the only `CreateWindowInBandEx` caller and its null-HWND branch calls that converter with line `0x478`; the worker HRESULT is returned through `FUN_18002CA20`.
+- INFERENCE: the most parsimonious source of the logged `0x80070005` is `CreateWindowInBandEx(0x200000,L"ApplicationFrameWindow",...,band=3,param=this)` returning `NULL` with last error `5` inside `FUN_18000FE20`; `HRESULT_FROM_WIN32(5)` then propagates unchanged through the worker state to `+0x2C910` and onward to `FailFast_Hr`. The isolated `+0x2CA11` return is a catch-all resume path and is not required to explain the value.
+- UNKNOWN: no runtime observation exists of the `ApplicationFrameWindow` `CreateWindowInBandEx` call’s actual HWND or last-error value; the IAT slots are unmapped in the dump; no PDB names the exception mapper callback; the object/interface behind the vtable, why access would be denied, and whether any behavior change would complete startup remain unproven.
+
+**Recommendation, not implemented.** The next step should be a log-and-forward hook **inside the resolved helper chain**, not a targeted fix: intercept the `USER32.dll!CreateWindowInBandEx` IAT slot in `ApplicationFrame.dll` at RVA `0x6AE08` (runtime base `+0x6AE08`), tag it with `Wrp81AppFrameScopeActive()`, capture class, style, ex-style, band, `lpParam`, returned HWND, and `GetLastError()` immediately after the real call, then forward the unmodified result and preserve the original last error. This is the narrow boundary that can distinguish “window creation failed with error 5” from “concurrent unrelated window failure”; a second optional log-only boundary at `FUN_1800442C4`/`+0x44E80` would record the `GetLastError → HRESULT` conversion. Do not change HRESULTs, arguments, window styles/parents/bands, COM identity, exceptions, or `RaiseFailFastException`, and do not install any fix without new authorization.
+
+**REA hygiene exact commands and observed output.** Before cleanup `binary_session` observed `open=true`, `evidence_records=130`, `unknown_revisions=0`, `unknown_heads=0`, `cleanup_pending=false`. Calls `tools.rea.export_evidence_bundle({path:"C:\\Users\\Ryzen\\AppData\\Local\\Temp\\opencode\\wrp81_offline_pass10_20261129.json",overwrite:true})`, `tools.rea.close_binary({snapshot_path:"C:\\Users\\Ryzen\\AppData\\Local\\Temp\\opencode\\wrp81_offline_pass10_20261129.rea-snapshot",overwrite:true})`, and `tools.rea.reset_investigation({save_path:"C:\\Users\\Ryzen\\AppData\\Local\\Temp\\opencode\\wrp81_offline_pass10_20261129.reset.json",overwrite:true})` observed:
+
+```text
+export: bytes=1821677 records=130 unknowns=0
+close: bytes=1823198 primitive_entries=0 workflow_entries=0 evidence_records=130
+reset: cleared_evidence_records=130 cleared_unknown_revisions=0 cleared_unknown_heads=0 retained_target=false
+after: open=false evidence_records=0 unknown_revisions=0 unknown_heads=0 cleanup_pending=false
+```
+
+File hashes observed:
+
+```text
+wrp81_offline_pass10_20261129.json BYTES=1821677 SHA256=3D0256EBA4A2CD1EBD7B43666830399E41538A458C0E6FDD5CCC9462B545355E
+wrp81_offline_pass10_20261129.rea-snapshot BYTES=1823198 SHA256=1E5093A1F1D7BF161C4873AADA6487BA6DFD905150D0240D3AF9438C89334866
+wrp81_offline_pass10_20261129.reset.json BYTES=1821677 SHA256=3D0256EBA4A2CD1EBD7B43666830399E41538A458C0E6FDD5CCC9462B545355E
+```
+
+**Finalization verification, run while the two placeholder tokens were still present, exact command and observed output.** `PLACEHOLDER_COUNT=2` is expected at this stage (one token in this report and one in the ledger); the post-clearing verification follows.
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+$status=@(& git -C $root status --porcelain)
+'STATUS_PORCELAIN_LINES=' + $status.Count
+'STATUS_PORCELAIN=' + ($status -join ' | ')
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'PLACEHOLDER_COUNT=' + ((Select-String -LiteralPath $report -Pattern 'FINAL_VERIFICATION_PLACEHOLDER' -AllMatches).Count + (Select-String -LiteralPath $ledger -Pattern 'FINAL_VERIFICATION_PLACEHOLDER' -AllMatches).Count)
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ 'HASH ' + (Split-Path $p -Leaf) + '=' + (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+$diff=& git -C $root diff --check 2>&1
+'DIFF_CHECK_EXIT=' + $LASTEXITCODE
+'DIFF_CHECK_OUTPUT=' + ($diff -join ' | ')
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=2
+STATUS_PORCELAIN= M docs/real-target-report.md |  M docs/superpowers/plans/ledger-wrp81.md
+REPORT_LINES=15145
+LEDGER_LINES=396
+SECTION_12_21_17_COUNT=1
+LEDGER_208_COUNT=1
+DBG_SOURCE_COUNT=0
+PLACEHOLDER_COUNT=2
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+HASH explorer.exe.4988.dmp=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+HASH cdb_analysis_explorer.exe.4988.txt=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HASH ApplicationFrame.dll=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+DIFF_CHECK_EXIT=0
+DIFF_CHECK_OUTPUT=
+```
+
+OBSERVED: only the two intended documentation files are modified; artifact hashes and the one-run guard are unchanged; `git diff --check` exited `0` with empty output. The `LF will be replaced by CRLF` warning from the first run was eliminated by normalizing the ledger append to the file's existing CRLF convention before this verification.
+
+**Post-clear verification exact command and observed output.** Run immediately before this block was appended; appending these lines only increases the reported `REPORT_LINES`/`LEDGER_LINES` and leaves every other value unchanged.
+
+```powershell
+$root='C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture'
+$report=Join-Path $root 'docs\real-target-report.md'
+$ledger=Join-Path $root 'docs\superpowers\plans\ledger-wrp81.md'
+$dump=Join-Path $root 'sandbox\output\dumps\explorer.exe.4988.dmp'
+$analysis=Join-Path $root 'sandbox\output\cdb_analysis_explorer.exe.4988.txt'
+$app='C:\Windows\System32\ApplicationFrame.dll'
+'HEAD=' + (& git -C $root rev-parse --short HEAD)
+$status=@(& git -C $root status --porcelain)
+'STATUS_PORCELAIN_LINES=' + $status.Count
+'STATUS_PORCELAIN=' + ($status -join ' | ')
+'REPORT_LINES=' + (Get-Content -LiteralPath $report).Count
+'LEDGER_LINES=' + (Get-Content -LiteralPath $ledger).Count
+'SECTION_12_21_17_COUNT=' + (Select-String -LiteralPath $report -Pattern '^#### 12\.21\.17 ' -AllMatches).Count
+'LEDGER_208_COUNT=' + (Select-String -LiteralPath $ledger -Pattern '^208:' -AllMatches).Count
+'DBG_SOURCE_COUNT=' + (Select-String -LiteralPath $report -Pattern ('#pragma comment' + '\(linker') -AllMatches).Count
+'PLACEHOLDER_LINE_COUNT=' + ((Select-String -LiteralPath $report -Pattern '^FINAL_VERIFICATION_PLACEHOLDER$' -AllMatches).Count + (Select-String -LiteralPath $ledger -Pattern '^FINAL_VERIFICATION_PLACEHOLDER$' -AllMatches).Count)
+'GUARD_EXISTS=' + (Test-Path -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once'))
+'GUARD_CONTENT=' + (Get-Content -LiteralPath (Join-Path $root 'sandbox\output\.sandbox_run_once') -Raw).Trim()
+foreach($p in @($dump,$analysis,$app)){ 'HASH ' + (Split-Path $p -Leaf) + '=' + (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+$diff=& git -C $root diff --check 2>&1
+'DIFF_CHECK_EXIT=' + $LASTEXITCODE
+'DIFF_CHECK_OUTPUT=' + ($diff -join ' | ')
+```
+
+Exact observed output:
+
+```text
+HEAD=37c3e6a
+STATUS_PORCELAIN_LINES=2
+STATUS_PORCELAIN= M docs/real-target-report.md |  M docs/superpowers/plans/ledger-wrp81.md
+REPORT_LINES=15195
+LEDGER_LINES=447
+SECTION_12_21_17_COUNT=1
+LEDGER_208_COUNT=1
+DBG_SOURCE_COUNT=0
+PLACEHOLDER_LINE_COUNT=0
+GUARD_EXISTS=True
+GUARD_CONTENT=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+HASH explorer.exe.4988.dmp=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+HASH cdb_analysis_explorer.exe.4988.txt=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HASH ApplicationFrame.dll=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+DIFF_CHECK_EXIT=0
+DIFF_CHECK_OUTPUT=
+```
+
+OBSERVED: the final documentation-only state has exactly the two intended modified files, one section `12.21.17`, one ledger entry `208`, zero MSVC linker-comment pragmas, zero standalone placeholder tokens, unchanged guard and artifact hashes, and `git diff --check` exit `0` with empty output.
+#### 12.21.18 Log-only ApplicationFrame CreateWindowInBandEx IAT diagnostic and one-run capture failure (2026-11-29)
+
+Scope: authorized log-only diagnostic pass for `ApplicationFrame.dll!CreateWindowInBandEx`. The implementation patches only the pinned `USER32.dll!CreateWindowInBandEx` IAT slot at RVA `0x6AE08`, forwards every argument and the returned `HWND` unchanged, captures `GetLastError()` immediately after the real call, restores that same error after logging, and never retries, synthesizes a window, mutates window state, changes an HRESULT/COM identity, or installs a targeted fix. Approved spec: `docs/superpowers/specs/2026-11-29-applicationframe-iatex-hook-design.md`; plan: `docs/superpowers/plans/2026-11-29-applicationframe-iatex-hook.md`; SDD ledger: `.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\progress.md`. No Windows 8.1 shell success is claimed.
+
+**TDD RED exact command and observed output.** Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FAIL: missing ApplicationFrame IAT hook exports
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=1
+```
+
+**TDD GREEN exact command and observed output.** Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FORMATTER_LENGTH=301
+DISCOVERED_RVA=0x000000000006ae08
+INSTALL first=1 state=1 slot=00007ff921302130 expected_hook_inside=1
+FORWARD hwnd=0000000000001234 err=5 calls=1
+INSTALL bad=0 state=3 slot=00007ff718e514d0 unchanged=1
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=0
+```
+
+OBSERVED: the synthetic x64 PE fixture placed `CreateWindowInBandEx` at IAT RVA `0x6AE08`; `Wrp81FindApplicationFrameIatSlotRva` discovered `0x000000000006ae08`; install state became `1` only after the slot was patched with the wrp81 hook; the hook forwarded all 13 arguments unchanged, returned the same fake `HWND`, preserved `ERROR_ACCESS_DENIED` (`err=5`), and called the real function exactly once; a name mismatch returned `FALSE`, state `3`, and left the slot unchanged. `make tests` exited `0`.
+
+**Payload build exact command and observed output.** Exact command, run with `C:\Users\Ryzen\Desktop\w64devkit\bin` prepended to `PATH`:
+
+```text
+make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload
+```
+
+Exact observed output of the successful attempt:
+
+```text
+cmd /c if not exist dist mkdir dist
+cmd /c copy /Y explorer_wrp.exe dist\\explorer_wrp.exe
+        1 file(s) copied.
+cmd /c copy /Y explorer_wrp.exe dist\\explorer.exe
+        1 file(s) copied.
+cmd /c type nul > dist\\explorer.exe.local
+cmd /c copy /Y wrp81.dll dist\\wrp81.dll
+        1 file(s) copied.
+cmd /c copy /Y settingsyncpolicy.dll dist\\settingsyncpolicy.dll
+        1 file(s) copied.
+cmd /c if not exist sandbox\\payload mkdir sandbox\\payload
+cmd /c del /Q sandbox\\payload\\*.* 2>NUL
+cmd /c copy /Y dist\\explorer.exe sandbox\\payload\\explorer.exe
+        1 file(s) copied.
+cmd /c copy /Y dist\\wrp81.dll sandbox\\payload\\wrp81.dll
+        1 file(s) copied.
+cmd /c copy /Y dist\\settingsyncpolicy.dll sandbox\\payload\\settingsyncpolicy.dll
+        1 file(s) copied.
+cmd /c copy /Y sandbox\\run_wrp81_sandbox.ps1 sandbox\\payload\\run_wrp81_sandbox.ps1
+        1 file(s) copied.
+BUILD_EXIT=0
+```
+
+Exact payload hashes after that build:
+
+```text
+sandbox\payload\wrp81.dll SHA256=D51723701E4F8F0BEE928DE830FF9DE6BDE490209329C4AB84DC55979D37E1F0
+sandbox\payload\explorer.exe SHA256=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030
+sandbox\payload\settingsyncpolicy.dll SHA256=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B
+```
+
+Ruling: GNU Make's `sh` recipe shell consumed single backslashes before `cmd /c`; native executables were normalized to `./tools/...` and CMD path arguments were doubled so `sh` passes one Windows separator to CMD. The locked compiler, linker flags, toolchain, and exact `make` command were unchanged.
+
+**One authorized Sandbox launch.** Prior evidence was archived to `sandbox\output\prior_2026-11-29T184500Z` before the guard was cleared. Exact wrapper command launched once:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\task5-run-once.ps1
+```
+
+Exact observed output before the wrapper was terminated:
+
+```text
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+GUARD_REMOVED=1
+GUARD_ABSENT=1
+PRELAUNCH_UTC=2026-11-29T18:05:36.9704423+00:00
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1
+HARNESS_INVOCATION_COUNT=1
+HOST_SANDBOX_EXE=C:\Windows\System32\WindowsSandbox.exe
+HOST_WSB=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\wrp81_sandbox.wsb
+SANDBOX_LAUNCH_PID=22976
+```
+
+The harness tool then reported:
+
+```text
+Command timed out after 120 seconds. If it needs longer and isn't waiting for input, rerun with a larger timeout.
+Exit code: 143 (SIGTERM)
+```
+
+No rerun was attempted. Exact state inspection after termination:
+
+```text
+NOW_UTC=2026-11-29T18:07:45.3166549+00:00
+GUARD_EXISTS=True
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:05:37.1294459+00:00
+RESULT_FILE_EXISTS=False
+SUMMARY_RUN_COMPLETE=0
+PID=22976 NOT_RUNNING
+WINDOWS_SANDBOX_PROCESSES=
+HOST_EXPLORER_PIDS=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+```
+
+Host launch log tail observed after termination:
+
+```text
+HOST_CDB_LAUNCH_BEGIN
+HOST_LAUNCH_AT=2026-11-29T18:05:37.1104439+00:00
+HOST_USER=Ryzen
+HOST_SANDBOX_EXE=C:\Windows\System32\WindowsSandbox.exe
+HOST_WSB=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\wrp81_sandbox.wsb
+SANDBOX_LAUNCH_PID=22976
+```
+
+The guard was then restored manually. Exact observed output:
+
+```text
+GUARD_BEFORE_FINAL_RESTORE=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:05:37.1294459+00:00
+GUARD_AFTER_FINAL_RESTORE=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+GUARD_BYTES=60
+WINDOWS_SANDBOX_PROCESS_COUNT=0
+HOST_LOG_LAUNCH_LINE_COUNT=1
+```
+
+**Guard recheck without launching again.** Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1
+```
+
+Exact observed output:
+
+```text
+RUN_ALREADY_PERFORMED=1
+PRIOR_RUN_MARKER=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+HOST_LAUNCH_ABORTED=1
+GUARD_RECHECK_EXIT=1
+```
+
+**Captured runtime fields.** Exact state command output:
+
+```text
+STATE_BEGIN
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+WRP81_LOG_EXISTS=False
+SUMMARY_EXISTS=False
+CDB_ANALYSIS_COUNT=0
+DUMP_COUNT=0
+ARCHIVED_PRIOR_DUMP_SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+ARCHIVED_PRIOR_LOG_SHA256=8347E0A3A473246F42C8C6C485F05C3186FDB8F5857F7891B2D5E70570AE1332
+ARCHIVED_PRIOR_ANALYSIS_SHA256=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HOST_LOG_LAUNCH_LINE_COUNT=1
+WINDOWS_SANDBOX_PROCESS_COUNT=0
+STATE_END
+```
+
+There is no new dump path or SHA-256. There are no `CreateWindowInBandEx` lines to extract because `sandbox\output\wrp81.log` is absent. Runtime field status:
+
+| Field | Result |
+| --- | --- |
+| Live install state succeeded | UNKNOWN — no live log was captured |
+| Live RVA pin matched `0x6AE08` | UNKNOWN — offline PE import and synthetic test observed `0x6AE08`, but live process was not logged |
+| Live class / window name | UNKNOWN |
+| Live band / style / ex-style / geometry | UNKNOWN |
+| Live `tid` and `Wrp81AppFrameScopeActive()` scope `0` | UNKNOWN |
+| Live returned `HWND` | UNKNOWN |
+| Live `GetLastError()` | UNKNOWN |
+
+OBSERVED: exactly one Sandbox launch was recorded (`SANDBOX_LAUNCH_PID=22976`), the archived prior dump/log/analysis hashes are unchanged, the guard blocks a second launch, and no host Explorer launch or Windows Sandbox process remained. INFERENCE: the wrapper's 120-second tool deadline terminated the host harness before it could observe `RUN_COMPLETE=1` or run the analyzer, so the one authorized pass yielded no trace or dump. UNKNOWN: every live `CreateWindowInBandEx` argument, result, error, thread, scope, and hook-install outcome. No fix was implemented and no Windows 8.1 shell success is claimed.
+#### 12.21.19 Clean 300-second Sandbox pass, offline analyzer, and ApplicationFrame IAT pin refusal (2026-11-29)
+
+This follow-up to section `12.21.18` was authorized by a three-part request: (1) check whether the terminated 120-second run (`PID 22976`, commit `2d617ed`) had landed valid output and, if so, run the offline analyzer without launching Sandbox; (2) if no valid output existed, clear `.sandbox_run_once`, run exactly one disposable Sandbox pass with a 300-second timeout, restore the guard, and log this section plus ledger `210`; and (3) safely clean old/redundant generated dumps and temp artifacts without touching installed games or game launchers. No Windows 8.1 shell success is claimed.
+
+**Step 1 - on-disk check of the terminated run.** Exact inspection command inspected `sandbox\output\` recursively, the host launch log, and process state. Exact observed output:
+
+```text
+HEAD=2d617ed
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+.sandbox_run_once
+cdb_commands.txt
+host_cdb_launch.log
+prior_2026-11-29T184500Z\cdb_analysis_explorer.exe.4988.txt
+prior_2026-11-29T184500Z\explorer.exe.4988.dmp
+prior_2026-11-29T184500Z\host_cdb_launch.log
+prior_2026-11-29T184500Z\prior_guard.txt
+PID=22976 NOT_RUNNING
+WINDOWS_SANDBOX_PROCESS_COUNT=0
+```
+
+No `wrp81.log`, `sandbox_summary.txt`, `cdb_analysis_*.txt`, or new `.dmp` from `PID 22976` existed. The conditions of step 2 therefore applied; there was no valid late output to analyze.
+
+**Step 2 - one 300-second Sandbox pass.** The authoritative harness `sandbox\run_sandbox_with_cdb.ps1` was copied to a temporary `sandbox\run_sandbox_with_cdb_300.ps1` with its single literal `$deadlineSeconds = 1200` changed to `$deadlineSeconds = 300`; no other harness logic was altered. The wrapper was launched with a 600-second tool deadline so it could not be killed before the harness completed and restored the guard. Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\task8-run-once-300.ps1
+```
+
+Exact authoritative observed output:
+
+```text
+HEAD=2d617ed
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+HARNESS_DEADLINE_SECONDS=300
+GUARD_REMOVED=1
+GUARD_ABSENT=1
+PRELAUNCH_UTC=2026-11-29T18:18:04.1510764+00:00
+HARNESS_INVOCATION_COUNT=1
+HOST_EXPLORER_PIDS_BEFORE=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+SANDBOX_LAUNCH_PID=19720
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+CDB_DUMP_COUNT=1
+CDB_ANALYSIS_BEGIN
+CDB_DUMP_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4216.dmp
+CDB_DUMP_BYTES=4066113
+CDB_OUTPUT_LINES=1001
+CDB_EXIT=0
+CDB_ANALYSIS_END
+CDB_ANALYSIS_SUCCESS=1
+ANALYZER_EXIT=0
+HOST_CDB_ATTEMPT_COMPLETE=1
+HOST_CDB_LAUNCH_COMPLETE=1
+HARNESS_EXIT=0
+GUARD_AFTER_HARNESS=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:18:04.2305762+00:00
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:18:51.3564064+00:00
+TEMP_HARNESS_DELETED=1
+HOST_EXPLORER_PIDS_AFTER=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+```
+
+Exact `sandbox_summary.txt` key lines from the same pass:
+
+```text
+LAUNCH_PID=4216
+TARGET_EXITED=1 EXIT_CODE=0x000005BB
+RUN_COMPLETE=1
+CDB_DUMP_COUNT=1
+```
+
+Exact new artifact SHA-256 values after the pass:
+
+```text
+sandbox\output\dumps\explorer.exe.4216.dmp SHA256=714FFC5415C401EE277E951B6618D50ABFD794A57DA8543BD0E46206AA2A6F18
+sandbox\output\cdb_analysis_explorer.exe.4216.txt SHA256=3291FC2D09FEEE91C352CF4728C6A107198BAEB55304467D10F1DD5325C4FCE5
+sandbox\output\wrp81.log SHA256=AAF6D83E1FE1991C0D2DA7508EADDD78A24410320843E7103EC0377C0D8522AD
+sandbox\output\sandbox_summary.txt SHA256=9A15690ECCC4ED221282053BE728FBDECC6EFDD79B1152FEB53544E5196E17FB
+sandbox\output\prior_2026-11-29T184500Z\explorer.exe.4988.dmp SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+```
+
+**Offline analyzer rerun (no Sandbox launch).** Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\analyze_cdb_dumps.ps1
+```
+
+Exact observed output (key lines):
+
+```text
+CDB_DUMP_COUNT=1
+CDB_COMMAND_ANALYZE=1 !analyze -v
+CDB_DUMP_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4216.dmp
+CDB_ANALYSIS_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\cdb_analysis_explorer.exe.4216.txt
+CDB_ANALYSIS Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+CDB_ANALYSIS MODULE_NAME: twinui_pcshell
+CDB_ANALYSIS IMAGE_NAME: twinui.pcshell.dll
+CDB_ANALYSIS FAILURE_BUCKET_ID: FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException
+CDB_ANALYSIS r9=0000000000000000
+CDB_ANALYSIS twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24b
+CDB_ANALYSIS_SUCCESS=1
+ANALYZER_EXIT=0
+```
+
+**Live ApplicationFrame result.** The only ApplicationFrame hook lines in the new `wrp81.log` are:
+
+```text
+349: [pid=4216 tid=4684] wrp81: loader notification applicationframe.dll
+350: [pid=4216 tid=4684] wrp81: ApplicationFrame CreateWindowInBandEx IAT hook FAILED rva=0x6AD10 expected=0x6AE08
+```
+
+Observed counts: `ApplicationFrame CreateWindowInBandEx tid=` call lines = `0`; ApplicationFrame IAT hook install lines = `1` (the failure above). Read-only PE import inspection of `C:\Windows\System32\ApplicationFrame.dll` observed:
+
+```text
+DESCRIPTOR index=51 dll=USER32.dll lookup=0x084738 first=0x06AD10
+  IMPORT name=CreateWindowInBandEx first_slot=0x06AE08
+```
+
+Root cause, from `src\dllmain.cpp` line 344: on a name match the locator returns `descriptor->FirstThunk`, which is the descriptor's first-slot base `0x6AD10`, instead of the matched entry's slot address `descriptor->FirstThunk + index * sizeof(IMAGE_THUNK_DATA)` = `0x6AE08`. The synthetic PE in `tools\test_applicationframe_iat_hook.cpp` places `CreateWindowInBandEx` as the first import, so there `FirstThunk` equals the slot and the test observed `DISCOVERED_RVA=0x6AE08`. The `slotRva != 0x6AE08` guard therefore refused to patch on the live module, which is fail-closed and wrote no wrong slot; it did not install the diagnostic hook.
+
+| Field | Result |
+| --- | --- |
+| Live install state succeeded | NO - observed FAILED; guard refused the patch |
+| Live locator output | `rva=0x6AD10`, expected `0x6AE08` (descriptor base, not slot) |
+| Live class / window name | UNKNOWN - no hook call was logged |
+| Live band / style / ex-style / geometry | UNKNOWN - no hook call was logged |
+| Live `tid` and `Wrp81AppFrameScopeActive()` scope `0` | UNKNOWN - no hook call was logged |
+| Live returned `HWND` | UNKNOWN - no hook call was logged |
+| Live `GetLastError()` | UNKNOWN - no hook call was logged |
+
+**Step 3 - cleanup.** Only generated repo/temp artifacts were removed; no installed game or launcher path was touched. Exact deleted items: repo-root `distexplorer.exe`, `distexplorer.exe.local`, `distexplorer_wrp.exe`, `distsettingsyncpolicy.dll`, `distwrp81.dll`, `sandboxpayloadexplorer.exe`, `sandboxpayloadsettingsyncpolicy.dll`, `sandboxpayloadwrp81.dll`, and root `wrp81.log` (7456 bytes); plus `C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime` (243 entries). Current primary build outputs `explorer_wrp.exe`, `settingsyncpolicy.dll`, and `wrp81.dll` in the repo root were retained because they are the current `make` outputs, not stale copies. All captured evidence under `sandbox\output\` was retained.
+
+OBSERVED: exactly one disposable Sandbox pass was launched (`SANDBOX_LAUNCH_PID=19720`, guest `LAUNCH_PID=4216`) with `SANDBOX_COMPLETE=1`, `RUN_COMPLETE=1`, `ANALYZER_EXIT=0`, and `CDB_ANALYSIS_SUCCESS=1`; the guard was restored and the host Explorer PIDs were unchanged. INFERENCE: the 300-second timeout removed the termination that prevented section `12.21.18` from capturing output, but the diagnostic hook itself did not install because the live locator returned the `USER32.dll` descriptor base rather than the `CreateWindowInBandEx` slot. UNKNOWN: every live `CreateWindowInBandEx` argument, result, error, thread, and scope, because no hook call was logged. No fix, no retry beyond the single authorized 300-second pass, no Windows 8.1 shell-success claim, and no push.
+#### 12.21.20 Exact ApplicationFrame IAT slot fix, multi-entry contract, and one captured 300-second Sandbox call (2026-11-29)
+
+This section follows `12.21.19`, where the live hook refused to patch because the read-only locator returned the `USER32.dll` descriptor base `0x6AD10` instead of the matched `CreateWindowInBandEx` slot `0x6AE08`. Scope remained log-only: patch only the pinned slot, forward every argument and result unchanged, preserve `GetLastError()` after logging, and implement no behavioral fix for the shell. No Windows 8.1 shell success is claimed.
+
+**Root cause and fix.** `src\dllmain.cpp` locator walked `OriginalFirstThunk` by name but returned `descriptor->FirstThunk` on match. It now computes the matched entry's exact IAT slot as `descriptor->FirstThunk + entryIndex * sizeof(IMAGE_THUNK_DATA64)`, where `entryIndex` is `lookup - lookupBase` from the `OriginalFirstThunk` walk. Ruling: the index must come from the lookup array, not from subtracting the `FirstThunk` pointer, because `OriginalFirstThunk` and `FirstThunk` are separate parallel arrays. An intermediate expression using `lookup - firstThunk` was observed to yield `0x2010` (it algebraically cancelled the descriptor base) and was corrected before commit. The `slotRva != 0x6AE08` fail-closed pin is unchanged.
+
+**TDD RED exact command and observed output.** The fixture was changed first so `CreateWindowInBandEx` sits at IAT index `2` behind `DummyImportA` and `DummyImportB`, with `FirstThunk = 0x6ADF8` and the expected slot still `0x6AE08`. Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FORMATTER_LENGTH=301
+DISCOVERED_RVA=0x000000000006adf8
+FAIL: finder returned descriptor FirstThunk instead of the matched non-zero-index slot RVA 0x6AE08
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=1
+```
+
+**TDD GREEN exact command and observed output.** Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FORMATTER_LENGTH=301
+DISCOVERED_RVA=0x000000000006ae08
+INSTALL first=1 state=1 slot=00007ff921302130 expected_hook_inside=1
+FIRST_THUNK_RVA=0x000000000006adf8 TARGET_INDEX=2 DUMMY_SLOTS_UNCHANGED=1
+FORWARD hwnd=0000000000001234 err=5 calls=1
+INSTALL bad=0 state=3 slot=00007ff6850f14d0 unchanged=1
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=0
+```
+
+OBSERVED: the finder returned the exact non-zero-index slot `0x6AE08` while `FirstThunk` remained `0x6ADF8`; install patched only the matched slot and left both earlier dummy slots unchanged; the hook forwarded all 13 arguments, the same fake `HWND`, and `ERROR_ACCESS_DENIED` with one real call; the terminal name-mismatch case still failed closed without changing the slot. `make.exe tests` exited `0`.
+
+**Payload build exact command and observed output.** Exact command, run with `C:\Users\Ryzen\Desktop\w64devkit\bin` prepended to `PATH`:
+
+```text
+make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload
+```
+
+Exact observed key output:
+
+```text
+PATCH: TLS_PATCH=OK tls_rva=0x295A0 callbacks_rva=0x38000 callbacks_va=0x37A8A8000
+PATCH: FORCE_INTEGRITY old=0xC1C0 new=0xC140 cleared=1
+PATCH: IMPORT_PATCH=OK descriptors=69 new_section_rva=0x261000 file_offset=0x262C00 raw_size=0x600 output=explorer_wrp.exe
+PATCH: ALL_OK
+PAYLOAD_BUILD_EXIT=0
+```
+
+Exact payload hashes:
+
+```text
+sandbox\payload\wrp81.dll SHA256=708899D770F6991E7E69D36663574960D29A31A2913D66A41D1DFA4D4F3149CF
+sandbox\payload\explorer.exe SHA256=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030
+sandbox\payload\settingsyncpolicy.dll SHA256=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B
+```
+
+Prior `4216` evidence was archived to `sandbox\output\prior_2026-11-29T181800Z` before the run; its dump SHA-256 `714FFC5415C401EE277E951B6618D50ABFD794A57DA8543BD0E46206AA2A6F18` and log SHA-256 `AAF6D83E1FE1991C0D2DA7508EADDD78A24410320843E7103EC0377C0D8522AD` were preserved.
+
+**One 300-second Sandbox pass.** The wrapper used a temporary copy of the authoritative harness with only `$deadlineSeconds = 1200` changed to `$deadlineSeconds = 300`, and a 600-second tool deadline. Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\task10-run-once-300.ps1
+```
+
+Exact observed authoritative output:
+
+```text
+HEAD=814b70e
+PAYLOAD_WRP81_SHA256=708899D770F6991E7E69D36663574960D29A31A2913D66A41D1DFA4D4F3149CF
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:18:51.3564064+00:00
+HARNESS_DEADLINE_SECONDS=300
+GUARD_REMOVED=1
+GUARD_ABSENT=1
+PRELAUNCH_UTC=2026-11-29T18:27:57.5681239+00:00
+HARNESS_INVOCATION_COUNT=1
+HOST_EXPLORER_PIDS_BEFORE=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+SANDBOX_LAUNCH_PID=14416
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+CDB_DUMP_COUNT=1
+CDB_ANALYSIS_BEGIN
+CDB_DUMP_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4928.dmp
+CDB_DUMP_BYTES=4306824
+CDB_ANALYSIS_PATH=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\cdb_analysis_explorer.exe.4928.txt
+CDB_OUTPUT_LINES=1004
+CDB_EXIT=0
+CDB_ANALYSIS_END
+CDB_ANALYSIS_SUCCESS=1
+ANALYZER_EXIT=0
+HOST_CDB_ATTEMPT_COMPLETE=1
+HOST_CDB_LAUNCH_COMPLETE=1
+HARNESS_EXIT=0
+GUARD_AFTER_HARNESS=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:27:58.2441234+00:00
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=1
+HOST_EXPLORER_PIDS_AFTER=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+```
+
+Exact `sandbox_summary.txt` key lines:
+
+```text
+LAUNCH_PID=4928
+TARGET_EXITED=1 EXIT_CODE=0x000005BB
+RUN_COMPLETE=1
+CDB_DUMP_COUNT=1
+```
+
+**Captured ApplicationFrame hook evidence.** Exact `wrp81.log` lines (line numbers included):
+
+```text
+348: [pid=4928 tid=5020] wrp81: loader notification applicationframe.dll
+349: [pid=4928 tid=5020] iat: USER32.dll!CreateWindowInBandEx old=00007ffaf4ec5a90 new=00007ffae4442130 writeback=ok
+350: [pid=4928 tid=5020] wrp81: ApplicationFrame CreateWindowInBandEx IAT hook installed rva=0x6AE08 real=00007ffaf4ec5a90
+566: [pid=4928 tid=4496] wrp81: ApplicationFrame CreateWindowInBandEx tid=4496 scope=0 class=ApplicationFrameWindow name=(null) band=1 style=0x80CF0000 ex=0x00200000 x=0 y=0 w=-2147483648 h=-2147483648 parent=0000000000000000 menu=0000000000000000 instance=00007ffae21c0000 lpParam=00000000080cd370 -> 00000000000200d4 err=0 rva=0x6AE08
+```
+
+Observed counts: ApplicationFrame `CreateWindowInBandEx` call lines = `1`; ApplicationFrame IAT hook install lines = `1`. Requested field values from the single call:
+
+| Field | Captured value |
+| --- | --- |
+| class | `ApplicationFrameWindow` |
+| band | `1` |
+| style | `0x80CF0000` |
+| ex-style | `0x00200000` |
+| tid | `4496` |
+| returned `HWND` | `0x00000000000200d4` |
+| `GetLastError()` | `0` (`err=0`, no error) |
+| scope | `0` (`Wrp81AppFrameScopeActive()` inactive on that thread) |
+| window name | `(null)` |
+| geometry | `x=0 y=0 w=-2147483648 h=-2147483648` |
+
+OBSERVED: the IAT slot at `0x6AE08` was patched in the live guest and one `CreateWindowInBandEx` call was logged with a non-null returned `HWND` and `err=0`; the exact-slot pin held at runtime.
+
+**Crash context from the same dump.** Exact cdb key lines:
+
+```text
+CDB_ANALYSIS Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+CDB_ANALYSIS ExceptionAddress: 00007ffadc37b849 (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x0000000000000275)
+CDB_ANALYSIS MODULE_NAME: twinui_pcshell
+CDB_ANALYSIS IMAGE_NAME: twinui.pcshell.dll
+CDB_ANALYSIS FAILURE_BUCKET_ID: FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException
+CDB_ANALYSIS r9=0000000000000000
+```
+
+The fail-fast signature remains `0x80070005` in `twinui.pcshell.dll`; this log-only diagnostic did not change that outcome and no targeted fix was applied.
+
+**Artifact hashes and guard.** Exact values after the pass:
+
+```text
+sandbox\output\dumps\explorer.exe.4928.dmp SHA256=3D9EBBFFED6C65107478703BFE183663EBF078B20D578A54FFA3AB508C965E3C
+sandbox\output\cdb_analysis_explorer.exe.4928.txt SHA256=D857927D6643F4601B70C6A7C624C4658BCDFF37B34F3AF31F06FE22106ED541
+sandbox\output\wrp81.log SHA256=0804411214D4FA19AFF771FB6D114FBC5AC82E493D5347F03F1B69F159C6CABE
+sandbox\output\sandbox_summary.txt SHA256=C0C8169BBB59052BFCCE1A795B2077159AF4ED0A79427D10FF55F6618311C003
+sandbox\output\prior_2026-11-29T184500Z\explorer.exe.4988.dmp SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+HOST_LOG_LAUNCH_LINE_COUNT=1
+```
+
+INFERENCE: correcting the slot RVA calculation allowed the fail-closed pin to match in the live guest, so the diagnostic now observes the call it was designed to log. UNKNOWN: why only one call was observed before the fail-fast, and whether additional calls would use the same band/style values; no further Sandbox launch was performed. No behavioral fix, no retry, no Windows 8.1 shell-success claim, and no push.
+
+#### 12.21.21 Direct `cdb.exe` dump pass: `FrameWrapper::SetWindowBand` is the observed failing boundary (2026-11-29)
+
+This section follows `12.21.20` but uses **no Sandbox launch**. The only actions were direct, read-only `cdb.exe` passes over `sandbox\output\dumps\explorer.exe.4928.dmp` and disassembly of the on-disk modules. No code, payload, guard, or hook was changed. No Windows 8.1 shell-success claim is made.
+
+**Authoritative inputs and exact hashes.** Exact command:
+
+```powershell
+Get-FileHash -Algorithm SHA256 'sandbox\output\dumps\explorer.exe.4928.dmp','C:\Windows\System32\ApplicationFrame.dll','C:\Windows\System32\twinui.pcshell.dll' | ForEach-Object { "$($_.Path) SHA256=$($_.Hash)" }
+```
+
+Exact observed output:
+
+```text
+C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4928.dmp SHA256=3D9EBBFFED6C65107478703BFE183663EBF078B20D578A54FFA3AB508C965E3C
+C:\Windows\System32\ApplicationFrame.dll SHA256=F3D88826D193D9123BAC3BF0C61D515D8DE997A864AB47CB6CC8B8803C17C326
+C:\Windows\System32\twinui.pcshell.dll SHA256=5B741C5BC9B0A74EFAA19A292573BCAAD570E5532A63B0082E93FAB4E1D12142
+```
+
+**Exact CDB invocation template.** Every pass below used the copied runtime because the AppX `cdb.exe` path failed with `Access is denied`. Exact form:
+
+```powershell
+& 'C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime\cdb.exe' `
+  '-y' 'srv*C:\Symbols*https://msdl.microsoft.com/download/symbols' `
+  '-z' 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\output\dumps\explorer.exe.4928.dmp' `
+  '-cf' '<one of the .txt scripts listed below>'
+```
+
+Full transcripts are retained under `.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\`: `cdb_task11_stack_output.txt`, `cdb_task11_thread37_output.txt`, `cdb_task11_disasm1_output.txt`, `cdb_task11_disasm2_output.txt`, `cdb_task11_disasm3_output.txt`, `cdb_task11_disasm4_output.txt`, `cdb_task11_disasm5_output.txt`, `cdb_task11_disasm6_output.txt`, and `cdb_task11_disasm7_output.txt`. All nine CDB processes exited `0`.
+
+**1. Failing thread and exception record — OBSERVED.** Script `cdb_task11_stack.txt` was exactly:
+
+```text
+!analyze -v
+~
+lmvm ApplicationFrame
+~2s
+.ecxr
+r
+kv
+kn
+dps @rsp-100 @rsp+200
+q
+```
+
+Exact key observed output:
+
+```text
+ExceptionAddress: 00007ffadc37b849 (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x0000000000000275)
+   ExceptionCode: c0000409 (Security check failure or stack buffer overrun)
+  NumberParameters: 3
+   Parameter[0]: 0000000000000007
+   Parameter[1]: ffffffff80070005
+   Parameter[2]: 0000000000000b07
+Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+ERROR_CODE: (NTSTATUS) 0x80070005 - Access is denied.
+```
+
+Exact `kn` frames observed:
+
+```text
+ 07 00000000`02f9f990 00007ffa`dc37b849     : 00000000`00000000 00000000`00000000 00000000`08b3adb0 00000000`000200d4 : twinui_pcshell!wil::details::in1diag3::FailFast_Hr+0x29
+ 08 00000000`02f9f9e0 00007ffa`dc08f848     : 00000000`012a7e40 00000000`08b3adb0 00000000`00000000 00000000`012f3b48 : twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x275
+ 09 00000000`02f9fa40 00007ffa`f538cf92     : 00000000`0622e1a0 00000000`012a7e40 00000000`02f9fc50 00000000`012a7e40 : twinui_pcshell!<lambda_536d29ca497f1a4a88268fb5f9ff4d76>::operator()+0xd8
+ 0a 00000000`02f9fb10 00007ffa`f5366cf5     : 00000000`012a7f10 00000000`02f9fc50 00000000`012a7e40 00000000`012a7e40 : SHCore!WorkThreadManager::CThread::RunCurrentTaskUnderLock+0x62
+ 0b 00000000`02f9fb50 00007ffa`f5366bcc     : 00000000`00000000 00000000`00000001 00000000`08af8410 00000000`00000000 : SHCore!WorkThreadManager::CThread::ThreadProc+0xf5
+```
+
+OBSERVED: the failing CDB thread is thread `2`, `Id: 1340.1368`; `~37s` in `cdb_task11_thread37_output.txt` observed `win32u!NtUserGetMessage+0x14` and `ApplicationFrame!<lambda_5067ad6e4661066f80b32d4449689e56>::<lambda_invoker_cdecl>+0x47`, i.e. a message pump. OBSERVED: `lmvm ApplicationFrame` resolved base `00007ffa`e21c0000`, end `00007ffa`e2269000`, version `10.0.19041.7663`, checksum `000A58C6`. OBSERVED: `dps @rsp-100 @rsp+200` covered `00000000`02f9dba0`–`00000000`02f9dea0`; no `80070005` literal appeared in that excerpt. The `0x80070005` value is verified in the exception record and in the higher targeted stack dump below.
+
+**2. ApplicationFrame disassembly — OBSERVED.** Script `cdb_task11_disasm1.txt` was exactly:
+
+```text
+.reload /f ApplicationFrame.dll
+lmvm ApplicationFrame
+uf ApplicationFrame+0x2c910
+u ApplicationFrame+0x2c910 L120
+u ApplicationFrame+0x442c4 L40
+u ApplicationFrame+0x44e80 L50
+u ApplicationFrame+0x45464 L40
+u ApplicationFrame+0xfe20 L60
+dps ApplicationFrame+0x6ae08 L1
+dps ApplicationFrame+0x6aff8 L1
+q
+```
+
+Exact key observed output:
+
+```text
+ApplicationFrame!CApplicationFrameManager::CreateFrame:
+00007ffa`e21ec94c e8cf000000      call    ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread (00007ffa`e21eca20)
+00007ffa`e21ec956 85c0            test    eax,eax
+00007ffa`e21ec958 0f88764b0100    js      ApplicationFrame!CApplicationFrameManager::CreateFrame+0x14bc4 (00007ffa`e22014d4)
+
+ApplicationFrame!CApplicationFrameManager::CreateFrame+0x14bc4:
+00007ffa`e22014d4 448bc8          mov     r9d,eax
+00007ffa`e22014d7 4c8d0592d30200  lea     r8,[ApplicationFrame!`string' (00007ffa`e222e870)]
+00007ffa`e22014de ba15000000      mov     edx,15h
+00007ffa`e22014e3 e8e0580000      call    ApplicationFrame!wil::details::in1diag3::_Throw_Hr (00007ffa`e2206dc8)
+```
+
+The same `uf ApplicationFrame+0x2c910` output resolved branch target `ApplicationFrame+0x2ca20` as `ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread`; exact key observed output:
+
+```text
+00007ffa`e21eca4d e88e000000      call    ApplicationFrame!CreateRefCountedObj<CApplicationFrame::ApplicationFrameCreationParams,...> (00007ffa`e21ecae0)
+00007ffa`e21eca57 4885db          test    rbx,rbx
+00007ffa`e21eca5a 0f84b44a0100    je      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14af4 (00007ffa`e2201514)
+00007ffa`e21eca77 48ff15fae10300  call    qword ptr [ApplicationFrame!_imp_SHCreateThread (00007ffa`e222ac78)]
+00007ffa`e21eca83 85c0            test    eax,eax
+00007ffa`e21eca85 0f84984a0100    je      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14b03 (00007ffa`e2201523)
+00007ffa`e21eca8e 85ff            test    edi,edi
+00007ffa`e21eca90 0f88aa4a0100    js      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14b20 (00007ffa`e2201540)
+00007ffa`e21ecaaf 85c0            test    eax,eax
+00007ffa`e21ecab1 0f88934a0100    js      ApplicationFrame!CApplicationFrame::CreateInstanceOnNewThread+0x14b2a (00007ffa`e220154a)
+```
+
+The named callees requested in the task were resolved exactly:
+
+`ApplicationFrame+0x442c4` resolved as `ApplicationFrame!wil::details::GetLastErrorFail`:
+
+```text
+ApplicationFrame!wil::details::GetLastErrorFail:
+00007ffa`e22042db 48ff15166d0200  call    qword ptr [ApplicationFrame!_imp_GetLastError (00007ffa`e222aff8)]
+00007ffa`e22042e7 85c0            test    eax,eax
+00007ffa`e22042e9 7535            jne     ApplicationFrame!wil::details::GetLastErrorFail+0x5c (00007ffa`e2204320)
+00007ffa`e2204316 e80954fcff      call    ApplicationFrame!wil::details::ReportFailure_Hr (00007ffa`e21c9724)
+00007ffa`e220431b b89c020000      mov     eax,29Ch
+```
+
+`ApplicationFrame+0x44e80` resolved as `ApplicationFrame!wil::details::ReportFailure_GetLastErrorHr`:
+
+```text
+00007ffa`e2204ead e812f4ffff      call    ApplicationFrame!wil::details::GetLastErrorFail (00007ffa`e22042c4)
+00007ffa`e2204eb6 85db            test    ebx,ebx
+00007ffa`e2204eb8 7e09            jle     ApplicationFrame!wil::details::ReportFailure_GetLastErrorHr+0x43 (00007ffa`e2204ec3)
+00007ffa`e2204eba 0fb7db          movzx   ebx,bx
+00007ffa`e2204ebd 81cb00000780    or      ebx,80070000h
+00007ffa`e2204eed e88248fcff      call    ApplicationFrame!wil::details::ReportFailure (00007ffa`e21c9774)
+00007ffa`e2204ef7 8bc3            mov     eax,ebx
+```
+
+`ApplicationFrame+0x45464` resolved as `ApplicationFrame!wil::details::in1diag3::Return_GetLastError`:
+
+```text
+ApplicationFrame!wil::details::in1diag3::Return_GetLastError:
+00007ffa`e2205464 4883ec48        sub     rsp,48h
+00007ffa`e2205468 488b442448      mov     rax,qword ptr [rsp+48h]
+00007ffa`e220546d 4889442428      mov     qword ptr [rsp+28h],rax
+00007ffa`e2205472 e809faffff      call    ApplicationFrame!wil::details::ReportFailure_GetLastErrorHr (00007ffa`e2204e80)
+00007ffa`e2205477 4883c448        add     rsp,48h
+00007ffa`e220547b c3              ret
+```
+
+`ApplicationFrame+0x46dc8` resolved as `ApplicationFrame!wil::details::in1diag3::_Throw_Hr`:
+
+```text
+00007ffa`e2206de9 e83629fcff      call    ApplicationFrame!wil::details::ReportFailure_Hr (00007ffa`e21c9724)
+```
+
+OBSERVED: `ApplicationFrame+0xfe20` is `ApplicationFrame!CApplicationFrame::_CreateFrameWindow`. Exact key observed output:
+
+```text
+00007ffa`e21cfea2 48ff155faf0500  call    qword ptr [ApplicationFrame!_imp_CreateWindowInBandEx (00007ffa`e222ae08)]
+00007ffa`e21cfeb1 48894718        mov     qword ptr [rdi+18h],rax
+00007ffa`e21cfec5 4885c9          test    rcx,rcx
+00007ffa`e21cfec8 0f8444ac0200    je      ApplicationFrame!CApplicationFrame::_CreateFrameWindow+0x2acf2 (00007ffa`e21fab12)
+```
+
+OBSERVED from `cdb_task11_disasm2_output.txt`: `ApplicationFrame+0x3ab12` calls `ApplicationFrame!wil::details::in1diag3::Return_GetLastError (00007ffa`e2205464)` with `edx=478h`. OBSERVED: `dps ApplicationFrame+0x6ae08 L1` and `dps ApplicationFrame+0x6aff8 L1` both returned `????????` in this minidump; the IAT identities come from the import table/disassembly, not from mapped runtime slots. The existing live-hook line `566` logged the one `CreateWindowInBandEx` call as `-> 00000000000200d4 err=0`; the prior inference "CreateWindowInBandEx returned NULL / err=5" is therefore **not supported** and is not repeated here. UNKNOWN: whether any unlogged `CreateWindowInBandEx` call occurred; only one call line exists in `wrp81.log`.
+
+**3. `twinui_pcshell` failure path — OBSERVED.** Script `cdb_task11_disasm5.txt` contained `.reload /f twinui.pcshell.dll`, `u twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded L180`, `dps 0000000008ba74e0 L10`, `dps 0000000008b3adb0 L10`, and `q`. `cdb_task11_disasm4.txt` first resolved `lm m twinui*` as `twinui_pcshell 00007ffa`dbfc0000 00007ffa`dc674000`.
+
+Exact key observed instructions in `InitializeViewInfoIfNeeded`:
+
+```text
+00007ffa`dc37b70a e8b9ceffff      call    twinui_pcshell!TouchKeyboardExperienceManager::CreateAppFrameWrapper (00007ffa`dc3785c8)
+00007ffa`dc37b715 0f88f0000000    js      twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x237 (00007ffa`dc37b80b)
+
+00007ffa`dc37b726 e885fbffff      call    twinui_pcshell!TouchKeyboardExperienceManager::InitializeChromeOptionsAndGetTitleBar (00007ffa`dc37b2b0)
+00007ffa`dc37b731 0f88e9000000    js      twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24c (00007ffa`dc37b820)
+
+00007ffa`dc37b737 488b03          mov     rax,qword ptr [rbx]
+00007ffa`dc37b73a ba03000000      mov     edx,3
+00007ffa`dc37b73f 488bcb          mov     rcx,rbx
+00007ffa`dc37b742 488b4030        mov     rax,qword ptr [rax+30h]
+00007ffa`dc37b746 ff15ac781800    call    qword ptr [twinui_pcshell!_guard_dispatch_icall_fptr (00007ffa`dc502ff8)]
+00007ffa`dc37b750 85c0            test    eax,eax
+00007ffa`dc37b752 0f88dd000000    js      twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x261 (00007ffa`dc37b835)
+
+00007ffa`dc37b835 448bc8          mov     r9d,eax
+00007ffa`dc37b838 4c8d0571701a00  lea     r8,[twinui_pcshell!`string' (00007ffa`dc5228b0)]
+00007ffa`dc37b83f ba070b0000      mov     edx,0B07h
+00007ffa`dc37b844 e84fc6cdff      call    twinui_pcshell!wil::details::in1diag3::FailFast_Hr (00007ffa`dc057e98)
+00007ffa`dc37b849 cc              int     3
+```
+
+OBSERVED: the `js` targets above are the `0B03`, `0B04`, and `0B07` failure sites; the `0B07` site is the one reached in this dump because the exception record contains `Parameter[2] = 0000000000000b07`.
+
+OBSERVED: `Parameter[2] = 0000000000000b07` in the exception record matches the literal `edx=0B07h` on this exact `FailFast_Hr` branch. OBSERVED: `cdb_task11_disasm7_output.txt` contains `00007ffa`dc022024 4883ec48        sub     rsp,48h`, `00007ffa`dc022048 e80f000000      call    twinui_pcshell!wil::details::ReportFailure_Hr (00007ffa`dc02205c)`, `00007ffa`dc057ea9 c744243003000000 mov     dword ptr [rsp+30h],3`, and `00007ffa`dc057ebc e89ba1fcff      call    twinui_pcshell!wil::details::ReportFailure_Hr (00007ffa`dc02205c`), consistent with the `ReportFailure_Hr`/`ReportFailure`/`WilFailFast` frames in `kv`.
+
+OBSERVED: the FrameWrapper object dumped at `00000000`08b3adb0` contains:
+
+```text
+00000000`08b3adb0  00007ffa`dc4cee40 twinui_pcshell!FrameWrapper::`vftable'
+00000000`08b3add0  00000000`000200d4
+```
+
+OBSERVED: `dps 00007ffa`dc4cee40 L20` and `dps 00007ffa`dc4cee70 L1` from `cdb_task11_disasm6_output.txt` resolved the called slot exactly:
+
+```text
+00007ffa`dc4cee70  00007ffa`dc1b5930 twinui_pcshell!FrameWrapper::SetWindowBand
+```
+
+OBSERVED: `uf twinui_pcshell!FrameWrapper::SetWindowBand` from `cdb_task11_disasm4_output.txt`:
+
+```text
+twinui_pcshell!FrameWrapper::SetWindowBand:
+00007ffa`dc1b5930 4053            push    rbx
+00007ffa`dc1b5932 4883ec30        sub     rsp,30h
+00007ffa`dc1b5936 4c8b5118        mov     r10,qword ptr [rcx+18h]
+00007ffa`dc1b593a 448bca          mov     r9d,edx
+00007ffa`dc1b593d 488b5120        mov     rdx,qword ptr [rcx+20h]
+00007ffa`dc1b5941 4533c0          xor     r8d,r8d
+00007ffa`dc1b5944 498bca          mov     rcx,r10
+00007ffa`dc1b5947 498b02          mov     rax,qword ptr [r10]
+00007ffa`dc1b594a 488b4020        mov     rax,qword ptr [rax+20h]
+00007ffa`dc1b594e ff15a4d63400    call    qword ptr [twinui_pcshell!_guard_dispatch_icall_fptr (00007ffa`dc502ff8)]
+00007ffa`dc1b5954 8bd8            mov     ebx,eax
+00007ffa`dc1b5956 85c0            test    eax,eax
+00007ffa`dc1b5958 7919            jns     twinui_pcshell!FrameWrapper::SetWindowBand+0x43 (00007ffa`dc1b5973)
+
+twinui_pcshell!FrameWrapper::SetWindowBand+0x2a:
+00007ffa`dc1b595a 488b4c2438      mov     rcx,qword ptr [rsp+38h]
+00007ffa`dc1b595f 4c8d0502323b00  lea     r8,[twinui_pcshell!`string' (00007ffa`dc568b68)]
+00007ffa`dc1b5966 448bc8          mov     r9d,eax
+00007ffa`dc1b5969 ba66000000      mov     edx,66h
+00007ffa`dc1b596e e8b1c6e6ff      call    twinui_pcshell!wil::details::in1diag3::Return_Hr (00007ffa`dc022024)
+
+twinui_pcshell!FrameWrapper::SetWindowBand+0x43:
+00007ffa`dc1b5973 8bc3            mov     eax,ebx
+```
+
+OBSERVED: the object at `[FrameWrapper+0x18]` was `00000000`0626d230`, while `[FrameWrapper+0x20]` was `00000000`000200d4`, the same value logged by the live `CreateWindowInBandEx` hook as its returned HWND. OBSERVED: `dps 000000000626d230 L10` returned `????????` for all 16 qwords (128 bytes), so the exact inner interface method at vtable slot `+0x20` is **UNKNOWN**. UNKNOWN: the returned `EAX`/HRESULT value from the inner vtable `+0x20` call and the value tested at `dc1b5956`; no live register snapshot for that point exists in this minidump. What is observed is the failing IP at the `0B07` `FailFast_Hr` site.
+
+OBSERVED: targeted `dps 0000000002f9f900 0000000002f9fb20` from `cdb_task11_disasm3_output.txt` included:
+
+```text
+00000000`02f9f9c8  00000000`80070005
+00000000`02f9f9f8  00000000`000200d4
+00000000`02f9f998  00007ffa`dc1b5973 twinui_pcshell!FrameWrapper::SetWindowBand+0x43
+```
+
+OBSERVED: targeted `dps 0000000002f9e3f0 0000000002f9fa40` also contained `00000000`80070005` at `00000000`02f9e428`. These are stack values only; no claim is made that they are the failing instruction's immediate operands.
+
+**4. Exact next diagnostic hook — OBSERVED basis only.** The next hook must target `twinui_pcshell!FrameWrapper::SetWindowBand`, not `ApplicationFrame!CreateWindowInBandEx`. Exact observed pin: `twinui_pcshell!FrameWrapper::`vftable'+0x30` is runtime `00007ffa`dc4cee70`, RVA `0x50EE70` from module base `00007ffa`dbfc0000`, and contains `00007ffa`dc1b5930`. Hook that vtable slot (manual `VirtualProtect` write, zero third-party dependencies), log `this`, the incoming band in `edx` (observed `3` on this path), the value at `[this+0x20]` (observed `0x200d4`), and the returned `eax`/HRESULT; on a negative result also log `GetLastError()` immediately after the inner vtable `+0x20` call. If the exact inner callee is needed, hook that object's vtable `+0x20` only after its runtime vtable address is captured live, because the minidump leaves `00000000`0626d230` unmapped and its identity is UNKNOWN. No behavioral fix, no Sandbox run, and no retry were performed in this section.
+
+OBSERVED: all nine CDB runs exited `0`; the guard remained `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`. No fix, no push, no Windows 8.1 shell-success claim.
+
+#### 12.21.22 Log-only `FrameWrapper::SetWindowBand` vtable-slot hook, one 300-second Sandbox retry, and fail-closed pin mismatch (2026-11-29)
+
+This section implements the §12.21.21 next hook as a log-only diagnostic and records **one** authorized 300-second Sandbox retry. No behavioral fix, no second retry, no push, and no Windows 8.1 shell-success claim.
+
+**1. Implementation (commits `30f64dc`, `c3a4c8a`).** Added a RED contract `tools/test_twinui_framewrapper_setwindowband_hook.cpp` and Makefile rule/`tests`/`clean` entries. Added `Wrp81FormatFrameWrapperSetWindowBandDiagnostic`, `Wrp81FindFrameWrapperSetWindowBandVtableSlotRva`, `Wrp81GetFrameWrapperSetWindowBandHookState`, `Wrp81ResetFrameWrapperSetWindowBandHookState`, `Wrp81InstallFrameWrapperSetWindowBandHook` in `src/com_hooks.h`, `src/com_hooks.cpp`, `src/dllmain.cpp`, exported in `wrp81.def`. The installer pins vtable slot RVA `0x50EE70` and expected target RVA `0x1B5930` (verified from §12.21.21 dump addresses `dc1b5930 - dbfc0000`); it writes only that slot via `VirtualProtect`/`WriteIatSlot`, fails closed on mismatch, stores the original target as the real forwarder, and logs through `Wrp81LogWideLine`. The hook logs `this`, `vtable`, `band`, `[this+0x20]` hwnd, returned `hr`, `GetLastError()` (`err`), `slotRva`, `targetRva`, `target`; it restores `GetLastError()` and returns HRESULT unchanged. Installed from both the loader-notification `twinui.pcshell.dll` branch and the already-loaded `InstallWrp81Hooks` path.
+
+**2. Exact RED/GREEN/build commands and observed output.**
+
+RED (after adding test/Makefile, before exports/impl): command `.\tools\test_twinui_framewrapper_setwindowband_hook.exe` observed:
+
+```text
+FAIL: missing FrameWrapper SetWindowBand hook exports
+FRAMEWRAPPER_HOOK_TEST_EXIT=1
+TEST_EXIT=1
+```
+
+GREEN: command `make.exe tests` exited `0`; `.\tools\test_twinui_framewrapper_setwindowband_hook.exe` observed:
+
+```text
+FORMATTER_LENGTH=193
+DISCOVERED_RVA=0x50EE70
+INSTALL first=1 state=1 slot=00007ff929aa28a0 expected_hook_inside=1
+NEIGHBORS_UNCHANGED=1
+FORWARD hr=0x80070005 err=5 calls=1
+INSTALL bad=0 state=3 slot=0000021c62b35930 unchanged=1
+FRAMEWRAPPER_HOOK_TEST_EXIT=0
+TEST_EXIT=0
+```
+
+Payload build: exact command `make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` exited `0` (`BUILD_EXIT=0`). Payload SHA-256: `wrp81.dll=4FA0A6E3D6C76C3A20F7723C791580D500E3D1F3B1E53EF061FE5ED89037C775`, `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+**3. One authorized 300-second Sandbox retry.** Prior 4928 evidence archived to `sandbox\output\prior_4928_20261129_191623\`. The first attempt with the existing wrapper failed before launch with `out-file ... host_cdb_launch.log ... being used by another process` because the wrapper Tee'd to the harness-owned host log; the guard was restored and no second Sandbox launch was performed. The wrapper was fixed to Tee to `.superpowers\sdd\2026-11-29-framewrapper-setwindowband-hook\task3-wrapper-host.log` and to avoid the `$host` reserved-variable collision. After explicit user authorization, guard was cleared once and exactly one 300-second harness invocation ran. Exact wrapper result:
+
+```text
+HEAD=c3a4c8a
+PAYLOAD_WRP81_SHA256=4FA0A6E3D6C76C3A20F7723C791580D500E3D1F3B1E53EF061FE5ED89037C775
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+GUARD_REMOVED=1
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb_300.ps1
+HARNESS_INVOCATION_COUNT=1
+HARNESS_DEADLINE_SECONDS=300
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=True
+HARNESS_EXIT=0
+```
+
+Host/guest observed: `SANDBOX_LAUNCH_PID=23216`, `SANDBOX_COMPLETE=1`, `LAUNCH_PID=4996`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`, `CDB_ANALYSIS_SUCCESS=1`, `ANALYZER_EXIT=0`, `HOST_CDB_LAUNCH_COMPLETE=1`. Guard restored: `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`.
+
+**4. Captured hook evidence.** `sandbox\output\wrp81.log` contains no forwarded `SetWindowBand` call line. The only FrameWrapper hook line is:
+
+```text
+[pid=4996 tid=5060] wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED rva=0x0 expected=0x50EE70
+```
+
+OBSERVED: the requested call fields (`this`, `band`, `hwnd`, `hr`, `err`) were **not captured** because the hook fail-closed before install; no vtable slot was written and no behavior changed.
+
+**5. Offline dump/CDB follow-up (read-only).** Dump `sandbox\output\dumps\explorer.exe.4996.dmp` SHA-256 `216C9AD58981F06581065879423C6FE1B6526D814EEAE9009C5B5C1E556F4232`; same `C:\Windows\System32\twinui.pcshell.dll` SHA-256 `5B741C5BC9B0A74EFAA19A292573BCAAD570E5532A63B0082E93FAB4E1D12142`. Direct CDB (`C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime\cdb.exe`, exit 0) observed:
+
+```text
+0:003> cdb: Reading initial command 'lmv m twinui_pcshell; ? twinui_pcshell+0x50ee70; dq twinui_pcshell+0x50ee70 L1; ? poi(twinui_pcshell+0x50ee70)-twinui_pcshell; ln poi(twinui_pcshell+0x50ee70); q'
+start             end                 module name
+00007ffa`dc7c0000 00007ffa`dce74000   twinui_pcshell   (deferred)
+Evaluate expression: 140715422969456 = 00007ffa`dcccee70
+00007ffa`dcccee70  00007ffa`dc9b5930
+Evaluate expression: 2054448 = 00000000`001f5930
+(00007ffa`dc9b5930)   twinui_pcshell!FrameWrapper::SetWindowBand   |  (00007ffa`dc9b5990)   twinui_pcshell!FrameFactory::UnregisterForFrameEvents
+```
+
+OBSERVED: in this dump, `twinui_pcshell` base is `00007ffa`dc7c0000` and slot `+0x50EE70` contains `00007ffa`dc9b5930` = `base + 0x1F5930`, while the installed pin expects `base + 0x1B5930`. The §12.21.21 dump had base `00007ffa`dbfc0000` and slot value `00007ffa`dc1b5930` = `base + 0x1B5930`, with the same on-disk DLL SHA-256. This is an OBSERVED RVA/base discrepancy across dumps for the same file hash; the cause is **UNKNOWN**. The fail-closed pin correctly avoided writing an unverified slot.
+
+**6. Exact next diagnostic.** Before any behavioral change, capture why the same on-disk `twinui.pcshell.dll` yields different `FrameWrapper::SetWindowBand` RVAs across dumps: log the live module base, full path, SizeOfImage, timestamp/checksum, and slot/target RVAs at install time; in CDB, compare `lmvm twinui_pcshell`, `!lmi twinui_pcshell`, and `? poi(twinui_pcshell+0x50ee70)-twinui_pcshell` across both dumps. Only after the RVA is explained should the pin be widened/adjusted under the same fail-closed contract. No retry performed.
+
+#### 12.21.23 FrameWrapper SetWindowBand fail-closed RVA+prologue pin and one 300-second Sandbox verification (2026-11-29)
+
+This section records the prologue-pinned fail-closed fix for the §12.21.22 RVA discrepancy and one authorized 300-second Sandbox verification. No behavioral fix, no second retry, no push, and no Windows 8.1 shell-success claim.
+
+**1. Read-only CDB prologue capture (no Sandbox launch).** Dump `sandbox\output\dumps\explorer.exe.4996.dmp` SHA-256 `216C9AD58981F06581065879423C6FE1B6526D814EEAE9009C5B5C1E556F4232`. Command:
+
+```text
+cdb.exe -y "srv*C:\Symbols*https://msdl.microsoft.com/download/symbols" -z ...\sandbox\output\dumps\explorer.exe.4996.dmp -c "db twinui_pcshell!FrameWrapper::SetWindowBand L20; u twinui_pcshell!FrameWrapper::SetWindowBand L8; q"
+```
+
+Exit `0`. Observed:
+
+```text
+00007ffa`dc9b5930  40 53 48 83 ec 30 4c 8b-51 18 44 8b ca 48 8b 51  @SH..0L.Q.D..H.Q
+00007ffa`dc9b5940  20 45 33 c0 49 8b ca 49-8b 02 48 8b 40 20 ff 15   E3.I..I..H.@ ..
+
+twinui_pcshell!FrameWrapper::SetWindowBand:
+00007ffa`dc9b5930 4053            push    rbx
+00007ffa`dc9b5932 4883ec30        sub     rsp,30h
+00007ffa`dc9b5936 4c8b5118        mov     r10,qword ptr [rcx+18h]
+00007ffa`dc9b593a 448bca          mov     r9d,edx
+00007ffa`dc9b593d 488b5120        mov     rdx,qword ptr [rcx+20h]
+00007ffa`dc9b5941 4533c0          xor     r8d,r8d
+00007ffa`dc9b5944 498bca          mov     rcx,r10
+00007ffa`dc9b5947 498b02          mov     rax,qword ptr [r10]
+```
+
+Pinned non-relocatable prologue bytes (32 bytes, through `mov rax,[rax+20h]`): `40 53 48 83 EC 30 4C 8B 51 18 44 8B CA 48 8B 51 20 45 33 C0 49 8B CA 49 8B 02 48 8B 40 20`.
+
+**2. TDD fix (commit `02f9335`).** Updated `tools/test_twinui_framewrapper_setwindowband_hook.cpp` and `src/dllmain.cpp` so the finder/installer accepts only allowlisted RVAs `0x1B5930` or `0x1F5930` for slot `0x50EE70` **and** exact matching prologue bytes; any other RVA or mismatched prologue fails closed (`state=3`, slot unchanged, no write). RED observed before impl: `INSTALL alt=0 state=3 slot=... inside=0` / `FAIL: allowlisted alternate RVA with matching prologue was not accepted` / `FRAMEWRAPPER_HOOK_TEST_EXIT=1`. GREEN observed: `INSTALL bad_rva=0 state=3 slot=0000029761bb5931 unchanged=1`, `INSTALL alt=1 state=1 slot=00007ff9352f28e0 inside=1`, `INSTALL bad_prologue=0 state=3 slot=0000029761bb5930 unchanged=1`, `FRAMEWRAPPER_HOOK_TEST_EXIT=0`, `TEST_EXIT=0`. `make.exe -B tests` exit `0` (`MAKE_TESTS_EXIT=0`). Payload build `make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` exit `0`; payload SHA-256: `wrp81.dll=F769FEE8560F7A8606BEA999634B5749F2A8084B320C2C56B1CC94898B6003B2`, `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+**3. One authorized 300-second Sandbox verification.** Prior 4996 artifacts archived to `sandbox\output\prior_4996_20261129_194349\`. Guard cleared once, exactly one 300s harness invocation ran, guard restored. Wrapper result:
+
+```text
+HEAD=02f9335
+PAYLOAD_WRP81_SHA256=F769FEE8560F7A8606BEA999634B5749F2A8084B320C2C56B1CC94898B6003B2
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+GUARD_REMOVED=1
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb_300.ps1
+HARNESS_INVOCATION_COUNT=1
+HARNESS_DEADLINE_SECONDS=300
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=True
+HARNESS_EXIT=0
+SANDBOX_LAUNCH_PID=4240
+SANDBOX_COMPLETE=1
+ANALYZER_EXIT=0
+HOST_CDB_LAUNCH_COMPLETE=1
+```
+
+Host/guest observed: `LAUNCH_PID=5004`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`, `CDB_ANALYSIS_SUCCESS=1`. Guard restored: `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`.
+
+**4. Captured FrameWrapper hook lines (`sandbox\output\wrp81.log`, SHA-256 `A01AF2FE2D2A08B4E7A9FA07B2C38722EFD1A686F380205F8B244E7AADC36D0A`).** OBSERVED (exact lines as logged; the invocation line was concatenated after a guard `DispatchMessageW` line in the log file):
+
+```text
+[pid=5004 tid=5068] wrp81: twinui FrameWrapper SetWindowBand vtable hook installed rva=0x50EE70 real=00007ffadc8d5930 targetRva=0x1F5930
+[pid=5004 tid=5068] wrp81: guard DispatchMessageW hwnd=000000000002016a msg=0xC028 wp=0x26 lp=0x200D2\r\n[pid=5004 tid=5044] wrp81: twinui FrameWrapper SetWindowBand tid=5044 this=0x823E300 vtable=0x7FFADCBEEE40 band=3 hwnd=0x200E4 hr=0x80070005 err=5 slotRva=0x50EE70 targetRva=0x1F5930 target=0x7FFADC8D5930
+```
+
+Parsed invocation fields: `this=0x823E300`, `band=3`, `hwnd=0x200E4`, `hr=0x80070005`, `err=5`, `slotRva=0x50EE70`, `targetRva=0x1F5930`, `target=0x7FFADC8D5930`. OBSERVED: hook installed at the Sandbox-shifted RVA `0x1F5930` (not `0x1B5930`) and captured the SetWindowBand call; the call returned `hr=0x80070005` with `err=5`.
+
+**5. Evidence hashes.** `explorer.exe.5004.dmp` SHA-256 `55D2C450F25535366057AC1448AFE14BF47F77C7634AC9BA0036E3F53BC30D8C`; `sandbox_summary.txt` SHA-256 `89B8C4E8D296CF8A21BBD6890292026F04782C5A306E979B3019419A3EA4FAF4`; `cdb_analysis_explorer.exe.5004.txt` SHA-256 `CABDA84153009C11C0CE0CC5D12E1D7FB58DEB22648B30246D5225A03B83EAE1`; payload `wrp81.dll` SHA-256 `F769FEE8560F7A8606BEA999634B5749F2A8084B320C2C56B1CC94898B6003B2`.
+
+**6. Interpretation boundary.** OBSERVED: the RVA+prologue fail-closed pin tolerated the `0x40000` shift and captured the requested fields. The `hr=0x80070005`/`err=5` on `FrameWrapper::SetWindowBand` is a new confirmed data point on the failing path. No behavioral fix was applied; root cause of the access-denied HRESULT remains under investigation. No second retry, no push, no Windows 8.1 shell-success claim.
+
+#### 12.21.24 Narrow `FrameWrapper::SetWindowBand` `E_ACCESSDENIED`/band==3 compat shim and one 300-second Sandbox verification (2026-11-29)
+
+This section records the narrow behavioral shim approved after §12.21.23 CDB analysis, and one authorized 300-second Sandbox verification. No second retry, no push, and no Windows 8.1 shell-success claim.
+
+**1. CDB basis (read-only, `explorer.exe.5004.dmp`, SHA-256 `55D2C450F25535366057AC1448AFE14BF47F77C7634AC9BA0036E3F53BC30D8C`).** `uf twinui_pcshell!FrameWrapper::SetWindowBand` showed a thin wrapper calling inner `[this+18h]->vtable+0x20(thisInner, [this+20h], 0, band)`; on negative HRESULT it logs via `wil::details::in1diag3::Return_Hr` and returns the HRESULT (no fail-fast). `TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded` calls `FrameWrapper` vtable+0x30 with `edx=3`; on `js` it fail-fasts at `...+0x275` with `FailFast_Hr edx=0x0B07, r9d=eax`. `InitializeViewInfosIfNeeded` also fail-fasts on negative HRESULT (`0x0AD9`). No fallback/retry/alternate-band path observed.
+
+**2. TDD fix (commit `6b62645`).** `tools/test_twinui_framewrapper_setwindowband_hook.cpp` extended with Cases A/B/C. RED: `OVERRIDE_A hr=0x80070005 err=5 calls=1` / `FAIL: Case A: band==3 E_ACCESSDENIED was not overridden to S_OK` / `FRAMEWRAPPER_HOOK_TEST_EXIT=1` (`task5-red3-test-output.txt`). GREEN: `src/com_hooks.cpp` logs original diagnostic, then for `hr==0x80070005 && band==3` logs `wrp81: OVERRIDE FrameWrapper SetWindowBand ... hr=0x80070005 err=<orig> returned=S_OK`, restores original `GetLastError`, returns `S_OK`; other cases unchanged. `make.exe -B tests` exit `0` (`MAKE_TESTS_EXIT=0`, `task5-green3-make-tests.txt`). Payload build `make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` exit `0`; payload SHA-256 `wrp81.dll=79200DF5B361B843392ADFED979F714361E2F258570EA14CAA4B643B51CD2063`, `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+**3. One authorized 300-second Sandbox verification.** Prior 5004 artifacts archived to `sandbox\output\prior_5004_20261129_200352\`. Guard cleared once, exactly one 300s harness invocation ran, guard restored. Wrapper result:
+
+```text
+HEAD=6b62645
+PAYLOAD_WRP81_SHA256=79200DF5B361B843392ADFED979F714361E2F258570EA14CAA4B643B51CD2063
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+GUARD_REMOVED=1
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb_300.ps1
+HARNESS_INVOCATION_COUNT=1
+HARNESS_DEADLINE_SECONDS=300
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=True
+HARNESS_EXIT=0
+SANDBOX_LAUNCH_PID=15668
+SANDBOX_COMPLETE=1
+ANALYZER_EXIT=0
+HOST_CDB_LAUNCH_COMPLETE=1
+```
+
+Guest summary: `LAUNCH_PID=5004`, `TARGET_EXITED=0`, `RUN_COMPLETE=1`, `CDB_ANALYSIS_NO_DUMP=1 STALE_ANALYSIS_CLEARED=1`. Winlogon Application event observed: `provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.` (2026-11-29T20:04:19.7070515Z). Desktop capture shows `Progman`/`Shell_TrayWnd`/`ApplicationFrameWindow` windows owned by pid 5004 at capture time; `WIN_ENUM TRAY_OWNED_BY_TARGET=1`. Guard restored: `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`.
+
+**4. Captured FrameWrapper hook lines (`sandbox\output\wrp81.log`, SHA-256 `B0FF1245A0A20A8EEF66BF960C729FEDA8DDD45B9DF7344A25146FB370BBF928`).** OBSERVED exact lines (invocation/override concatenated after guard lines in log):
+
+```text
+[pid=5004 tid=5068] wrp81: twinui FrameWrapper SetWindowBand vtable hook installed rva=0x50EE70 real=00007ffadc995930 targetRva=0x1F5930
+[pid=5004 tid=5068] wrp81: guard DispatchMessageW hwnd=000000000002016e msg=0x044B wp=0x200E4 lp=0x0\r\n[pid=5004 tid=5048] wrp81: twinui FrameWrapper SetWindowBand tid=5048 this=0x5C11D50 vtable=0x7FFADCCAEE40 band=3 hwnd=0x200E4 hr=0x80070005 err=5 slotRva=0x50EE70 targetRva=0x1F5930 target=0x7FFADC995930
+[pid=5004 tid=5068] wrp81: guard DispatchMessageW hwnd=000000000002016e msg=0xC028 wp=0x26 lp=0x200D0\r\n[pid=5004 tid=5048] wrp81: OVERRIDE FrameWrapper SetWindowBand tid=5048 this=0x5C11D50 band=3 hwnd=0x200E4 hr=0x80070005 err=5 returned=S_OK
+```
+
+**5. Outcome.** OBSERVED: the override fired for the exact failing case (`band==3`, `hr=0x80070005`, `err=5`). No `RaiseFailFastException`/`FailFast_Hr`/`0xB07`/`InitializeViewInfoIfNeeded`/`TouchKeyboardExperienceManager` string was found in `wrp81.log` (only the existing RaiseFailFastException IAT patch lines were present). No dump was produced (`CDB_ANALYSIS_NO_DUMP=1`). `TARGET_EXITED=0` at summary time; Winlogon reported shell restart event 1002 for `explorer.exe`. The run advanced past the previously observed `InitializeViewInfoIfNeeded+0x275` 0xB07 fail-fast signature, but the overall shell/session outcome is **not** a confirmed Windows 8.1 shell-success claim.
+
+**6. Evidence hashes.** `wrp81.log` SHA-256 `B0FF1245A0A20A8EEF66BF960C729FEDA8DDD45B9DF7344A25146FB370BBF928`; `sandbox_summary.txt` SHA-256 `CF55CC798AF5D81C914A3C04F29633D5F225844D819646AF1E0EB10D37CE81FF`; `desktop_capture.bmp` SHA-256 `13E4CB108433AC3835965FEDA61EC6B55B31F8DA8DDABB7B504EE3B91ABBC7BF`; payload `wrp81.dll` SHA-256 `79200DF5B361B843392ADFED979F714361E2F258570EA14CAA4B643B51CD2063`.
