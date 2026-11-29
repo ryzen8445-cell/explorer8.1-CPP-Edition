@@ -36,7 +36,8 @@ if (-not (Test-Path -LiteralPath $analyzer)) {
 } else {
     $text = Get-Content -LiteralPath $analyzer -Raw
     foreach ($needle in @('_NT_SYMBOL_PATH', $symbolPath, 'Get-AppxPackage', '!analyze -v', 'r r9',
-                          'CDB_ANALYSIS_NO_DUMP=1', 'CDB_NOT_FOUND=1', 'sandbox_summary.txt')) {
+                          'CDB_ANALYSIS_NO_DUMP=1', 'CDB_NOT_FOUND=1', 'sandbox_summary.txt',
+                          'wrp81_cdb_runtime', 'CDB_LAUNCH_MODE=COPIED', 'Exact matches:')) {
         if (-not $text.Contains($needle)) {
             Fail "missing $needle in cdb analyzer"
         }

@@ -67,6 +67,24 @@ Add-Summary ('CDB_PATH=' + $cdb)
 Add-Summary ('CDB_SYMBOL_PATH=' + $env:_NT_SYMBOL_PATH)
 Add-Summary ('CDB_DUMP_COUNT=' + $dumps.Count)
 
+$cdbRuntimeDir = Join-Path $env:TEMP 'wrp81_cdb_runtime'
+$cdbExe = $cdb
+try {
+    if (Test-Path -LiteralPath $cdbRuntimeDir) {
+        Remove-Item -LiteralPath $cdbRuntimeDir -Recurse -Force -ErrorAction Stop
+    }
+    New-Item -ItemType Directory -Path $cdbRuntimeDir -Force -ErrorAction Stop | Out-Null
+    Copy-Item -Path (Join-Path (Split-Path -Parent $cdb) '*') -Destination $cdbRuntimeDir -Recurse -Force -ErrorAction Stop
+    $copiedExe = Join-Path $cdbRuntimeDir 'cdb.exe'
+    if (-not (Test-Path -LiteralPath $copiedExe)) {
+        throw 'copied cdb.exe not found'
+    }
+    $cdbExe = $copiedExe
+    Add-Summary ('CDB_LAUNCH_MODE=COPIED CDB_COPY_DIR=' + $cdbRuntimeDir)
+} catch {
+    Add-Summary ('CDB_COPY_ERROR=' + $_.Exception.Message + ' CDB_LAUNCH_MODE=DIRECT')
+}
+
 $commandFile = Join-Path $OutDir 'cdb_commands.txt'
 $cdbCommands = @'
 .sympath srv*C:\Symbols*https://msdl.microsoft.com/download/symbols
@@ -84,6 +102,7 @@ q
 Set-Content -LiteralPath $commandFile -Encoding ASCII -Value $cdbCommands
 
 $selectedPattern = ' BugCheck|FAILURE_BUCKET_ID|SYMBOL_NAME|MODULE_NAME|IMAGE_NAME|STACK_TEXT|STACK_COMMAND|FOLLOWUP_IP|PROCESS_NAME|EXCEPTION_CODE|DEFAULT_BUCKET_ID|twinui|pcshell|r9=|r9:|^r9|\+0x|child sp|RetAddr|Args to Child|WARNING|Unable to load|PDB'
+$priorityPattern = 'ln twinui\.pcshell\.dll\+0x|Exact matches:|twinui_pcshell!TouchKeyboardExperienceManager|twinui_pcshell!wil::details|^r9=|ExceptionAddress:|Subcode:|FAILURE_BUCKET_ID|SYMBOL_NAME|IMAGE_NAME|MODULE_NAME|PROCESS_NAME|STACK_COMMAND|Child-SP'
 
 foreach ($dump in $dumps) {
     $analysisPath = Join-Path $OutDir ('cdb_analysis_' + $dump.BaseName + '.txt')
@@ -91,11 +110,13 @@ foreach ($dump in $dumps) {
     Add-Summary ('CDB_DUMP_PATH=' + $dump.FullName)
     Add-Summary ('CDB_DUMP_BYTES=' + $dump.Length)
     try {
-        $raw = @(& $cdb '-y' $env:_NT_SYMBOL_PATH '-z' $dump.FullName '-cf' $commandFile 2>&1)
+        $raw = @(& $cdbExe '-y' $env:_NT_SYMBOL_PATH '-z' $dump.FullName '-cf' $commandFile 2>&1)
         $raw | Set-Content -LiteralPath $analysisPath -Encoding UTF8
         Add-Summary ('CDB_ANALYSIS_PATH=' + $analysisPath)
         Add-Summary ('CDB_OUTPUT_LINES=' + $raw.Count)
-        $selected = @($raw | Where-Object { $_ -match $selectedPattern } | Select-Object -First 60)
+        $priority = @($raw | Where-Object { $_ -match $priorityPattern } | Select-Object -First 80)
+        $general = @($raw | Where-Object { $_ -match $selectedPattern } | Select-Object -First 20)
+        $selected = @($priority + $general | Select-Object -Unique | Select-Object -First 100)
         foreach ($line in $selected) {
             $one = [string]$line
             $one = $one -replace '\s+', ' '

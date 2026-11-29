@@ -14714,3 +14714,95 @@ DBG_SOURCE_COUNT=0
 STRICT_UTF8_real-target-report.md=OK
 STRICT_UTF8_ledger-wrp81.md=OK
 ```
+
+#### 12.21.15 WinDbg/CDB symbol resolution and WER minidump capture for `twinui.pcshell.dll+0x3bb81f` (2026-11-29)
+
+Execution worktree: `C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture`, branch `windbg-dump-capture`. No DLL payload, C++ source, `.def`, or Makefile was changed. No host `explorer.exe` was launched. No Windows 8.1 shell success is claimed.
+
+**Toolchain installation (OBSERVED).** `winget install --id Microsoft.WinDbg -e --accept-source-agreements --accept-package-agreements` failed with `0x80070422`. Official bundle `https://windbg.download.prss.microsoft.com/dbazure/prod/1-2611-4001-0/windbg.msixbundle` was resumed with `curl.exe -L -C -`; final size `1226005547` bytes and SHA-256 `158F6365F365A939429977F7BC4CA3D15F8C2A39BC3ACD2B297FC36A31D69274`. `Add-AppxPackage` installed `Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe`.
+
+**Preflight (OBSERVED).** Exact command and output:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\tools\test_cdb_dump_wiring.ps1'; 'TEST_EXIT=' + $LASTEXITCODE
+```
+```text
+PASS cdb dump wiring
+TEST_EXIT=0
+```
+```text
+CDB_PATH=C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe
+CDB_BYTES=177976
+CDB_VERSION=10.0.29680.1004 (WinBuild.160101.0800)
+CDB_SHA256=7EAE4369BFBCC39FB50BC3918B8073E9509D53ABA3294071C1B084FE4FCAB4F2
+PDB_PATH=C:\Symbols\twinui.pcshell.pdb\a6a1f65c037c7b7b553f07a318466e511\twinui.pcshell.pdb
+PDB_BYTES=20425728
+PDB_SHA256=3B937E758E29BFF1BE182DF1E5F0572DD42134CD07DE5BCA84ED338111CCE1B4
+sandbox\run_wrp81_sandbox.ps1_PARSE_ERRORS=0
+sandbox\analyze_cdb_dumps.ps1_PARSE_ERRORS=0
+sandbox\run_sandbox_with_cdb.ps1_PARSE_ERRORS=0
+```
+
+**Harness wiring (OBSERVED).** The worktree WSB originally mapped the main checkout and the in-VM payload copy of `run_wrp81_sandbox.ps1` had no LocalDumps block. Ruling: added a read-only `sandbox\harness` mapping with a byte-identical copy of the modified runner (`SHA256 FCCE33B42BB4AFE6E4D530279E341F1C8015F3DD599C4DD5A266533B7C84383C` for both) and pointed `LogonCommand` at `C:\wrp81_harness\run_wrp81_sandbox.ps1`; `sandbox\payload` was not modified. RED produced `FAIL missing C:\wrp81_harness\run_wrp81_sandbox.ps1 in sandbox config`, `FAIL sandbox config still maps the main checkout`, `FAIL missing in-VM harness runner`, `TEST_EXIT=1`; GREEN produced `PASS cdb dump wiring`, `TEST_EXIT=0`, `HARNESS_PARSE_ERRORS=0`.
+
+**Exactly one Sandbox run (OBSERVED).** Exact command:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1'
+'LAUNCHER_EXIT=' + $LASTEXITCODE
+```
+Observed lines:
+```text
+HOST_SANDBOX_EXE=C:\Windows\System32\WindowsSandbox.exe
+HOST_WSB=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\wrp81_sandbox.wsb
+SANDBOX_LAUNCH_PID=9948
+SANDBOX_COMPLETE=1
+SANDBOX_EXIT=STILL_RUNNING
+CDB_PATH=C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2611.4001.0_x64__8wekyb3d8bbwe\amd64\cdb.exe
+CDB_DUMP_COUNT=1
+CDB_DUMP_PATH=...\sandbox\output\dumps\explorer.exe.5048.dmp
+CDB_DUMP_BYTES=3979273
+CDB_ANALYSIS_ERROR=Program 'cdb.exe' failed to run: Access is denied
+HOST_CDB_LAUNCH_COMPLETE=1
+LAUNCHER_EXIT=0
+```
+In-Sandbox summary: `LOCALDUMPS_CONFIGURED=1 KEY=HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe DUMP_FOLDER=C:\wrp81_out\dumps DUMP_TYPE=1 DUMP_COUNT=5`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`. Host Explorer PIDs were `6364,10824` before and `6364,10824` after; no host Explorer launch occurred. No second Sandbox run was made.
+
+**CDB access-denied workaround (OBSERVED).** Direct execution of the packaged `cdb.exe` path failed even for `-version` with `Program 'cdb.exe' failed to run: Access is denied`; `BUILTIN\Users` has `ReadAndExecute`. Ruling: the analyzer copies the debugger's `amd64` folder to `%TEMP%\wrp81_cdb_runtime` and runs the copy. Host-only re-analysis (no Sandbox run) used:
+
+```powershell
+& 'C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\analyze_cdb_dumps.ps1'
+'ANALYZER_EXIT=' + $LASTEXITCODE
+```
+Observed: `CDB_LAUNCH_MODE=COPIED CDB_COPY_DIR=C:\Users\Ryzen\AppData\Local\Temp\wrp81_cdb_runtime`, `CDB_OUTPUT_LINES=1000`, `CDB_EXIT=0`, `ANALYZER_EXIT=0`. Artifacts: `sandbox\output\dumps\explorer.exe.5048.dmp` `3979273` bytes; `sandbox\output\cdb_analysis_explorer.exe.5048.txt` `45294` bytes. Symbol loading evidence: `SYMSRV: PATH: c:\symbols\twinui.pcshell.pdb\A6A1F65C037C7B7B553F07A318466E511\twinui.pcshell.pdb` and `DBGHELP: twinui_pcshell - public symbols`.
+
+**Resolved symbols (OBSERVED, exact CDB output).**
+```text
+(00007ffa`dcbab880)   twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfosIfNeeded   |  (00007ffa`dcbab903)   twinui_pcshell!`TouchKeyboardExperienceManager::InitializeViewInfosIfNeeded'::`1'::dtor$0
+(00007ffa`dcbab5d4)   twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded   |  (00007ffa`dcbab85f)   twinui_pcshell!`TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded'::`1'::dtor$1
+(00007ffa`dcba85c8)   twinui_pcshell!TouchKeyboardExperienceManager::CreateAppFrameWrapper   |  (00007ffa`dcba876e)   twinui_pcshell!`TouchKeyboardExperienceManager::CreateAppFrameWrapper'::`1'::dtor$0
+(00007ffa`dcbab5d4)   twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24b   |  (00007ffa`dcbab85f)   twinui_pcshell!`TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded'::`1'::dtor$1
+```
+These correspond respectively to `+0x3bb880`, `+0x3bb5d4`, `+0x3b85c8` (`FUN_1803B85C8`), and `+0x3bb81f`. The exception record and stack (OBSERVED):
+```text
+ExceptionAddress: 00007ffadcbab81f (twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x000000000000024b)
+ExceptionCode: c0000409
+Parameter[0]: 0000000000000007
+Parameter[1]: ffffffff80070005
+Parameter[2]: 0000000000000b03
+Subcode: 0x7 FAST_FAIL_FATAL_APP_EXIT
+r9=0000000000000000
+twinui_pcshell!wil::details::in1diag3::FailFast_Hr+0x29
+twinui_pcshell!TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded+0x24b
+twinui_pcshell!<lambda_536d29ca497f1a4a88268fb5f9ff4d76>::operator()+0xd8
+SHCore!WorkThreadManager::CThread::RunCurrentTaskUnderLock+0x62
+SYMBOL_NAME:  twinui_pcshell!wil::details::WilDynamicLoadRaiseFailFastException+55
+FAILURE_BUCKET_ID:  FAIL_FAST_FATAL_APP_EXIT_80070005_twinui.pcshell.dll!wil::details::WilDynamicLoadRaiseFailFastException
+```
+Note: the earlier reduced-symbol probe reported `r9=7` at the instrumented boundary; this dump's `.ecxr` context reports `r9=0`. Both are OBSERVED values from different contexts and no equivalence is claimed.
+
+OBSERVED: a true minidump was produced by WER LocalDumps and CDB resolved the fail-fast address to a named C++ method and WIL fail-fast chain.
+INFERENCE: `+0x3bb81f` is inside `TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded`, called from `CreateAppFrameWrapper` work on an SHCore worker thread; the failing HRESULT carried in the WIL parameter is `0x80070005` (`E_ACCESSDENIED`).
+UNKNOWN: the identity of the vtable/COM object behind `FUN_1803B85C8`, why `InitializeViewInfoIfNeeded` returns `0x80070005` in this host, whether genuine Windows 8.1 has the same code, and whether any wrapper change would complete startup. No fix was applied.
+
+No Windows 8.1 shell success is claimed.
