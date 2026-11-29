@@ -6,6 +6,8 @@ $root = Split-Path -Parent $toolsDir
 $runner = Join-Path $root 'sandbox\run_wrp81_sandbox.ps1'
 $analyzer = Join-Path $root 'sandbox\analyze_cdb_dumps.ps1'
 $launcher = Join-Path $root 'sandbox\run_sandbox_with_cdb.ps1'
+$wsb = Join-Path $root 'sandbox\wrp81_sandbox.wsb'
+$harnessRunner = Join-Path $root 'sandbox\harness\run_wrp81_sandbox.ps1'
 $symbolPath = 'srv*C:\Symbols*https://msdl.microsoft.com/download/symbols'
 
 $failures = @()
@@ -61,7 +63,31 @@ if (-not (Test-Path -LiteralPath $launcher)) {
     }
 }
 
-foreach ($path in @($runner, $analyzer, $launcher)) {
+if (-not (Test-Path -LiteralPath $wsb)) {
+    Fail "missing sandbox config: $wsb"
+} else {
+    $wsbText = Get-Content -LiteralPath $wsb -Raw
+    foreach ($needle in @('C:\wrp81_harness\run_wrp81_sandbox.ps1', 'C:\wrp81_test', 'C:\wrp81_out')) {
+        if (-not $wsbText.Contains($needle)) {
+            Fail "missing $needle in sandbox config"
+        }
+    }
+    if ($wsbText.Contains('WIN81SHELL CPP EDITION')) {
+        Fail 'sandbox config still maps the main checkout'
+    }
+}
+
+if (-not (Test-Path -LiteralPath $harnessRunner)) {
+    Fail "missing in-VM harness runner: $harnessRunner"
+} elseif (Test-Path -LiteralPath $runner) {
+    $runnerHash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash
+    $harnessHash = (Get-FileHash -LiteralPath $harnessRunner -Algorithm SHA256).Hash
+    if ($harnessHash -ne $runnerHash) {
+        Fail 'in-VM harness runner differs from sandbox runner'
+    }
+}
+
+foreach ($path in @($runner, $analyzer, $launcher, $harnessRunner)) {
     if (-not (Test-Path -LiteralPath $path)) {
         continue
     }

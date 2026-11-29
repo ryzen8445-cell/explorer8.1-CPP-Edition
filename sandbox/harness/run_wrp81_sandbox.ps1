@@ -1,0 +1,342 @@
+#requires -Version 5.1
+$ErrorActionPreference = 'Continue'
+
+$testDir = 'C:\wrp81_test'
+$outDir  = 'C:\wrp81_out'
+$exe     = Join-Path $testDir 'explorer.exe'
+$log     = Join-Path $testDir 'wrp81.log'
+$summary = Join-Path $outDir 'sandbox_summary.txt'
+$capture = Join-Path $outDir 'desktop_capture.bmp'
+
+function Write-Line([string]$Text) {
+    Add-Content -LiteralPath $summary -Value $Text -Encoding UTF8
+    Write-Output $Text
+}
+
+Set-Content -LiteralPath $summary -Encoding UTF8 -Value @(
+    'WRP81_SANDBOX_RUN_BEGIN',
+    ('RUN_AT=' + (Get-Date).ToString('o')),
+    ('USER=' + $env:USERNAME),
+    ('COMPUTER=' + $env:COMPUTERNAME)
+)
+
+if ($env:USERNAME -ne 'WDAGUtilityAccount') {
+    Write-Line 'GUARD_FAIL_NOT_SANDBOX=1'
+    Write-Line 'RUN_ABORTED=1'
+    exit 2
+}
+
+foreach ($p in @($testDir, $outDir)) {
+    if (-not (Test-Path -LiteralPath $p)) {
+        Write-Line ('MISSING_PATH=' + $p)
+        Write-Line 'RUN_ABORTED=1'
+        exit 3
+    }
+}
+if (-not (Test-Path -LiteralPath $exe)) {
+    Write-Line 'MISSING_EXE=1'
+    Write-Line 'RUN_ABORTED=1'
+    exit 4
+}
+
+$dumpDir = Join-Path $outDir 'dumps'
+try {
+    New-Item -ItemType Directory -Path $dumpDir -Force | Out-Null
+    $configuredKey = $null
+    $lastError = $null
+    foreach ($keyPath in @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe',
+        'HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe'
+    )) {
+        try {
+            New-Item -Path (Split-Path -Parent $keyPath) -Force | Out-Null
+            New-Item -Path $keyPath -Force | Out-Null
+            New-ItemProperty -Path $keyPath -Name 'DumpFolder' -Value $dumpDir -PropertyType ExpandString -Force | Out-Null
+            New-ItemProperty -Path $keyPath -Name 'DumpCount' -Value 5 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $keyPath -Name 'DumpType' -Value 1 -PropertyType DWord -Force | Out-Null
+            $configuredKey = $keyPath
+            break
+        } catch {
+            $lastError = $_.Exception.Message
+        }
+    }
+    if ($configuredKey) {
+        Write-Line ('LOCALDUMPS_CONFIGURED=1 KEY=' + $configuredKey + ' DUMP_FOLDER=' + $dumpDir + ' DUMP_TYPE=1 DUMP_COUNT=5')
+    } else {
+        Write-Line ('LOCALDUMPS_ERROR=' + $lastError)
+    }
+} catch {
+    Write-Line ('LOCALDUMPS_ERROR=' + $_.Exception.Message)
+}
+
+$before = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+Write-Line ('SANDBOX_EXPLORER_BEFORE=' + ($before -join ','))
+for ($i = 0; $i -lt 5; $i++) {
+    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 100
+}
+$after = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+Write-Line ('SANDBOX_EXPLORER_AFTER=' + ($after -join ','))
+
+try {
+    $proc = Start-Process -FilePath $exe -WorkingDirectory $testDir -PassThru -ErrorAction Stop
+} catch {
+    Write-Line ('LAUNCH_ERROR=' + $_.Exception.Message)
+    Write-Line 'RUN_ABORTED=1'
+    exit 5
+}
+Write-Line ('LAUNCH_PID=' + $proc.Id)
+try {
+    $targetProcess = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $proc.Id) -ErrorAction Stop
+    Write-Line ('TARGET_COMMANDLINE=' + $targetProcess.CommandLine)
+    Write-Line ('TARGET_PARENT_PID=' + $targetProcess.ParentProcessId)
+} catch {
+    Write-Line ('TARGET_PROCESS_QUERY_ERROR=' + $_.Exception.Message)
+}
+for ($i = 0; $i -lt 10; $i++) {
+    $others = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $proc.Id })
+    foreach ($o in $others) {
+        Stop-Process -Id $o.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($others.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 100
+}
+$othersAfter = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $proc.Id })
+Write-Line ('OTHER_EXPLORER_PIDS=' + ($othersAfter -join ','))
+Start-Sleep -Seconds 8
+if ($proc.HasExited) {
+    Write-Line ('TARGET_EXITED=1 EXIT_CODE=0x{0:X8}' -f ($proc.ExitCode -band 0xFFFFFFFF))
+} else {
+    Write-Line 'TARGET_EXITED=0'
+}
+
+try {
+    $explorers = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop)
+    foreach ($ep in $explorers) {
+        Write-Line ('EXPLORER_PROCESS pid=' + $ep.ProcessId + ' parent=' + $ep.ParentProcessId + ' cmd=' + $ep.CommandLine)
+    }
+} catch {
+    Write-Line ('EXPLORER_PROCESS_QUERY_ERROR=' + $_.Exception.Message)
+}
+
+try {
+    $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction Stop |
+        Where-Object { $_.Message -match 'explorer' -or $_.ProviderName -match 'Application Error|Windows Error Reporting|Application Hang' } |
+        Select-Object -First 20)
+    foreach ($ev in $events) {
+        $msg = ($ev.Message -replace '\s+', ' ')
+        if ($msg.Length -gt 700) { $msg = $msg.Substring(0, 700) }
+        Write-Line ('EVENTLOG time=' + $ev.TimeCreated.ToString('o') + ' provider=' + $ev.ProviderName + ' id=' + $ev.Id + ' level=' + $ev.LevelDisplayName + ' msg=' + $msg)
+        try {
+            $xml = ($ev.ToXml() -replace '\s+', ' ')
+            if ($xml.Length -gt 4000) { $xml = $xml.Substring(0, 4000) }
+            Write-Line ('EVENTLOG_XML time=' + $ev.TimeCreated.ToString('o') + ' provider=' + $ev.ProviderName + ' id=' + $ev.Id + ' xml=' + $xml)
+        } catch {
+            Write-Line ('EVENTLOG_XML_ERROR id=' + $ev.Id + ' ' + $_.Exception.Message)
+        }
+    }
+    Write-Line ('EVENTLOG_COUNT=' + $events.Count)
+} catch {
+    Write-Line ('EVENTLOG_ERROR=' + $_.Exception.Message)
+}
+
+try {
+    $werRoots = @(
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER\ReportQueue'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER\ReportArchive'),
+        'C:\ProgramData\Microsoft\Windows\WER\ReportQueue',
+        'C:\ProgramData\Microsoft\Windows\WER\ReportArchive',
+        'C:\ProgramData\Microsoft\Windows\WER\Temp'
+    )
+    $werCount = 0
+    foreach ($werRoot in $werRoots) {
+        if (-not (Test-Path -LiteralPath $werRoot)) { continue }
+        $werFiles = @(Get-ChildItem -LiteralPath $werRoot -Recurse -File -ErrorAction SilentlyContinue)
+        foreach ($wf in $werFiles) {
+            $werText = Get-Content -LiteralPath $wf.FullName -Raw -ErrorAction SilentlyContinue
+            if ($werText -notmatch 'explorer|twinui|80270233') { continue }
+            $flat = ($werText -replace '\s+', ' ')
+            if ($flat.Length -gt 4000) { $flat = $flat.Substring(0, 4000) }
+            Write-Line ('WER_FILE path=' + $wf.FullName + ' bytes=' + $wf.Length + ' content=' + $flat)
+            $infoLines = @($werText -split "`r?`n" | Where-Object { $_ -match 'ExceptionInformation|Exception Code|Exception Offset' })
+            foreach ($infoLine in $infoLines) {
+                $one = ($infoLine -replace '\s+', ' ')
+                if ($one.Length -gt 1200) { $one = $one.Substring(0, 1200) }
+                Write-Line ('WER_FILE_LINE path=' + $wf.FullName + ' line=' + $one)
+            }
+            $werCount++
+        }
+    }
+    Write-Line ('WER_FILE_COUNT=' + $werCount)
+} catch {
+    Write-Line ('WER_FILE_ERROR=' + $_.Exception.Message)
+}
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class Wrp81WinEnum
+{
+    private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int maxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int index);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int L; public int T; public int R; public int B; }
+
+    private static string ClassOf(IntPtr h)
+    {
+        var sb = new StringBuilder(256);
+        GetClassName(h, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private static string TextOf(IntPtr h)
+    {
+        var sb = new StringBuilder(512);
+        GetWindowText(h, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    public static string[] Capture(uint targetPid)
+    {
+        var lines = new List<string>();
+        var tops = new List<IntPtr>();
+        EnumWindows((h, l) => { tops.Add(h); return true; }, IntPtr.Zero);
+
+        int top = 0, child = 0, visibleTop = 0, visibleChild = 0, targetWindows = 0;
+        bool tray = false, trayTarget = false, progman = false, worker = false;
+
+        foreach (var h in tops)
+        {
+            string cls = ClassOf(h);
+            string title = TextOf(h);
+            bool vis = IsWindowVisible(h);
+            RECT r;
+            bool ok = GetWindowRect(h, out r);
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            top++;
+            if (vis) visibleTop++;
+            if (pid == targetPid) targetWindows++;
+            if (cls == "Shell_TrayWnd") { tray = true; if (pid == targetPid) trayTarget = true; }
+            if (cls == "Progman") progman = true;
+            if (cls == "WorkerW") worker = true;
+            lines.Add(String.Format(
+                "WINDOW level=0 parent=0x0 hwnd=0x{0:X} pid={1} class={2} title={3} visible={4} rect=({5},{6})-({7},{8}) rect_ok={9}",
+                h.ToInt64(), pid, cls, title, vis ? 1 : 0, r.L, r.T, r.R, r.B, ok ? 1 : 0));
+        }
+
+        foreach (var h in tops)
+        {
+            var kids = new List<IntPtr>();
+            EnumChildWindows(h, (c, l) => { kids.Add(c); return true; }, IntPtr.Zero);
+            foreach (var c in kids)
+            {
+                string cls = ClassOf(c);
+                string title = TextOf(c);
+                bool vis = IsWindowVisible(c);
+                RECT r;
+                bool ok = GetWindowRect(c, out r);
+                uint pid;
+                GetWindowThreadProcessId(c, out pid);
+                child++;
+                if (vis) visibleChild++;
+                if (pid == targetPid) targetWindows++;
+                if (cls == "Shell_TrayWnd") { tray = true; if (pid == targetPid) trayTarget = true; }
+                lines.Add(String.Format(
+                    "WINDOW level=1 parent=0x{0:X} hwnd=0x{1:X} pid={2} class={3} title={4} visible={5} rect=({6},{7})-({8},{9}) rect_ok={10}",
+                    h.ToInt64(), c.ToInt64(), pid, cls, title, vis ? 1 : 0, r.L, r.T, r.R, r.B, ok ? 1 : 0));
+            }
+        }
+
+        lines.Add(String.Format("ENUM_COUNTS top={0} child={1} visible_top={2} visible_child={3} target_windows={4}", top, child, visibleTop, visibleChild, targetWindows));
+        lines.Add("CLASS Progman=" + (progman ? "FOUND" : "ABSENT"));
+        lines.Add("CLASS Shell_TrayWnd=" + (tray ? "FOUND" : "ABSENT"));
+        lines.Add("TRAY_OWNED_BY_TARGET=" + (trayTarget ? "1" : "0"));
+        lines.Add("CLASS WorkerW=" + (worker ? "FOUND" : "ABSENT"));
+        return lines.ToArray();
+    }
+}
+"@
+
+try {
+    foreach ($line in [Wrp81WinEnum]::Capture([uint32]$proc.Id)) {
+        Write-Line ('WIN_ENUM ' + $line)
+    }
+} catch {
+    Write-Line ('WIN_ENUM_ERROR=' + $_.Exception.Message)
+}
+
+try {
+    Add-Type -AssemblyName System.Drawing
+    $w = [Wrp81WinEnum]::GetSystemMetrics(0)
+    $h = [Wrp81WinEnum]::GetSystemMetrics(1)
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+    $bmp.Save($capture, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    $gfx.Dispose()
+    $bmp.Dispose()
+    Write-Line ('CAPTURE_RESOLUTION=' + $w + 'x' + $h)
+    Write-Line ('CAPTURE_FILE=' + $capture)
+    Write-Line ('CAPTURE_BYTES=' + (Get-Item -LiteralPath $capture).Length)
+    Write-Line 'CAPTURE_ERROR=0'
+} catch {
+    Write-Line ('CAPTURE_ERROR=1 ' + $_.Exception.Message)
+}
+
+$copiedLog = Join-Path $outDir 'wrp81.log'
+try {
+    if (Test-Path -LiteralPath $log) {
+        Copy-Item -LiteralPath $log -Destination $copiedLog -Force
+        Write-Line ('LOG_COPY_BYTES=' + (Get-Item -LiteralPath $copiedLog).Length)
+    } else {
+        Write-Line 'LOG_COPY_MISSING=1'
+    }
+} catch {
+    Write-Line ('LOG_COPY_ERROR=' + $_.Exception.Message)
+}
+
+if (-not $proc.HasExited) {
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+    Write-Line 'TARGET_STOPPED=1'
+} else {
+    Write-Line 'TARGET_STOPPED=0_ALREADY_EXITED'
+}
+
+Write-Line 'RUN_COMPLETE=1'
+Start-Sleep -Seconds 2
+try {
+    & "$env:WINDIR\System32\shutdown.exe" /s /t 5 /c "wrp81 sandbox capture complete" | Out-Null
+    Write-Line ('SHUTDOWN_EXIT=' + $LASTEXITCODE)
+    Write-Line 'SHUTDOWN_REQUESTED=1'
+} catch {
+    Write-Line ('SHUTDOWN_ERROR=' + $_.Exception.Message)
+}
