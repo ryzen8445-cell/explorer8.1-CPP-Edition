@@ -16063,3 +16063,68 @@ Evaluate expression: 2054448 = 00000000`001f5930
 OBSERVED: in this dump, `twinui_pcshell` base is `00007ffa`dc7c0000` and slot `+0x50EE70` contains `00007ffa`dc9b5930` = `base + 0x1F5930`, while the installed pin expects `base + 0x1B5930`. The §12.21.21 dump had base `00007ffa`dbfc0000` and slot value `00007ffa`dc1b5930` = `base + 0x1B5930`, with the same on-disk DLL SHA-256. This is an OBSERVED RVA/base discrepancy across dumps for the same file hash; the cause is **UNKNOWN**. The fail-closed pin correctly avoided writing an unverified slot.
 
 **6. Exact next diagnostic.** Before any behavioral change, capture why the same on-disk `twinui.pcshell.dll` yields different `FrameWrapper::SetWindowBand` RVAs across dumps: log the live module base, full path, SizeOfImage, timestamp/checksum, and slot/target RVAs at install time; in CDB, compare `lmvm twinui_pcshell`, `!lmi twinui_pcshell`, and `? poi(twinui_pcshell+0x50ee70)-twinui_pcshell` across both dumps. Only after the RVA is explained should the pin be widened/adjusted under the same fail-closed contract. No retry performed.
+
+#### 12.21.23 FrameWrapper SetWindowBand fail-closed RVA+prologue pin and one 300-second Sandbox verification (2026-11-29)
+
+This section records the prologue-pinned fail-closed fix for the §12.21.22 RVA discrepancy and one authorized 300-second Sandbox verification. No behavioral fix, no second retry, no push, and no Windows 8.1 shell-success claim.
+
+**1. Read-only CDB prologue capture (no Sandbox launch).** Dump `sandbox\output\dumps\explorer.exe.4996.dmp` SHA-256 `216C9AD58981F06581065879423C6FE1B6526D814EEAE9009C5B5C1E556F4232`. Command:
+
+```text
+cdb.exe -y "srv*C:\Symbols*https://msdl.microsoft.com/download/symbols" -z ...\sandbox\output\dumps\explorer.exe.4996.dmp -c "db twinui_pcshell!FrameWrapper::SetWindowBand L20; u twinui_pcshell!FrameWrapper::SetWindowBand L8; q"
+```
+
+Exit `0`. Observed:
+
+```text
+00007ffa`dc9b5930  40 53 48 83 ec 30 4c 8b-51 18 44 8b ca 48 8b 51  @SH..0L.Q.D..H.Q
+00007ffa`dc9b5940  20 45 33 c0 49 8b ca 49-8b 02 48 8b 40 20 ff 15   E3.I..I..H.@ ..
+
+twinui_pcshell!FrameWrapper::SetWindowBand:
+00007ffa`dc9b5930 4053            push    rbx
+00007ffa`dc9b5932 4883ec30        sub     rsp,30h
+00007ffa`dc9b5936 4c8b5118        mov     r10,qword ptr [rcx+18h]
+00007ffa`dc9b593a 448bca          mov     r9d,edx
+00007ffa`dc9b593d 488b5120        mov     rdx,qword ptr [rcx+20h]
+00007ffa`dc9b5941 4533c0          xor     r8d,r8d
+00007ffa`dc9b5944 498bca          mov     rcx,r10
+00007ffa`dc9b5947 498b02          mov     rax,qword ptr [r10]
+```
+
+Pinned non-relocatable prologue bytes (32 bytes, through `mov rax,[rax+20h]`): `40 53 48 83 EC 30 4C 8B 51 18 44 8B CA 48 8B 51 20 45 33 C0 49 8B CA 49 8B 02 48 8B 40 20`.
+
+**2. TDD fix (commit `02f9335`).** Updated `tools/test_twinui_framewrapper_setwindowband_hook.cpp` and `src/dllmain.cpp` so the finder/installer accepts only allowlisted RVAs `0x1B5930` or `0x1F5930` for slot `0x50EE70` **and** exact matching prologue bytes; any other RVA or mismatched prologue fails closed (`state=3`, slot unchanged, no write). RED observed before impl: `INSTALL alt=0 state=3 slot=... inside=0` / `FAIL: allowlisted alternate RVA with matching prologue was not accepted` / `FRAMEWRAPPER_HOOK_TEST_EXIT=1`. GREEN observed: `INSTALL bad_rva=0 state=3 slot=0000029761bb5931 unchanged=1`, `INSTALL alt=1 state=1 slot=00007ff9352f28e0 inside=1`, `INSTALL bad_prologue=0 state=3 slot=0000029761bb5930 unchanged=1`, `FRAMEWRAPPER_HOOK_TEST_EXIT=0`, `TEST_EXIT=0`. `make.exe -B tests` exit `0` (`MAKE_TESTS_EXIT=0`). Payload build `make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` exit `0`; payload SHA-256: `wrp81.dll=F769FEE8560F7A8606BEA999634B5749F2A8084B320C2C56B1CC94898B6003B2`, `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+**3. One authorized 300-second Sandbox verification.** Prior 4996 artifacts archived to `sandbox\output\prior_4996_20261129_194349\`. Guard cleared once, exactly one 300s harness invocation ran, guard restored. Wrapper result:
+
+```text
+HEAD=02f9335
+PAYLOAD_WRP81_SHA256=F769FEE8560F7A8606BEA999634B5749F2A8084B320C2C56B1CC94898B6003B2
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+GUARD_REMOVED=1
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb_300.ps1
+HARNESS_INVOCATION_COUNT=1
+HARNESS_DEADLINE_SECONDS=300
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=True
+HARNESS_EXIT=0
+SANDBOX_LAUNCH_PID=4240
+SANDBOX_COMPLETE=1
+ANALYZER_EXIT=0
+HOST_CDB_LAUNCH_COMPLETE=1
+```
+
+Host/guest observed: `LAUNCH_PID=5004`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `RUN_COMPLETE=1`, `CDB_ANALYSIS_SUCCESS=1`. Guard restored: `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`.
+
+**4. Captured FrameWrapper hook lines (`sandbox\output\wrp81.log`, SHA-256 `A01AF2FE2D2A08B4E7A9FA07B2C38722EFD1A686F380205F8B244E7AADC36D0A`).** OBSERVED (exact lines as logged; the invocation line was concatenated after a guard `DispatchMessageW` line in the log file):
+
+```text
+[pid=5004 tid=5068] wrp81: twinui FrameWrapper SetWindowBand vtable hook installed rva=0x50EE70 real=00007ffadc8d5930 targetRva=0x1F5930
+[pid=5004 tid=5068] wrp81: guard DispatchMessageW hwnd=000000000002016a msg=0xC028 wp=0x26 lp=0x200D2\r\n[pid=5004 tid=5044] wrp81: twinui FrameWrapper SetWindowBand tid=5044 this=0x823E300 vtable=0x7FFADCBEEE40 band=3 hwnd=0x200E4 hr=0x80070005 err=5 slotRva=0x50EE70 targetRva=0x1F5930 target=0x7FFADC8D5930
+```
+
+Parsed invocation fields: `this=0x823E300`, `band=3`, `hwnd=0x200E4`, `hr=0x80070005`, `err=5`, `slotRva=0x50EE70`, `targetRva=0x1F5930`, `target=0x7FFADC8D5930`. OBSERVED: hook installed at the Sandbox-shifted RVA `0x1F5930` (not `0x1B5930`) and captured the SetWindowBand call; the call returned `hr=0x80070005` with `err=5`.
+
+**5. Evidence hashes.** `explorer.exe.5004.dmp` SHA-256 `55D2C450F25535366057AC1448AFE14BF47F77C7634AC9BA0036E3F53BC30D8C`; `sandbox_summary.txt` SHA-256 `89B8C4E8D296CF8A21BBD6890292026F04782C5A306E979B3019419A3EA4FAF4`; `cdb_analysis_explorer.exe.5004.txt` SHA-256 `CABDA84153009C11C0CE0CC5D12E1D7FB58DEB22648B30246D5225A03B83EAE1`; payload `wrp81.dll` SHA-256 `F769FEE8560F7A8606BEA999634B5749F2A8084B320C2C56B1CC94898B6003B2`.
+
+**6. Interpretation boundary.** OBSERVED: the RVA+prologue fail-closed pin tolerated the `0x40000` shift and captured the requested fields. The `hr=0x80070005`/`err=5` on `FrameWrapper::SetWindowBand` is a new confirmed data point on the failing path. No behavioral fix was applied; root cause of the access-denied HRESULT remains under investigation. No second retry, no push, no Windows 8.1 shell-success claim.
