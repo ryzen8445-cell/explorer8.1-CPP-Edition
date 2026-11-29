@@ -16128,3 +16128,44 @@ Parsed invocation fields: `this=0x823E300`, `band=3`, `hwnd=0x200E4`, `hr=0x8007
 **5. Evidence hashes.** `explorer.exe.5004.dmp` SHA-256 `55D2C450F25535366057AC1448AFE14BF47F77C7634AC9BA0036E3F53BC30D8C`; `sandbox_summary.txt` SHA-256 `89B8C4E8D296CF8A21BBD6890292026F04782C5A306E979B3019419A3EA4FAF4`; `cdb_analysis_explorer.exe.5004.txt` SHA-256 `CABDA84153009C11C0CE0CC5D12E1D7FB58DEB22648B30246D5225A03B83EAE1`; payload `wrp81.dll` SHA-256 `F769FEE8560F7A8606BEA999634B5749F2A8084B320C2C56B1CC94898B6003B2`.
 
 **6. Interpretation boundary.** OBSERVED: the RVA+prologue fail-closed pin tolerated the `0x40000` shift and captured the requested fields. The `hr=0x80070005`/`err=5` on `FrameWrapper::SetWindowBand` is a new confirmed data point on the failing path. No behavioral fix was applied; root cause of the access-denied HRESULT remains under investigation. No second retry, no push, no Windows 8.1 shell-success claim.
+
+#### 12.21.24 Narrow `FrameWrapper::SetWindowBand` `E_ACCESSDENIED`/band==3 compat shim and one 300-second Sandbox verification (2026-11-29)
+
+This section records the narrow behavioral shim approved after §12.21.23 CDB analysis, and one authorized 300-second Sandbox verification. No second retry, no push, and no Windows 8.1 shell-success claim.
+
+**1. CDB basis (read-only, `explorer.exe.5004.dmp`, SHA-256 `55D2C450F25535366057AC1448AFE14BF47F77C7634AC9BA0036E3F53BC30D8C`).** `uf twinui_pcshell!FrameWrapper::SetWindowBand` showed a thin wrapper calling inner `[this+18h]->vtable+0x20(thisInner, [this+20h], 0, band)`; on negative HRESULT it logs via `wil::details::in1diag3::Return_Hr` and returns the HRESULT (no fail-fast). `TouchKeyboardExperienceManager::InitializeViewInfoIfNeeded` calls `FrameWrapper` vtable+0x30 with `edx=3`; on `js` it fail-fasts at `...+0x275` with `FailFast_Hr edx=0x0B07, r9d=eax`. `InitializeViewInfosIfNeeded` also fail-fasts on negative HRESULT (`0x0AD9`). No fallback/retry/alternate-band path observed.
+
+**2. TDD fix (commit `6b62645`).** `tools/test_twinui_framewrapper_setwindowband_hook.cpp` extended with Cases A/B/C. RED: `OVERRIDE_A hr=0x80070005 err=5 calls=1` / `FAIL: Case A: band==3 E_ACCESSDENIED was not overridden to S_OK` / `FRAMEWRAPPER_HOOK_TEST_EXIT=1` (`task5-red3-test-output.txt`). GREEN: `src/com_hooks.cpp` logs original diagnostic, then for `hr==0x80070005 && band==3` logs `wrp81: OVERRIDE FrameWrapper SetWindowBand ... hr=0x80070005 err=<orig> returned=S_OK`, restores original `GetLastError`, returns `S_OK`; other cases unchanged. `make.exe -B tests` exit `0` (`MAKE_TESTS_EXIT=0`, `task5-green3-make-tests.txt`). Payload build `make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload` exit `0`; payload SHA-256 `wrp81.dll=79200DF5B361B843392ADFED979F714361E2F258570EA14CAA4B643B51CD2063`, `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+**3. One authorized 300-second Sandbox verification.** Prior 5004 artifacts archived to `sandbox\output\prior_5004_20261129_200352\`. Guard cleared once, exactly one 300s harness invocation ran, guard restored. Wrapper result:
+
+```text
+HEAD=6b62645
+PAYLOAD_WRP81_SHA256=79200DF5B361B843392ADFED979F714361E2F258570EA14CAA4B643B51CD2063
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+GUARD_REMOVED=1
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb_300.ps1
+HARNESS_INVOCATION_COUNT=1
+HARNESS_DEADLINE_SECONDS=300
+GUARD_RESTORED=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00
+TEMP_HARNESS_DELETED=True
+HARNESS_EXIT=0
+SANDBOX_LAUNCH_PID=15668
+SANDBOX_COMPLETE=1
+ANALYZER_EXIT=0
+HOST_CDB_LAUNCH_COMPLETE=1
+```
+
+Guest summary: `LAUNCH_PID=5004`, `TARGET_EXITED=0`, `RUN_COMPLETE=1`, `CDB_ANALYSIS_NO_DUMP=1 STALE_ANALYSIS_CLEARED=1`. Winlogon Application event observed: `provider=Microsoft-Windows-Winlogon id=1002 level=Information msg=The shell stopped unexpectedly and explorer.exe was restarted.` (2026-11-29T20:04:19.7070515Z). Desktop capture shows `Progman`/`Shell_TrayWnd`/`ApplicationFrameWindow` windows owned by pid 5004 at capture time; `WIN_ENUM TRAY_OWNED_BY_TARGET=1`. Guard restored: `SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:29:36.5776954+00:00`.
+
+**4. Captured FrameWrapper hook lines (`sandbox\output\wrp81.log`, SHA-256 `B0FF1245A0A20A8EEF66BF960C729FEDA8DDD45B9DF7344A25146FB370BBF928`).** OBSERVED exact lines (invocation/override concatenated after guard lines in log):
+
+```text
+[pid=5004 tid=5068] wrp81: twinui FrameWrapper SetWindowBand vtable hook installed rva=0x50EE70 real=00007ffadc995930 targetRva=0x1F5930
+[pid=5004 tid=5068] wrp81: guard DispatchMessageW hwnd=000000000002016e msg=0x044B wp=0x200E4 lp=0x0\r\n[pid=5004 tid=5048] wrp81: twinui FrameWrapper SetWindowBand tid=5048 this=0x5C11D50 vtable=0x7FFADCCAEE40 band=3 hwnd=0x200E4 hr=0x80070005 err=5 slotRva=0x50EE70 targetRva=0x1F5930 target=0x7FFADC995930
+[pid=5004 tid=5068] wrp81: guard DispatchMessageW hwnd=000000000002016e msg=0xC028 wp=0x26 lp=0x200D0\r\n[pid=5004 tid=5048] wrp81: OVERRIDE FrameWrapper SetWindowBand tid=5048 this=0x5C11D50 band=3 hwnd=0x200E4 hr=0x80070005 err=5 returned=S_OK
+```
+
+**5. Outcome.** OBSERVED: the override fired for the exact failing case (`band==3`, `hr=0x80070005`, `err=5`). No `RaiseFailFastException`/`FailFast_Hr`/`0xB07`/`InitializeViewInfoIfNeeded`/`TouchKeyboardExperienceManager` string was found in `wrp81.log` (only the existing RaiseFailFastException IAT patch lines were present). No dump was produced (`CDB_ANALYSIS_NO_DUMP=1`). `TARGET_EXITED=0` at summary time; Winlogon reported shell restart event 1002 for `explorer.exe`. The run advanced past the previously observed `InitializeViewInfoIfNeeded+0x275` 0xB07 fail-fast signature, but the overall shell/session outcome is **not** a confirmed Windows 8.1 shell-success claim.
+
+**6. Evidence hashes.** `wrp81.log` SHA-256 `B0FF1245A0A20A8EEF66BF960C729FEDA8DDD45B9DF7344A25146FB370BBF928`; `sandbox_summary.txt` SHA-256 `CF55CC798AF5D81C914A3C04F29633D5F225844D819646AF1E0EB10D37CE81FF`; `desktop_capture.bmp` SHA-256 `13E4CB108433AC3835965FEDA61EC6B55B31F8DA8DDABB7B504EE3B91ABBC7BF`; payload `wrp81.dll` SHA-256 `79200DF5B361B843392ADFED979F714361E2F258570EA14CAA4B643B51CD2063`.
