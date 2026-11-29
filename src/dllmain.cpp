@@ -420,6 +420,52 @@ extern "C" BOOL Wrp81InstallApplicationFrameIatHook(HMODULE module) noexcept {
 // slot is not written and the hook state becomes terminal failure.
 constexpr ULONG_PTR kFrameWrapperSlotRva = 0x50EE70;
 constexpr ULONG_PTR kFrameWrapperTargetRva = 0x1B5930;
+constexpr ULONG_PTR kFrameWrapperTargetRvaAlt = 0x1F5930;
+constexpr BYTE kFrameWrapperSetWindowBandPrologue[] = {
+    0x40, 0x53,                         // push rbx
+    0x48, 0x83, 0xEC, 0x30,             // sub rsp,30h
+    0x4C, 0x8B, 0x51, 0x18,             // mov r10,[rcx+18h]
+    0x44, 0x8B, 0xCA,                   // mov r9d,edx
+    0x48, 0x8B, 0x51, 0x20,             // mov rdx,[rcx+20h]
+    0x45, 0x33, 0xC0,                   // xor r8d,r8d
+    0x49, 0x8B, 0xCA,                   // mov rcx,r10
+    0x49, 0x8B, 0x02,                   // mov rax,[r10]
+    0x48, 0x8B, 0x40, 0x20,             // mov rax,[rax+20h]
+};
+
+static bool Wrp81IsAllowedFrameWrapperSetWindowBandTarget(
+    HMODULE module, ULONG_PTR target, ULONG_PTR* outTargetRva) noexcept {
+    if (outTargetRva != nullptr) {
+        *outTargetRva = 0;
+    }
+    if (module == nullptr) {
+        return false;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr) {
+        return false;
+    }
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(module);
+    const ULONG_PTR imageEnd =
+        base + static_cast<ULONG_PTR>(nt->OptionalHeader.SizeOfImage);
+    if (target < base || target + sizeof(kFrameWrapperSetWindowBandPrologue) > imageEnd) {
+        return false;
+    }
+    const ULONG_PTR targetRva = target - base;
+    if (targetRva != kFrameWrapperTargetRva &&
+        targetRva != kFrameWrapperTargetRvaAlt) {
+        return false;
+    }
+    if (std::memcmp(reinterpret_cast<const void*>(target),
+            kFrameWrapperSetWindowBandPrologue,
+            sizeof(kFrameWrapperSetWindowBandPrologue)) != 0) {
+        return false;
+    }
+    if (outTargetRva != nullptr) {
+        *outTargetRva = targetRva;
+    }
+    return true;
+}
 
 extern "C" ULONG_PTR WINAPI
 Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(HMODULE module) noexcept {
@@ -432,11 +478,11 @@ Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(HMODULE module) noexcept {
             kFrameWrapperSlotRva + sizeof(ULONG_PTR)) {
         return 0;
     }
-    const ULONG_PTR expected =
-        reinterpret_cast<ULONG_PTR>(module) + kFrameWrapperTargetRva;
     const ULONG_PTR* slot = reinterpret_cast<const ULONG_PTR*>(
         reinterpret_cast<BYTE*>(module) + kFrameWrapperSlotRva);
-    return *slot == expected ? kFrameWrapperSlotRva : 0;
+    ULONG_PTR targetRva = 0;
+    return Wrp81IsAllowedFrameWrapperSetWindowBandTarget(module, *slot,
+        &targetRva) ? kFrameWrapperSlotRva : 0;
 }
 
 static volatile LONG g_frameWrapperSetWindowBandHookState = 0;
@@ -477,6 +523,7 @@ extern "C" BOOL Wrp81InstallFrameWrapperSetWindowBandHook(
         Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(module);
     ULONG_PTR* slot = nullptr;
     ULONG_PTR previous = 0;
+    ULONG_PTR targetRva = 0;
     BOOL ok = FALSE;
     if (slotRva != kFrameWrapperSlotRva) {
         char line[256] = {0};
@@ -490,24 +537,38 @@ extern "C" BOOL Wrp81InstallFrameWrapperSetWindowBandHook(
         slot = reinterpret_cast<ULONG_PTR*>(
             reinterpret_cast<BYTE*>(module) + slotRva);
         previous = *slot;
+        const bool allowed = Wrp81IsAllowedFrameWrapperSetWindowBandTarget(
+            module, previous, &targetRva);
         const ULONG_PTR hook =
             reinterpret_cast<ULONG_PTR>(&Hooked_FrameWrapperSetWindowBand);
         if (previous == hook) {
+            targetRva = kFrameWrapperTargetRva;
             ok = TRUE;
+        } else if (!allowed) {
+            char line[320] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED "
+                "slotRva=0x%llX target=%p targetRva=0x%llX prologue_mismatch\r\n",
+                static_cast<unsigned long long>(slotRva),
+                reinterpret_cast<void*>(previous),
+                static_cast<unsigned long long>(targetRva));
+            Wrp81LogMessage(line);
         } else {
             Wrp81SetRealFrameWrapperSetWindowBand(
-                reinterpret_cast<void*>(previous), kFrameWrapperTargetRva);
+                reinterpret_cast<void*>(previous), targetRva);
             ok = WriteIatSlot(slot, hook) ? TRUE : FALSE;
         }
-        char line[256] = {0};
-        std::snprintf(line, sizeof(line),
-            "wrp81: twinui FrameWrapper SetWindowBand vtable hook %s "
-            "rva=0x%llX real=%p targetRva=0x%llX\r\n",
-            ok ? "installed" : "FAILED",
-            static_cast<unsigned long long>(slotRva),
-            reinterpret_cast<void*>(previous),
-            static_cast<unsigned long long>(kFrameWrapperTargetRva));
-        Wrp81LogMessage(line);
+        if (ok || previous == hook) {
+            char line[256] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: twinui FrameWrapper SetWindowBand vtable hook %s "
+                "rva=0x%llX real=%p targetRva=0x%llX\r\n",
+                ok ? "installed" : "FAILED",
+                static_cast<unsigned long long>(slotRva),
+                reinterpret_cast<void*>(previous),
+                static_cast<unsigned long long>(targetRva));
+            Wrp81LogMessage(line);
+        }
     }
 
     InterlockedExchange(&g_frameWrapperSetWindowBandHookState,

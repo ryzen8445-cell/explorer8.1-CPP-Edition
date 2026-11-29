@@ -59,7 +59,19 @@ constexpr DWORD kVtableRva = 0x50EE40;
 constexpr DWORD kSlotOffset = 0x30;
 constexpr DWORD kPinnedSlotRva = 0x50EE70;
 constexpr DWORD kExpectedTargetRva = 0x1B5930;
-constexpr DWORD kWrongTargetRva = 0x1F5930;
+constexpr DWORD kAllowedTargetRvaAlt = 0x1F5930;
+constexpr DWORD kWrongTargetRva = 0x1F5931;
+constexpr BYTE kExpectedPrologue[] = {
+    0x40, 0x53,                         // push rbx
+    0x48, 0x83, 0xEC, 0x30,             // sub rsp,30h
+    0x4C, 0x8B, 0x51, 0x18,             // mov r10,[rcx+18h]
+    0x44, 0x8B, 0xCA,                   // mov r9d,edx
+    0x48, 0x8B, 0x51, 0x20,             // mov rdx,[rcx+20h]
+    0x45, 0x33, 0xC0,                   // xor r8d,r8d
+    0x49, 0x8B, 0xCA,                   // mov rcx,r10
+    0x49, 0x8B, 0x02,                   // mov rax,[r10]
+    0x48, 0x8B, 0x40, 0x20,             // mov rax,[rax+20h]
+};
 constexpr DWORD kObjectRva = 0x60000;
 constexpr DWORD kDecoyRva = 0x51000;
 constexpr ULONG_PTR kNeighbor0 = 0x0000000000001111ULL;
@@ -233,17 +245,20 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
         return false;
     }
 
-    // The pin requires the slot to hold module+0x1B5930. Put a tiny jmp stub at
-    // that RVA so the installer-captured real forwarder really reaches the fake
-    // function and forwarding is exercised end to end.
-    BYTE* trampoline = reinterpret_cast<BYTE*>(*module) + kExpectedTargetRva;
+    // Pin requires allowlisted RVA and exact prologue bytes. Keep the real
+    // prologue bytes at targetRva and place an executable jmp-stub immediately
+    // after them so forwarding still reaches the fake function.
+    BYTE* target = reinterpret_cast<BYTE*>(*module) + kExpectedTargetRva;
+    std::memcpy(target, kExpectedPrologue, sizeof(kExpectedPrologue));
+    BYTE* trampoline = target + sizeof(kExpectedPrologue);
     BYTE stub[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
         0, 0, 0, 0, 0, 0, 0, 0};
     const ULONG_PTR fakeFunction = reinterpret_cast<ULONG_PTR>(
         &FakeSetWindowBand);
     std::memcpy(stub + 6, &fakeFunction, sizeof(fakeFunction));
     std::memcpy(trampoline, stub, sizeof(stub));
-    FlushInstructionCache(GetCurrentProcess(), trampoline, sizeof(stub));
+    FlushInstructionCache(GetCurrentProcess(), target,
+        sizeof(kExpectedPrologue) + sizeof(stub));
 
     ULONG_PTR* vtable = AtRva(*module, kVtableRva);
     vtable[0] = kNeighbor0;
@@ -254,10 +269,12 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
     vtable[4] = kNeighbor4;
     vtable[5] = kNeighbor5;
 
-    // A second pointer to the same function elsewhere in the module must not
+    // A second pointer to the same prologue elsewhere in the module must not
     // make the finder prefer that decoy over the pinned slot.
+    std::memcpy(reinterpret_cast<BYTE*>(*module) + kDecoyRva, kExpectedPrologue,
+        sizeof(kExpectedPrologue));
     *AtRva(*module, kDecoyRva) =
-        reinterpret_cast<ULONG_PTR>(*module) + kExpectedTargetRva;
+        reinterpret_cast<ULONG_PTR>(*module) + kDecoyRva;
     *AtRva(*module, kObjectRva + 0x18) = 0x626D230ULL;
     *AtRva(*module, kObjectRva + 0x20) = kExpectedHwnd;
     return true;
@@ -355,6 +372,7 @@ int main()
         static_cast<int>(installed), static_cast<long>(installedState),
         reinterpret_cast<void*>(hookedSlot),
         AddressInsideModule(reinterpret_cast<void*>(hookedSlot), hooks) ? 1 : 0);
+    std::fflush(stdout);
     if (installed == FALSE || installedState != 1 ||
         hookedSlot == originalSlot ||
         !AddressInsideModule(reinterpret_cast<void*>(hookedSlot), hooks)) {
@@ -367,11 +385,23 @@ int main()
         vtable[2] == kNeighbor2 &&
         vtable[4] == kNeighbor4 && vtable[5] == kNeighbor5 &&
         *AtRva(fixture, kDecoyRva) ==
-            reinterpret_cast<ULONG_PTR>(fixture) + kExpectedTargetRva;
+            reinterpret_cast<ULONG_PTR>(fixture) + kDecoyRva;
     std::printf("NEIGHBORS_UNCHANGED=%d\n", neighborsUnchanged ? 1 : 0);
     if (!neighborsUnchanged) {
         return Fail("installer changed slots other than the pinned slot");
     }
+
+    // The hook calls the captured original target pointer. After install has
+    // validated the prologue, replace the target with a tiny jmp stub so the
+    // forwarding test reaches FakeSetWindowBand without executing the real
+    // FrameWrapper prologue against our synthetic object.
+    BYTE* target = reinterpret_cast<BYTE*>(fixture) + kExpectedTargetRva;
+    BYTE forwardStub[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
+        0, 0, 0, 0, 0, 0, 0, 0};
+    const ULONG_PTR fakeForward = reinterpret_cast<ULONG_PTR>(&FakeSetWindowBand);
+    std::memcpy(forwardStub + 6, &fakeForward, sizeof(fakeForward));
+    std::memcpy(target, forwardStub, sizeof(forwardStub));
+    FlushInstructionCache(GetCurrentProcess(), target, sizeof(forwardStub));
 
     SetWindowBandFn hookedSetWindowBand = nullptr;
     std::memcpy(&hookedSetWindowBand, &hookedSlot, sizeof(hookedSetWindowBand));
@@ -410,21 +440,70 @@ int main()
     }
 
     if (!WriteSlot(slot, originalSlot)) {
-        return Fail("restore fixture slot before terminal-failure test");
+        return Fail("restore fixture slot before wrong-RVA test");
     }
     reset();
     *slot = reinterpret_cast<ULONG_PTR>(fixture) + kWrongTargetRva;
-    const ULONG_PTR beforeBadInstall = *slot;
-    const BOOL badInstall = install(fixture);
-    const LONG badState = state();
-    const ULONG_PTR afterBadInstall = *slot;
-    std::printf("INSTALL bad=%d state=%ld slot=%p unchanged=%d\n",
-        static_cast<int>(badInstall), static_cast<long>(badState),
-        reinterpret_cast<void*>(afterBadInstall),
-        afterBadInstall == beforeBadInstall ? 1 : 0);
-    if (badInstall != FALSE || badState != 3 ||
-        afterBadInstall != beforeBadInstall) {
-        return Fail("wrong-target install was not terminal or changed the slot");
+    const ULONG_PTR beforeBadRva = *slot;
+    const BOOL badRvaInstall = install(fixture);
+    const LONG badRvaState = state();
+    const ULONG_PTR afterBadRva = *slot;
+    std::printf("INSTALL bad_rva=%d state=%ld slot=%p unchanged=%d\n",
+        static_cast<int>(badRvaInstall), static_cast<long>(badRvaState),
+        reinterpret_cast<void*>(afterBadRva),
+        afterBadRva == beforeBadRva ? 1 : 0);
+    if (badRvaInstall != FALSE || badRvaState != 3 ||
+        afterBadRva != beforeBadRva) {
+        return Fail("wrong-RVA install was not terminal or changed the slot");
+    }
+
+    // Allowlisted alternate RVA is accepted only when prologue bytes match.
+    if (!WriteSlot(slot, originalSlot)) {
+        return Fail("restore fixture slot before alt-RVA test");
+    }
+    BYTE* altTarget = reinterpret_cast<BYTE*>(fixture) + kAllowedTargetRvaAlt;
+    std::memcpy(altTarget, kExpectedPrologue, sizeof(kExpectedPrologue));
+    BYTE* altTrampoline = altTarget + sizeof(kExpectedPrologue);
+    BYTE altStub[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
+        0, 0, 0, 0, 0, 0, 0, 0};
+    const ULONG_PTR altFakeFunction = reinterpret_cast<ULONG_PTR>(&FakeSetWindowBand);
+    std::memcpy(altStub + 6, &altFakeFunction, sizeof(altFakeFunction));
+    std::memcpy(altTrampoline, altStub, sizeof(altStub));
+    FlushInstructionCache(GetCurrentProcess(), altTarget,
+        sizeof(kExpectedPrologue) + sizeof(altStub));
+    *slot = reinterpret_cast<ULONG_PTR>(fixture) + kAllowedTargetRvaAlt;
+    reset();
+    const BOOL altInstall = install(fixture);
+    const LONG altState = state();
+    const ULONG_PTR altHookedSlot = *slot;
+    std::printf("INSTALL alt=%d state=%ld slot=%p inside=%d\n",
+        static_cast<int>(altInstall), static_cast<long>(altState),
+        reinterpret_cast<void*>(altHookedSlot),
+        AddressInsideModule(reinterpret_cast<void*>(altHookedSlot), hooks) ? 1 : 0);
+    if (altInstall == FALSE || altState != 1 ||
+        !AddressInsideModule(reinterpret_cast<void*>(altHookedSlot), hooks)) {
+        return Fail("allowlisted alternate RVA with matching prologue was not accepted");
+    }
+
+    // Mismatched prologue must fail closed even when RVA is allowlisted.
+    if (!WriteSlot(slot, originalSlot)) {
+        return Fail("restore fixture slot before bad-prologue test");
+    }
+    reset();
+    *slot = reinterpret_cast<ULONG_PTR>(fixture) + kAllowedTargetRvaAlt;
+    BYTE* badPrologue = reinterpret_cast<BYTE*>(fixture) + kAllowedTargetRvaAlt;
+    badPrologue[0] ^= 0x01;
+    const ULONG_PTR beforeBadPrologue = *slot;
+    const BOOL badPrologueInstall = install(fixture);
+    const LONG badPrologueState = state();
+    const ULONG_PTR afterBadPrologue = *slot;
+    std::printf("INSTALL bad_prologue=%d state=%ld slot=%p unchanged=%d\n",
+        static_cast<int>(badPrologueInstall), static_cast<long>(badPrologueState),
+        reinterpret_cast<void*>(afterBadPrologue),
+        afterBadPrologue == beforeBadPrologue ? 1 : 0);
+    if (badPrologueInstall != FALSE || badPrologueState != 3 ||
+        afterBadPrologue != beforeBadPrologue) {
+        return Fail("mismatched prologue was not terminal or changed the slot");
     }
 
     UnmapViewOfFile(fixture);
