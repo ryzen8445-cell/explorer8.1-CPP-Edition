@@ -783,6 +783,10 @@ using CreateWindowInBandFn = HWND(WINAPI*)(DWORD, const wchar_t*,
 using CreateWindowInBandExFn = HWND(WINAPI*)(DWORD, const wchar_t*,
     const wchar_t*, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE,
     void*, DWORD);
+using TrackPopupMenuExFn = BOOL(WINAPI*)(HMENU, UINT, int, int, HWND,
+    LPTPMPARAMS);
+using TrackPopupMenuFn = BOOL(WINAPI*)(HMENU, UINT, int, int, int, HWND,
+    const RECT*);
 using FrameWrapperSetWindowBandFn = LONG(WINAPI*)(ULONG_PTR, DWORD,
     ULONG_PTR, ULONG_PTR);
 using DestroyWindowFn = BOOL(WINAPI*)(HWND);
@@ -891,6 +895,8 @@ SendMessageTimeoutFn g_realSendMessageTimeoutW = nullptr;
 CallWindowProcFn g_realCallWindowProcW = nullptr;
 DispatchMessageFn g_realDispatchMessageW = nullptr;
 LoadStringWFn g_realLoadStringW = nullptr;
+TrackPopupMenuExFn g_realTrackPopupMenuEx = nullptr;
+TrackPopupMenuFn g_realTrackPopupMenu = nullptr;
 
 template <typename Fn>
 void StoreRealApi(void* real, Fn& target) noexcept {
@@ -938,6 +944,11 @@ extern "C" void Wrp81SetRealCreateWindowInBand(void* real) noexcept {
 
 void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept {
     StoreRealApi(real, g_realCreateWindowInBandEx);
+}
+
+void Wrp81SetRealTrackPopupMenuApis(void* realEx, void* realPlain) noexcept {
+    StoreRealApi(realEx, g_realTrackPopupMenuEx);
+    StoreRealApi(realPlain, g_realTrackPopupMenu);
 }
 
 void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
@@ -1509,6 +1520,82 @@ extern "C" HWND WINAPI Hooked_CreateWindowInBandEx(DWORD exStyle,
             ARRAYSIZE(line)) != 0) {
         Wrp81LogWideLine(line);
     }
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" size_t WINAPI Wrp81FormatTrackPopupMenuDiagnostic(
+    const Wrp81TrackPopupMenuSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept {
+    if (snapshot == nullptr || out == nullptr || outChars == 0) {
+        return 0;
+    }
+    out[0] = L'\0';
+    const wchar_t* apiName = snapshot->api == 0
+        ? L"TrackPopupMenuEx" : L"TrackPopupMenu";
+    const int written = std::swprintf(out, outChars,
+        L"wrp81: %ls hwnd=0x%llX hmenu=0x%llX itemCount=%d "
+        L"flags=0x%08lX x=%d y=%d ret=%d err=%lu\r\n",
+        apiName,
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(snapshot->hwnd)),
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(snapshot->hmenu)),
+        snapshot->itemCount,
+        static_cast<unsigned long>(snapshot->flags),
+        snapshot->x, snapshot->y, static_cast<int>(snapshot->ret),
+        static_cast<unsigned long>(snapshot->err));
+    if (written <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(written) < outChars
+        ? static_cast<size_t>(written) : outChars - 1;
+}
+
+static void Wrp81LogTrackPopupMenu(int api, HWND hwnd, HMENU hmenu,
+    int itemCount, UINT flags, int x, int y, BOOL result, DWORD err) noexcept {
+    Wrp81TrackPopupMenuSnapshot snapshot = {};
+    snapshot.api = api;
+    snapshot.hwnd = hwnd;
+    snapshot.hmenu = hmenu;
+    snapshot.itemCount = itemCount;
+    snapshot.flags = flags;
+    snapshot.x = x;
+    snapshot.y = y;
+    snapshot.ret = result;
+    snapshot.err = err;
+
+    wchar_t line[512] = {0};
+    if (Wrp81FormatTrackPopupMenuDiagnostic(&snapshot, line,
+            ARRAYSIZE(line)) != 0) {
+        Wrp81LogWideLine(line);
+    }
+}
+
+extern "C" BOOL WINAPI Hooked_TrackPopupMenuEx(HMENU hmenu, UINT flags,
+    int x, int y, HWND hwnd, LPTPMPARAMS params) noexcept {
+    const TrackPopupMenuExFn realTrack = g_realTrackPopupMenuEx;
+    const BOOL result = realTrack != nullptr
+        ? realTrack(hmenu, flags, x, y, hwnd, params)
+        : FALSE;
+    const DWORD callError = GetLastError();
+    const int itemCount = GetMenuItemCount(hmenu);
+    Wrp81LogTrackPopupMenu(0, hwnd, hmenu, itemCount, flags, x, y, result,
+        callError);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" BOOL WINAPI Hooked_TrackPopupMenu(HMENU hmenu, UINT flags,
+    int x, int y, int reserved, HWND hwnd, const RECT* rect) noexcept {
+    const TrackPopupMenuFn realTrack = g_realTrackPopupMenu;
+    const BOOL result = realTrack != nullptr
+        ? realTrack(hmenu, flags, x, y, reserved, hwnd, rect)
+        : FALSE;
+    const DWORD callError = GetLastError();
+    const int itemCount = GetMenuItemCount(hmenu);
+    Wrp81LogTrackPopupMenu(1, hwnd, hmenu, itemCount, flags, x, y, result,
+        callError);
     SetLastError(callError);
     return result;
 }

@@ -414,6 +414,85 @@ extern "C" BOOL Wrp81InstallApplicationFrameIatHook(HMODULE module) noexcept {
     return ok ? TRUE : FALSE;
 }
 
+// ---- user32 TrackPopupMenu / TrackPopupMenuEx log-only IAT hooks ----------
+// State is a bitmask so one wrp81.dll can instrument explorer.exe and a
+// later-loaded twinui module independently: 1=Ex, 2=Plain, 4=installing.
+static volatile LONG g_trackPopupMenuIatHookState = 0;
+static void* g_trackPopupMenuRealEx = nullptr;
+static void* g_trackPopupMenuRealPlain = nullptr;
+
+extern "C" LONG WINAPI Wrp81GetTrackPopupMenuIatHookState() noexcept {
+    return InterlockedCompareExchange(&g_trackPopupMenuIatHookState, 0, 0);
+}
+
+extern "C" void WINAPI Wrp81ResetTrackPopupMenuIatHookState() noexcept {
+    InterlockedExchange(&g_trackPopupMenuIatHookState, 0);
+    g_trackPopupMenuRealEx = nullptr;
+    g_trackPopupMenuRealPlain = nullptr;
+    Wrp81SetRealTrackPopupMenuApis(nullptr, nullptr);
+}
+
+extern "C" BOOL Wrp81InstallTrackPopupMenuIatHook(HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&Wrp81InstallTrackPopupMenuIatHook), &self);
+    if (module == self) {
+        return FALSE;
+    }
+
+    const LONG current =
+        InterlockedCompareExchange(&g_trackPopupMenuIatHookState, 0, 0);
+    if ((current & 4L) != 0) {
+        return FALSE;
+    }
+    InterlockedOr(&g_trackPopupMenuIatHookState, 4L);
+
+    void* const hookEx = reinterpret_cast<void*>(&Hooked_TrackPopupMenuEx);
+    void* const hookPlain = reinterpret_cast<void*>(&Hooked_TrackPopupMenu);
+    void* previousEx = nullptr;
+    void* previousPlain = nullptr;
+    const BOOL patchedEx = PatchImport(module, "USER32.dll",
+        "TrackPopupMenuEx", 0, false, hookEx, &previousEx);
+    const BOOL patchedPlain = PatchImport(module, "USER32.dll",
+        "TrackPopupMenu", 0, false, hookPlain, &previousPlain);
+
+    const bool exInstalled = patchedEx != FALSE && previousEx != nullptr;
+    const bool plainInstalled = patchedPlain != FALSE &&
+        previousPlain != nullptr;
+    if (exInstalled && previousEx != hookEx) {
+        g_trackPopupMenuRealEx = previousEx;
+    }
+    if (plainInstalled && previousPlain != hookPlain) {
+        g_trackPopupMenuRealPlain = previousPlain;
+    }
+    if (exInstalled || plainInstalled) {
+        Wrp81SetRealTrackPopupMenuApis(g_trackPopupMenuRealEx,
+            g_trackPopupMenuRealPlain);
+    } else {
+        Wrp81SetRealTrackPopupMenuApis(nullptr, nullptr);
+    }
+
+    if (exInstalled) {
+        InterlockedOr(&g_trackPopupMenuIatHookState, 1L);
+    }
+    if (plainInstalled) {
+        InterlockedOr(&g_trackPopupMenuIatHookState, 2L);
+    }
+    InterlockedAnd(&g_trackPopupMenuIatHookState, ~4L);
+
+    char line[192] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: TrackPopupMenu IAT hook slots ex=%d plain=%d\r\n",
+        exInstalled ? 1 : 0, plainInstalled ? 1 : 0);
+    Wrp81LogMessage(line);
+    return exInstalled || plainInstalled ? TRUE : FALSE;
+}
+
 // ---- twinui.pcshell.dll FrameWrapper::SetWindowBand vtable slot hook -------
 // Log only. The slot and target RVAs come from the direct-CDB pass recorded in
 // docs/real-target-report.md section 12.21.21. Any mismatch fails closed: the
@@ -3309,9 +3388,11 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
         Wrp81InstallTwinui9C670SubcallProbe(module);
         Wrp81InstallAppFrameBoundaryProbe(module);
         Wrp81InstallFrameWrapperSetWindowBandHook(module);
+        Wrp81InstallTrackPopupMenuIatHook(module);
     } else if (twinuiSystem) {
         Wrp81InstallTwinuiVtable38Probe(module);
         Wrp81InstallTwinui9C670BranchProbe(module);
+        Wrp81InstallTrackPopupMenuIatHook(module);
     } else if (applicationFrame) {
         Wrp81InstallApplicationFrameIatHook(module);
     } else {
@@ -4485,10 +4566,12 @@ extern "C" BOOL InstallWrp81Hooks() {
         Wrp81InstallTwinui9C670SubcallProbe(existingTwinui);
         Wrp81InstallAppFrameBoundaryProbe(existingTwinui);
         Wrp81InstallFrameWrapperSetWindowBandHook(existingTwinui);
+        Wrp81InstallTrackPopupMenuIatHook(existingTwinui);
     }
     HMODULE existingSystemTwinui = GetModuleHandleW(L"twinui.dll");
     if (existingSystemTwinui != nullptr) {
         Wrp81InstallTwinuiVtable38Probe(existingSystemTwinui);
+        Wrp81InstallTrackPopupMenuIatHook(existingSystemTwinui);
     }
     HMODULE existingApplicationFrame = GetModuleHandleW(L"applicationframe.dll");
     if (existingApplicationFrame != nullptr) {
@@ -4669,6 +4752,7 @@ extern "C" BOOL InstallWrp81Hooks() {
         realCreateWindowInBand, realDestroyWindow, realPostMessageW,
         realSendMessageW, realSendMessageTimeoutW, realCallWindowProcW,
         realDispatchMessageW);
+    Wrp81InstallTrackPopupMenuIatHook(host);
 
     // Diagnostic/fallback for NotifyIconOverflowWindow WM_CREATE (FUN_14004d210):
     // resource 0x358 ("Customize...") may be missing when explorer.exe.mui is absent.

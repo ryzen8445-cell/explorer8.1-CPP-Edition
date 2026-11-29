@@ -344,6 +344,42 @@ extern "C" HWND WINAPI Hooked_CreateWindowInBandEx(DWORD exStyle,
     HINSTANCE instance, void* param, DWORD band) noexcept;
 void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept;
 
+// Read-only snapshot consumed by the TrackPopupMenu IAT hook log formatter.
+// api is 0 for TrackPopupMenuEx and 1 for TrackPopupMenu. Fixed offsets keep
+// the test contract and DLL ABI identical.
+struct Wrp81TrackPopupMenuSnapshot {
+    int api;
+    HWND hwnd;
+    HMENU hmenu;
+    int itemCount;
+    DWORD flags;
+    int x;
+    int y;
+    BOOL ret;
+    DWORD err;
+};
+
+static_assert(sizeof(ULONG_PTR) == 8,
+    "TrackPopupMenu IAT snapshot is x64-only");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, api) == 0, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, hwnd) == 8, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, hmenu) == 16, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, itemCount) == 24, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, flags) == 28, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, x) == 32, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, y) == 36, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, ret) == 40, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, err) == 44, "layout");
+
+extern "C" size_t WINAPI Wrp81FormatTrackPopupMenuDiagnostic(
+    const Wrp81TrackPopupMenuSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept;
+extern "C" BOOL WINAPI Hooked_TrackPopupMenuEx(HMENU hmenu, UINT flags,
+    int x, int y, HWND hwnd, LPTPMPARAMS params) noexcept;
+extern "C" BOOL WINAPI Hooked_TrackPopupMenu(HMENU hmenu, UINT flags,
+    int x, int y, int reserved, HWND hwnd, const RECT* rect) noexcept;
+void Wrp81SetRealTrackPopupMenuApis(void* realEx, void* realPlain) noexcept;
+
 // Read-only snapshot consumed by the FrameWrapper::SetWindowBand log formatter.
 // Fixed offsets keep the test contract and DLL ABI identical.
 struct Wrp81FrameWrapperSetWindowBandSnapshot {
