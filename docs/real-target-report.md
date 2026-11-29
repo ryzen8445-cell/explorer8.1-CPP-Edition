@@ -15241,3 +15241,189 @@ DIFF_CHECK_OUTPUT=
 ```
 
 OBSERVED: the final documentation-only state has exactly the two intended modified files, one section `12.21.17`, one ledger entry `208`, zero MSVC linker-comment pragmas, zero standalone placeholder tokens, unchanged guard and artifact hashes, and `git diff --check` exit `0` with empty output.
+#### 12.21.18 Log-only ApplicationFrame CreateWindowInBandEx IAT diagnostic and one-run capture failure (2026-11-29)
+
+Scope: authorized log-only diagnostic pass for `ApplicationFrame.dll!CreateWindowInBandEx`. The implementation patches only the pinned `USER32.dll!CreateWindowInBandEx` IAT slot at RVA `0x6AE08`, forwards every argument and the returned `HWND` unchanged, captures `GetLastError()` immediately after the real call, restores that same error after logging, and never retries, synthesizes a window, mutates window state, changes an HRESULT/COM identity, or installs a targeted fix. Approved spec: `docs/superpowers/specs/2026-11-29-applicationframe-iatex-hook-design.md`; plan: `docs/superpowers/plans/2026-11-29-applicationframe-iatex-hook.md`; SDD ledger: `.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\progress.md`. No Windows 8.1 shell success is claimed.
+
+**TDD RED exact command and observed output.** Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FAIL: missing ApplicationFrame IAT hook exports
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=1
+```
+
+**TDD GREEN exact command and observed output.** Exact command:
+
+```text
+tools\test_applicationframe_iat_hook.exe
+```
+
+Exact observed output:
+
+```text
+FORMATTER_LENGTH=301
+DISCOVERED_RVA=0x000000000006ae08
+INSTALL first=1 state=1 slot=00007ff921302130 expected_hook_inside=1
+FORWARD hwnd=0000000000001234 err=5 calls=1
+INSTALL bad=0 state=3 slot=00007ff718e514d0 unchanged=1
+APPLICATIONFRAME_IAT_HOOK_TEST_EXIT=0
+```
+
+OBSERVED: the synthetic x64 PE fixture placed `CreateWindowInBandEx` at IAT RVA `0x6AE08`; `Wrp81FindApplicationFrameIatSlotRva` discovered `0x000000000006ae08`; install state became `1` only after the slot was patched with the wrp81 hook; the hook forwarded all 13 arguments unchanged, returned the same fake `HWND`, preserved `ERROR_ACCESS_DENIED` (`err=5`), and called the real function exactly once; a name mismatch returned `FALSE`, state `3`, and left the slot unchanged. `make tests` exited `0`.
+
+**Payload build exact command and observed output.** Exact command, run with `C:\Users\Ryzen\Desktop\w64devkit\bin` prepended to `PATH`:
+
+```text
+make -o settingsyncpolicy.def -o settingsyncpolicy.dll sandbox-payload
+```
+
+Exact observed output of the successful attempt:
+
+```text
+cmd /c if not exist dist mkdir dist
+cmd /c copy /Y explorer_wrp.exe dist\\explorer_wrp.exe
+        1 file(s) copied.
+cmd /c copy /Y explorer_wrp.exe dist\\explorer.exe
+        1 file(s) copied.
+cmd /c type nul > dist\\explorer.exe.local
+cmd /c copy /Y wrp81.dll dist\\wrp81.dll
+        1 file(s) copied.
+cmd /c copy /Y settingsyncpolicy.dll dist\\settingsyncpolicy.dll
+        1 file(s) copied.
+cmd /c if not exist sandbox\\payload mkdir sandbox\\payload
+cmd /c del /Q sandbox\\payload\\*.* 2>NUL
+cmd /c copy /Y dist\\explorer.exe sandbox\\payload\\explorer.exe
+        1 file(s) copied.
+cmd /c copy /Y dist\\wrp81.dll sandbox\\payload\\wrp81.dll
+        1 file(s) copied.
+cmd /c copy /Y dist\\settingsyncpolicy.dll sandbox\\payload\\settingsyncpolicy.dll
+        1 file(s) copied.
+cmd /c copy /Y sandbox\\run_wrp81_sandbox.ps1 sandbox\\payload\\run_wrp81_sandbox.ps1
+        1 file(s) copied.
+BUILD_EXIT=0
+```
+
+Exact payload hashes after that build:
+
+```text
+sandbox\payload\wrp81.dll SHA256=D51723701E4F8F0BEE928DE830FF9DE6BDE490209329C4AB84DC55979D37E1F0
+sandbox\payload\explorer.exe SHA256=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030
+sandbox\payload\settingsyncpolicy.dll SHA256=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B
+```
+
+Ruling: GNU Make's `sh` recipe shell consumed single backslashes before `cmd /c`; native executables were normalized to `./tools/...` and CMD path arguments were doubled so `sh` passes one Windows separator to CMD. The locked compiler, linker flags, toolchain, and exact `make` command were unchanged.
+
+**One authorized Sandbox launch.** Prior evidence was archived to `sandbox\output\prior_2026-11-29T184500Z` before the guard was cleared. Exact wrapper command launched once:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\.superpowers\sdd\2026-11-29-applicationframe-iatex-hook\task5-run-once.ps1
+```
+
+Exact observed output before the wrapper was terminated:
+
+```text
+GUARD_BEFORE_LAUNCH=SANDBOX_RUN_ONCE=1 AT=2026-11-29T08:40:14.9021053+00:00
+GUARD_REMOVED=1
+GUARD_ABSENT=1
+PRELAUNCH_UTC=2026-11-29T18:05:36.9704423+00:00
+HARNESS_COMMAND=powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1
+HARNESS_INVOCATION_COUNT=1
+HOST_SANDBOX_EXE=C:\Windows\System32\WindowsSandbox.exe
+HOST_WSB=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\wrp81_sandbox.wsb
+SANDBOX_LAUNCH_PID=22976
+```
+
+The harness tool then reported:
+
+```text
+Command timed out after 120 seconds. If it needs longer and isn't waiting for input, rerun with a larger timeout.
+Exit code: 143 (SIGTERM)
+```
+
+No rerun was attempted. Exact state inspection after termination:
+
+```text
+NOW_UTC=2026-11-29T18:07:45.3166549+00:00
+GUARD_EXISTS=True
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:05:37.1294459+00:00
+RESULT_FILE_EXISTS=False
+SUMMARY_RUN_COMPLETE=0
+PID=22976 NOT_RUNNING
+WINDOWS_SANDBOX_PROCESSES=
+HOST_EXPLORER_PIDS=
+PID=6328 START=2026-11-29T15:19:19.0569307+00:00 PATH=C:\Windows\Explorer.EXE
+PID=11300 START=2026-11-29T15:19:31.6202515+00:00 PATH=C:\Windows\Explorer.EXE
+```
+
+Host launch log tail observed after termination:
+
+```text
+HOST_CDB_LAUNCH_BEGIN
+HOST_LAUNCH_AT=2026-11-29T18:05:37.1104439+00:00
+HOST_USER=Ryzen
+HOST_SANDBOX_EXE=C:\Windows\System32\WindowsSandbox.exe
+HOST_WSB=C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\wrp81_sandbox.wsb
+SANDBOX_LAUNCH_PID=22976
+```
+
+The guard was then restored manually. Exact observed output:
+
+```text
+GUARD_BEFORE_FINAL_RESTORE=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:05:37.1294459+00:00
+GUARD_AFTER_FINAL_RESTORE=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+GUARD_BYTES=60
+WINDOWS_SANDBOX_PROCESS_COUNT=0
+HOST_LOG_LAUNCH_LINE_COUNT=1
+```
+
+**Guard recheck without launching again.** Exact command:
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\Ryzen\.local\share\opencode\worktree\e82960\windbg-dump-capture\sandbox\run_sandbox_with_cdb.ps1
+```
+
+Exact observed output:
+
+```text
+RUN_ALREADY_PERFORMED=1
+PRIOR_RUN_MARKER=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+HOST_LAUNCH_ABORTED=1
+GUARD_RECHECK_EXIT=1
+```
+
+**Captured runtime fields.** Exact state command output:
+
+```text
+STATE_BEGIN
+GUARD=SANDBOX_RUN_ONCE=1 AT=2026-11-29T18:07:55.1982791+00:00
+WRP81_LOG_EXISTS=False
+SUMMARY_EXISTS=False
+CDB_ANALYSIS_COUNT=0
+DUMP_COUNT=0
+ARCHIVED_PRIOR_DUMP_SHA256=72DCFF882D95C7A9F3888EA0CE6A3D1BE2BE48F7CF45F3E67010F830335DA3D8
+ARCHIVED_PRIOR_LOG_SHA256=8347E0A3A473246F42C8C6C485F05C3186FDB8F5857F7891B2D5E70570AE1332
+ARCHIVED_PRIOR_ANALYSIS_SHA256=9F4580A6B51C64BCF39576CD80A70A632DBE4A692F6244FF1559E8E3302B68CC
+HOST_LOG_LAUNCH_LINE_COUNT=1
+WINDOWS_SANDBOX_PROCESS_COUNT=0
+STATE_END
+```
+
+There is no new dump path or SHA-256. There are no `CreateWindowInBandEx` lines to extract because `sandbox\output\wrp81.log` is absent. Runtime field status:
+
+| Field | Result |
+| --- | --- |
+| Live install state succeeded | UNKNOWN — no live log was captured |
+| Live RVA pin matched `0x6AE08` | UNKNOWN — offline PE import and synthetic test observed `0x6AE08`, but live process was not logged |
+| Live class / window name | UNKNOWN |
+| Live band / style / ex-style / geometry | UNKNOWN |
+| Live `tid` and `Wrp81AppFrameScopeActive()` scope `0` | UNKNOWN |
+| Live returned `HWND` | UNKNOWN |
+| Live `GetLastError()` | UNKNOWN |
+
+OBSERVED: exactly one Sandbox launch was recorded (`SANDBOX_LAUNCH_PID=22976`), the archived prior dump/log/analysis hashes are unchanged, the guard blocks a second launch, and no host Explorer launch or Windows Sandbox process remained. INFERENCE: the wrapper's 120-second tool deadline terminated the host harness before it could observe `RUN_COMPLETE=1` or run the analyzer, so the one authorized pass yielded no trace or dump. UNKNOWN: every live `CreateWindowInBandEx` argument, result, error, thread, scope, and hook-install outcome. No fix was implemented and no Windows 8.1 shell success is claimed.

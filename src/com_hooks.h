@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <atomic>
+#include <cstddef>
 #include <type_traits>
 
 // w64devkit's objbase.h provides IClassFactory : public IUnknown with virtual
@@ -289,6 +290,59 @@ extern "C" void Wrp81SetRealCreateWindowInBand(void* real) noexcept;
 extern "C" void Wrp81AppFrameScopeEnter() noexcept;
 extern "C" void Wrp81AppFrameScopeLeave() noexcept;
 extern "C" BOOL Wrp81AppFrameScopeActive() noexcept;
+
+// Read-only snapshot consumed by the ApplicationFrame CreateWindowInBandEx log
+// formatter. The fixed offsets keep the test contract and DLL ABI identical.
+struct Wrp81ApplicationFrameIatSnapshot {
+    ULONG tid;
+    int scope;
+    const wchar_t* className;
+    const wchar_t* windowName;
+    DWORD band;
+    DWORD style;
+    DWORD exStyle;
+    int x;
+    int y;
+    int width;
+    int height;
+    HWND hwnd;
+    HWND parent;
+    HMENU menu;
+    HINSTANCE instance;
+    void* param;
+    DWORD err;
+    ULONG_PTR slotRva;
+};
+
+static_assert(sizeof(ULONG_PTR) == 8,
+    "ApplicationFrame IAT snapshot is x64-only");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, tid) == 0, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, scope) == 4, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, className) == 8, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, windowName) == 16, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, band) == 24, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, style) == 28, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, exStyle) == 32, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, x) == 36, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, y) == 40, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, width) == 44, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, height) == 48, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, hwnd) == 56, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, parent) == 64, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, menu) == 72, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, instance) == 80, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, param) == 88, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, err) == 96, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, slotRva) == 104, "layout");
+
+extern "C" size_t WINAPI Wrp81FormatApplicationFrameIatDiagnostic(
+    const Wrp81ApplicationFrameIatSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept;
+extern "C" HWND WINAPI Hooked_CreateWindowInBandEx(DWORD exStyle,
+    const wchar_t* className, const wchar_t* windowName, DWORD style,
+    int x, int y, int width, int height, HWND parent, HMENU menu,
+    HINSTANCE instance, void* param, DWORD band) noexcept;
+void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept;
 
 extern "C" void WINAPI Wrp81RecordClassAtom(ATOM atom,
     const wchar_t* name) noexcept;

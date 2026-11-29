@@ -780,6 +780,9 @@ using SetWindowLongPtrFn = LONG_PTR(WINAPI*)(HWND, int, LONG_PTR);
 using CreateWindowInBandFn = HWND(WINAPI*)(DWORD, const wchar_t*,
     const wchar_t*, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE,
     void*, DWORD);
+using CreateWindowInBandExFn = HWND(WINAPI*)(DWORD, const wchar_t*,
+    const wchar_t*, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE,
+    void*, DWORD);
 using DestroyWindowFn = BOOL(WINAPI*)(HWND);
 using PostMessageFn = BOOL(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
 using SendMessageFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
@@ -801,6 +804,7 @@ RegisterClassFn g_realRegisterClassW = nullptr;
 DefWindowProcFn g_realDefWindowProcW = nullptr;
 SetWindowLongPtrFn g_realSetWindowLongPtrW = nullptr;
 CreateWindowInBandFn g_realCreateWindowInBand = nullptr;
+CreateWindowInBandExFn g_realCreateWindowInBandEx = nullptr;
 
 // Class atoms returned by RegisterClassExW live in the window-station atom
 // table; GetAtomNameW can return 0 for them. Remember successful registrations
@@ -926,6 +930,10 @@ void Wrp81SetRealLoadStringW(void* real) noexcept {
 
 extern "C" void Wrp81SetRealCreateWindowInBand(void* real) noexcept {
     StoreRealApi(real, g_realCreateWindowInBand);
+}
+
+void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept {
+    StoreRealApi(real, g_realCreateWindowInBandEx);
 }
 
 void Wrp81SetRealShellGuardApis(void* getShellWindow, void* findWindowW,
@@ -1406,6 +1414,93 @@ extern "C" HWND WINAPI Hooked_CreateWindowInBand(DWORD exStyle,
     }
     SetLastError(finalError);
     return finalResult;
+}
+
+extern "C" size_t WINAPI Wrp81FormatApplicationFrameIatDiagnostic(
+    const Wrp81ApplicationFrameIatSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept {
+    if (snapshot == nullptr || out == nullptr || outChars == 0) {
+        return 0;
+    }
+    out[0] = L'\0';
+
+    wchar_t atomName[64] = {0};
+    const wchar_t* shownClass = L"(null)";
+    if (snapshot->className != nullptr) {
+        if (IS_INTRESOURCE(snapshot->className)) {
+            const ATOM atom = static_cast<ATOM>(
+                reinterpret_cast<ULONG_PTR>(snapshot->className));
+            std::swprintf(atomName, ARRAYSIZE(atomName), L"atom=%u",
+                static_cast<unsigned int>(atom));
+            shownClass = atomName;
+        } else {
+            shownClass = snapshot->className;
+        }
+    }
+    const wchar_t* shownName = snapshot->windowName != nullptr
+        ? snapshot->windowName : L"(null)";
+
+    const int written = std::swprintf(out, outChars,
+        L"wrp81: ApplicationFrame CreateWindowInBandEx tid=%lu scope=%d "
+        L"class=%ls name=%ls band=%lu style=0x%08lX ex=0x%08lX "
+        L"x=%d y=%d w=%d h=%d parent=%p menu=%p instance=%p lpParam=%p "
+        L"-> %p err=%lu rva=0x%llX\r\n",
+        static_cast<unsigned long>(snapshot->tid), snapshot->scope,
+        shownClass, shownName, static_cast<unsigned long>(snapshot->band),
+        static_cast<unsigned long>(snapshot->style),
+        static_cast<unsigned long>(snapshot->exStyle),
+        snapshot->x, snapshot->y, snapshot->width, snapshot->height,
+        reinterpret_cast<void*>(snapshot->parent),
+        reinterpret_cast<void*>(snapshot->menu),
+        reinterpret_cast<void*>(snapshot->instance), snapshot->param,
+        reinterpret_cast<void*>(snapshot->hwnd),
+        static_cast<unsigned long>(snapshot->err),
+        static_cast<unsigned long long>(snapshot->slotRva));
+    if (written <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(written) < outChars
+        ? static_cast<size_t>(written) : outChars - 1;
+}
+
+extern "C" HWND WINAPI Hooked_CreateWindowInBandEx(DWORD exStyle,
+    const wchar_t* className, const wchar_t* windowName, DWORD style,
+    int x, int y, int width, int height, HWND parent, HMENU menu,
+    HINSTANCE instance, void* param, DWORD band) noexcept {
+    const CreateWindowInBandExFn realCreate = g_realCreateWindowInBandEx;
+    const HWND result = realCreate != nullptr
+        ? realCreate(exStyle, className, windowName, style,
+            x, y, width, height, parent, menu, instance, param, band)
+        : nullptr;
+    const DWORD callError = GetLastError();
+
+    Wrp81ApplicationFrameIatSnapshot snapshot = {};
+    snapshot.tid = static_cast<ULONG>(GetCurrentThreadId());
+    snapshot.scope = Wrp81AppFrameScopeActive() ? 1 : 0;
+    snapshot.className = className;
+    snapshot.windowName = windowName;
+    snapshot.band = band;
+    snapshot.style = style;
+    snapshot.exStyle = exStyle;
+    snapshot.x = x;
+    snapshot.y = y;
+    snapshot.width = width;
+    snapshot.height = height;
+    snapshot.hwnd = result;
+    snapshot.parent = parent;
+    snapshot.menu = menu;
+    snapshot.instance = instance;
+    snapshot.param = param;
+    snapshot.err = callError;
+    snapshot.slotRva = 0x6AE08;
+
+    wchar_t line[1024] = {0};
+    if (Wrp81FormatApplicationFrameIatDiagnostic(&snapshot, line,
+            ARRAYSIZE(line)) != 0) {
+        Wrp81LogWideLine(line);
+    }
+    SetLastError(callError);
+    return result;
 }
 
 extern "C" BOOL WINAPI Hooked_DestroyWindow(HWND window) noexcept {

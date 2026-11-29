@@ -98,3 +98,8 @@ EXPORTS
     Wrp81GetAppFrameBoundaryProbeState
     Wrp81ResetAppFrameBoundaryProbeState
     Wrp81InstallAppFrameBoundaryProbe
+    Wrp81FormatApplicationFrameIatDiagnostic
+    Wrp81FindApplicationFrameIatSlotRva
+    Wrp81GetApplicationFrameIatHookState
+    Wrp81ResetApplicationFrameIatHookState
+    Wrp81InstallApplicationFrameIatHook

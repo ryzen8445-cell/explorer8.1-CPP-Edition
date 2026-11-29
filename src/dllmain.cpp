@@ -303,6 +303,113 @@ BOOL PatchImport(HMODULE module, const char* dllName, const char* functionName,
     return FALSE;
 }
 
+// Read-only locator for the pinned ApplicationFrame import slot. The unit test
+// builds a synthetic PE with this exact RVA; the real module was observed with
+// the same slot during offline dump analysis.
+extern "C" ULONG_PTR WINAPI Wrp81FindApplicationFrameIatSlotRva(
+    HMODULE module) noexcept {
+    if (module == nullptr) {
+        return 0;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr) {
+        return 0;
+    }
+    IMAGE_DATA_DIRECTORY* directory =
+        &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (directory->VirtualAddress == 0 || directory->Size == 0) {
+        return 0;
+    }
+
+    auto* base = reinterpret_cast<BYTE*>(module);
+    auto* descriptor = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
+        base + directory->VirtualAddress);
+    for (; descriptor->Name != 0; ++descriptor) {
+        const char* importedDll =
+            reinterpret_cast<const char*>(base + descriptor->Name);
+        if (_stricmp(importedDll, "USER32.dll") != 0 ||
+            descriptor->OriginalFirstThunk == 0 ||
+            descriptor->FirstThunk == 0) {
+            continue;
+        }
+        auto* lookup = reinterpret_cast<IMAGE_THUNK_DATA*>(
+            base + descriptor->OriginalFirstThunk);
+        for (; lookup->u1.AddressOfData != 0; ++lookup) {
+            if ((lookup->u1.Ordinal & IMAGE_ORDINAL_FLAG) != 0) {
+                continue;
+            }
+            auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
+                base + lookup->u1.AddressOfData);
+            if (std::strcmp(byName->Name, "CreateWindowInBandEx") == 0) {
+                return descriptor->FirstThunk;
+            }
+        }
+    }
+    return 0;
+}
+
+static volatile LONG g_appFrameIatHookState = 0;
+
+extern "C" LONG WINAPI Wrp81GetApplicationFrameIatHookState() noexcept {
+    return InterlockedCompareExchange(&g_appFrameIatHookState, 0, 0);
+}
+
+extern "C" void WINAPI Wrp81ResetApplicationFrameIatHookState() noexcept {
+    InterlockedExchange(&g_appFrameIatHookState, 0);
+}
+
+extern "C" BOOL Wrp81InstallApplicationFrameIatHook(HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&Wrp81InstallApplicationFrameIatHook), &self);
+    if (module == self) {
+        return FALSE;
+    }
+
+    const LONG prior =
+        InterlockedCompareExchange(&g_appFrameIatHookState, 2, 0);
+    if (prior != 0) {
+        return prior == 1 ? TRUE : FALSE;
+    }
+
+    const ULONG_PTR slotRva = Wrp81FindApplicationFrameIatSlotRva(module);
+    void* const hook = reinterpret_cast<void*>(&Hooked_CreateWindowInBandEx);
+    void* previous = nullptr;
+    BOOL ok = FALSE;
+    if (slotRva != 0x6AE08) {
+        char line[192] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: ApplicationFrame CreateWindowInBandEx IAT hook FAILED "
+            "rva=0x%llX expected=0x6AE08\r\n",
+            static_cast<unsigned long long>(slotRva));
+        Wrp81LogMessage(line);
+    } else {
+        ok = PatchImport(module, "USER32.dll", "CreateWindowInBandEx", 0,
+            false, hook, &previous);
+        const BOOL previousIsSelf = ok && previous == hook;
+        if (ok && previous != nullptr && !previousIsSelf) {
+            Wrp81SetRealApplicationFrameCreateWindowInBandEx(previous);
+        } else {
+            ok = FALSE;
+        }
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: ApplicationFrame CreateWindowInBandEx IAT hook %s "
+            "rva=0x%llX real=%p\r\n",
+            ok ? "installed" : "FAILED",
+            static_cast<unsigned long long>(slotRva), previous);
+        Wrp81LogMessage(line);
+    }
+
+    InterlockedExchange(&g_appFrameIatHookState, ok ? 1 : 3);
+    return ok ? TRUE : FALSE;
+}
+
 // ---- Diagnostic RaiseFailFastException capture -----------------------------
 // Read-only/log-and-forward only. The hook records the exact EXCEPTION_RECORD,
 // flushes the log, then calls the original function with the same arguments.
@@ -2861,6 +2968,11 @@ static bool Wrp81IsServiceProviderBaseName(
         L"windows.immersiveshell.serviceprovider.dll");
 }
 
+static bool Wrp81IsApplicationFrameBaseName(
+    const Wrp81UnicodeString* name) noexcept {
+    return Wrp81BaseNameEquals(name, L"applicationframe.dll");
+}
+
 static volatile LONG g_twinuiShimState = 0;
 static PVOID g_twinuiNotificationCookie = nullptr;
 
@@ -3007,13 +3119,17 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
     const bool twinuiSystem = Wrp81IsTwinuiSystemBaseName(data->BaseDllName);
     const bool serviceProvider =
         Wrp81IsServiceProviderBaseName(data->BaseDllName);
-    if (!twinui && !twinuiSystem && !serviceProvider) {
+    const bool applicationFrame =
+        Wrp81IsApplicationFrameBaseName(data->BaseDllName);
+    if (!twinui && !twinuiSystem && !serviceProvider && !applicationFrame) {
         return;
     }
     if (twinui) {
         Wrp81LogMessage("wrp81: loader notification twinui.pcshell.dll\r\n");
     } else if (twinuiSystem) {
         Wrp81LogMessage("wrp81: loader notification twinui.dll\r\n");
+    } else if (applicationFrame) {
+        Wrp81LogMessage("wrp81: loader notification applicationframe.dll\r\n");
     } else {
         Wrp81LogMessage(
             "wrp81: loader notification windows.immersiveshell.serviceprovider.dll\r\n");
@@ -3029,6 +3145,8 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
     } else if (twinuiSystem) {
         Wrp81InstallTwinuiVtable38Probe(module);
         Wrp81InstallTwinui9C670BranchProbe(module);
+    } else if (applicationFrame) {
+        Wrp81InstallApplicationFrameIatHook(module);
     } else {
         Wrp81InstallServiceProviderHooks(module);
         Wrp81InstallServiceProviderProbe(module);
@@ -4203,6 +4321,10 @@ extern "C" BOOL InstallWrp81Hooks() {
     HMODULE existingSystemTwinui = GetModuleHandleW(L"twinui.dll");
     if (existingSystemTwinui != nullptr) {
         Wrp81InstallTwinuiVtable38Probe(existingSystemTwinui);
+    }
+    HMODULE existingApplicationFrame = GetModuleHandleW(L"applicationframe.dll");
+    if (existingApplicationFrame != nullptr) {
+        Wrp81InstallApplicationFrameIatHook(existingApplicationFrame);
     }
 
     void* previous = nullptr;
