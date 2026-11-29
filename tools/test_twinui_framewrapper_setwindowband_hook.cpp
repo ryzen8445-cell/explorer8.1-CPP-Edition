@@ -91,6 +91,8 @@ struct ForwardedCall {
 };
 
 ForwardedCall g_forwarded = {};
+LONG g_fakeHr = kExpectedHr;
+DWORD g_fakeLastError = ERROR_ACCESS_DENIED;
 
 LONG WINAPI FakeSetWindowBand(ULONG_PTR thisPtr, DWORD band, ULONG_PTR arg3,
     ULONG_PTR arg4)
@@ -100,8 +102,8 @@ LONG WINAPI FakeSetWindowBand(ULONG_PTR thisPtr, DWORD band, ULONG_PTR arg3,
     g_forwarded.band = band;
     g_forwarded.arg3 = arg3;
     g_forwarded.arg4 = arg4;
-    SetLastError(ERROR_ACCESS_DENIED);
-    return kExpectedHr;
+    SetLastError(g_fakeLastError);
+    return g_fakeHr;
 }
 
 int Fail(const char* what)
@@ -413,7 +415,7 @@ int main()
     std::snprintf(expectedThis, sizeof(expectedThis), "this=0x%llX",
         static_cast<unsigned long long>(fakeThis));
     const LONG_PTR logStart = LogSize();
-    const LONG forwardedHr = hookedSetWindowBand(fakeThis, 3, fakeArg3, fakeArg4);
+    const LONG forwardedHr = hookedSetWindowBand(fakeThis, 2, fakeArg3, fakeArg4);
     const DWORD forwardedError = GetLastError();
     std::printf("FORWARD hr=0x%08lX err=%lu calls=%lu\n",
         static_cast<unsigned long>(forwardedHr),
@@ -423,7 +425,7 @@ int main()
         forwardedError != ERROR_ACCESS_DENIED || g_forwarded.count != 1) {
         return Fail("hook changed forwarded HRESULT/error or forwarder count");
     }
-    if (g_forwarded.thisPtr != fakeThis || g_forwarded.band != 3 ||
+    if (g_forwarded.thisPtr != fakeThis || g_forwarded.band != 2 ||
         g_forwarded.arg3 != fakeArg3 || g_forwarded.arg4 != fakeArg4) {
         return Fail("hook changed forwarded arguments");
     }
@@ -438,6 +440,89 @@ int main()
         !LogContainsSince(logStart, "targetRva=0x1B5930")) {
         return Fail("hook log omitted required SetWindowBand fields");
     }
+
+    // Case A: observed failure mode - E_ACCESSDENIED on band==3 is overridden to
+    // S_OK for compatibility, but the log preserves original hr/err and records
+    // the override.
+    g_forwarded = {};
+    g_fakeHr = static_cast<LONG>(0x80070005U);
+    g_fakeLastError = ERROR_ACCESS_DENIED;
+    SetLastError(0xDEAD);
+    {
+        const LONG_PTR ovStart = LogSize();
+        const LONG ovHr = hookedSetWindowBand(fakeThis, 3, fakeArg3, fakeArg4);
+        const DWORD ovLastErr = GetLastError();
+        std::printf("OVERRIDE_A hr=0x%08lX err=%lu calls=%lu\n",
+            static_cast<unsigned long>(ovHr),
+            static_cast<unsigned long>(ovLastErr),
+            static_cast<unsigned long>(g_forwarded.count));
+        if (ovHr != S_OK || ovLastErr != ERROR_ACCESS_DENIED ||
+            g_forwarded.count != 1 || g_forwarded.band != 3) {
+            return Fail("Case A: band==3 E_ACCESSDENIED was not overridden to S_OK");
+        }
+        if (!LogContainsSince(ovStart, "OVERRIDE") ||
+            !LogContainsSince(ovStart, "band=3") ||
+            !LogContainsSince(ovStart, "hr=0x80070005") ||
+            !LogContainsSince(ovStart, "err=5") ||
+            !LogContainsSince(ovStart, "returned=S_OK")) {
+            return Fail("Case A: override log missing expected fields");
+        }
+    }
+
+    // Case B: same HRESULT on a different band must NOT be overridden.
+    g_forwarded = {};
+    g_fakeHr = static_cast<LONG>(0x80070005U);
+    g_fakeLastError = ERROR_ACCESS_DENIED;
+    SetLastError(0xBEEF);
+    {
+        const LONG_PTR ovStart = LogSize();
+        const LONG ovHr = hookedSetWindowBand(fakeThis, 2, fakeArg3, fakeArg4);
+        const DWORD ovLastErr = GetLastError();
+        std::printf("OVERRIDE_B hr=0x%08lX err=%lu calls=%lu\n",
+            static_cast<unsigned long>(ovHr),
+            static_cast<unsigned long>(ovLastErr),
+            static_cast<unsigned long>(g_forwarded.count));
+        if (ovHr != static_cast<LONG>(0x80070005U) ||
+            ovLastErr != ERROR_ACCESS_DENIED || g_forwarded.count != 1 ||
+            g_forwarded.band != 2) {
+            return Fail("Case B: E_ACCESSDENIED on band!=3 was incorrectly overridden");
+        }
+        if (LogContainsSince(ovStart, "OVERRIDE") ||
+            !LogContainsSince(ovStart, "band=2") ||
+            !LogContainsSince(ovStart, "hr=0x80070005")) {
+            return Fail("Case B: unexpected override or missing log fields");
+        }
+    }
+
+    // Case C: different HRESULT on band==3 must NOT be overridden.
+    g_forwarded = {};
+    g_fakeHr = static_cast<LONG>(0x80004005U); // E_FAIL
+    g_fakeLastError = ERROR_INVALID_PARAMETER;
+    SetLastError(0xCAFE);
+    {
+        const LONG_PTR ovStart = LogSize();
+        const LONG ovHr = hookedSetWindowBand(fakeThis, 3, fakeArg3, fakeArg4);
+        const DWORD ovLastErr = GetLastError();
+        std::printf("OVERRIDE_C hr=0x%08lX err=%lu calls=%lu\n",
+            static_cast<unsigned long>(ovHr),
+            static_cast<unsigned long>(ovLastErr),
+            static_cast<unsigned long>(g_forwarded.count));
+        if (ovHr != static_cast<LONG>(0x80004005U) ||
+            ovLastErr != ERROR_INVALID_PARAMETER || g_forwarded.count != 1 ||
+            g_forwarded.band != 3) {
+            return Fail("Case C: non-E_ACCESSDENIED hr was incorrectly overridden");
+        }
+        if (LogContainsSince(ovStart, "OVERRIDE") ||
+            !LogContainsSince(ovStart, "band=3") ||
+            !LogContainsSince(ovStart, "hr=0x80004005")) {
+            return Fail("Case C: unexpected override or missing log fields");
+        }
+    }
+
+    // Restore default fake behavior for any remaining checks.
+    g_fakeHr = kExpectedHr;
+    g_fakeLastError = ERROR_ACCESS_DENIED;
+    g_forwarded = {};
 
     if (!WriteSlot(slot, originalSlot)) {
         return Fail("restore fixture slot before wrong-RVA test");

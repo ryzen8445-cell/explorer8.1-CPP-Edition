@@ -1572,6 +1572,31 @@ extern "C" LONG WINAPI Hooked_FrameWrapperSetWindowBand(
             ARRAYSIZE(line)) != 0) {
         Wrp81LogWideLine(line);
     }
+
+    // Narrow compat shim: observed Sandbox crash path fails SetWindowBand with
+    // E_ACCESSDENIED on band==3, causing TouchKeyboardExperienceManager
+    // InitializeViewInfoIfNeeded to FailFast_Hr (0xB07). Override only this
+    // exact case to S_OK, preserving original hr/err in diagnostics and the
+    // original GetLastError.
+    if (hr == static_cast<LONG>(0x80070005U) && band == 3) {
+        wchar_t ovLine[1024] = {0};
+        const int ovWritten = std::swprintf(ovLine, ARRAYSIZE(ovLine),
+            L"wrp81: OVERRIDE FrameWrapper SetWindowBand tid=%lu "
+            L"this=0x%llX band=%lu hwnd=0x%llX hr=0x%08lX err=%lu "
+            L"returned=S_OK\r\n",
+            static_cast<unsigned long>(snapshot.tid),
+            static_cast<unsigned long long>(snapshot.thisPtr),
+            static_cast<unsigned long>(snapshot.band),
+            static_cast<unsigned long long>(snapshot.hwnd),
+            static_cast<unsigned long>(snapshot.hr),
+            static_cast<unsigned long>(snapshot.err));
+        if (ovWritten > 0) {
+            Wrp81LogWideLine(ovLine);
+        }
+        SetLastError(callError);
+        return S_OK;
+    }
+
     SetLastError(callError);
     return hr;
 }
