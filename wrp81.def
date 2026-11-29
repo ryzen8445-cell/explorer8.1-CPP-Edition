@@ -91,3 +91,10 @@ EXPORTS
     Wrp81BuildTwinui9C670SubcallNearStub
     Wrp81GetTwinui9C670SubcallProbeState
     Wrp81InstallTwinui9C670SubcallProbe
+    Wrp81FormatAppFrameBoundaryDiagnostic
+    Wrp81BuildAppFrameIndirect6Patch
+    Wrp81BuildAppFrameDirect5Patch
+    Wrp81BuildAppFrameNearStub
+    Wrp81GetAppFrameBoundaryProbeState
+    Wrp81ResetAppFrameBoundaryProbeState
+    Wrp81InstallAppFrameBoundaryProbe

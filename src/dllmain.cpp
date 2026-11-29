@@ -12,6 +12,17 @@
 
 static BYTE* AllocateNearStub(ULONG_PTR site);
 
+struct Wrp81AppFrameBoundarySnapshot {
+    ULONG_PTR siteRva;
+    ULONG_PTR thisPtr;
+    ULONG_PTR arg2;
+    ULONG_PTR arg3;
+    ULONG_PTR vtable;
+    ULONG_PTR targetFn;
+    LONG hr;
+    char name[64];
+};
+
 namespace {
 
 const GUID kIidClassFactoryForTest = {
@@ -1551,6 +1562,137 @@ extern "C" void WINAPI Wrp81BuildTwinui9C670SubcallNearStub(
 
 extern "C" LONG WINAPI Wrp81GetTwinui9C670SubcallProbeState() noexcept {
     return g_twinui9C670SubcallProbeState;
+}
+
+namespace {
+
+struct Wrp81AppFrameBoundarySite {
+    ULONG_PTR rva;
+    const char* name;
+    size_t length;
+    BYTE expected[6];
+};
+
+static LONG g_appFrameBoundaryProbeState = 0;
+
+static const Wrp81AppFrameBoundarySite kAppFrameBoundarySites[] = {
+    {0x3B8607ULL, "CreateFrameWithWrapper", 6,
+        {0xFF, 0x15, 0xEB, 0xA9, 0x18, 0x00}},
+    {0x1F47ECULL, "nested159", 6,
+        {0xFF, 0x15, 0x06, 0xE8, 0x34, 0x00}},
+    {0x1F4844ULL, "nested160", 5,
+        {0xE8, 0x43, 0xFC, 0xFF, 0xFF, 0x00}},
+    {0x3B8653ULL, "GetFrame", 6,
+        {0xFF, 0x15, 0x9F, 0xA9, 0x18, 0x00}},
+    {0x3B8678ULL, "GetFrameWindow", 6,
+        {0xFF, 0x15, 0x7A, 0xA9, 0x18, 0x00}},
+    {0x3B8719ULL, "SetShellCloak", 6,
+        {0xFF, 0x15, 0xD9, 0xA8, 0x18, 0x00}},
+};
+
+static void Wrp81BuildAppFrameExpectedSignature(ULONG_PTR callSite,
+    BYTE* expected, size_t count) noexcept {
+    if (expected == nullptr) {
+        return;
+    }
+    std::memset(expected, 0, count);
+    // The test and the runtime installer pass absolute image addresses; hooks
+    // and the formatter use raw RVAs. All pinned sites are below 0x400000, so
+    // the low 24 bits identify the site in both forms.
+    const ULONG_PTR siteRva = callSite & 0x00FFFFFFULL;
+    for (const auto& site : kAppFrameBoundarySites) {
+        if (site.rva == siteRva && site.length >= count) {
+            std::memcpy(expected, site.expected, count);
+            return;
+        }
+    }
+}
+
+} // namespace
+
+extern "C" size_t WINAPI Wrp81FormatAppFrameBoundaryDiagnostic(
+    const Wrp81AppFrameBoundarySnapshot* snapshot, char* out,
+    size_t outSize) noexcept {
+    if (snapshot == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const char* name = snapshot->name[0] != '\0' ? snapshot->name : "unknown";
+    const int used = std::snprintf(out, outSize,
+        "wrp81: appframe-boundary site=twinui.pcshell.dll+0x%06llX name=%s "
+        "this=0x%016llX arg2=0x%016llX arg3=0x%016llX "
+        "vtable=0x%016llX target=0x%016llX -> hr=0x%08lX\r\n",
+        static_cast<unsigned long long>(snapshot->siteRva),
+        name,
+        static_cast<unsigned long long>(snapshot->thisPtr),
+        static_cast<unsigned long long>(snapshot->arg2),
+        static_cast<unsigned long long>(snapshot->arg3),
+        static_cast<unsigned long long>(snapshot->vtable),
+        static_cast<unsigned long long>(snapshot->targetFn),
+        static_cast<unsigned long>(static_cast<unsigned int>(snapshot->hr)));
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" void WINAPI Wrp81BuildAppFrameIndirect6Patch(
+    ULONG_PTR callSite, ULONG_PTR stub, BYTE* expected,
+    BYTE* replacement) noexcept {
+    if (expected == nullptr || replacement == nullptr) {
+        return;
+    }
+    Wrp81BuildAppFrameExpectedSignature(callSite, expected, 6);
+    const INT32 rel32 = static_cast<INT32>(
+        static_cast<INT64>(stub) - (static_cast<INT64>(callSite) + 5));
+    replacement[0] = 0xE8;
+    std::memcpy(replacement + 1, &rel32, sizeof(rel32));
+    replacement[5] = 0x90;
+}
+
+extern "C" void WINAPI Wrp81BuildAppFrameDirect5Patch(
+    ULONG_PTR callSite, ULONG_PTR stub, BYTE* expected,
+    BYTE* replacement) noexcept {
+    if (expected == nullptr || replacement == nullptr) {
+        return;
+    }
+    Wrp81BuildAppFrameExpectedSignature(callSite, expected, 5);
+    const INT32 rel32 = static_cast<INT32>(
+        static_cast<INT64>(stub) - (static_cast<INT64>(callSite) + 5));
+    replacement[0] = 0xE8;
+    std::memcpy(replacement + 1, &rel32, sizeof(rel32));
+}
+
+extern "C" void WINAPI Wrp81BuildAppFrameNearStub(
+    ULONG_PTR hook, BYTE* stub) noexcept {
+    if (stub == nullptr) {
+        return;
+    }
+    static const BYTE kJump[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+    std::memcpy(stub, kJump, sizeof(kJump));
+    for (unsigned i = 0; i < 8; ++i) {
+        stub[6 + i] = static_cast<BYTE>((hook >> (8 * i)) & 0xFF);
+    }
+}
+
+extern "C" LONG WINAPI Wrp81GetAppFrameBoundaryProbeState() noexcept {
+    return g_appFrameBoundaryProbeState;
+}
+
+extern "C" void WINAPI Wrp81ResetAppFrameBoundaryProbeState() noexcept {
+    InterlockedExchange(&g_appFrameBoundaryProbeState, 0);
+}
+
+extern "C" BOOL WINAPI Wrp81InstallAppFrameBoundaryProbe(
+    HMODULE module) noexcept {
+    (void)module;
+    const LONG prior = InterlockedCompareExchange(
+        &g_appFrameBoundaryProbeState, 2, 0);
+    if (prior != 0) {
+        return prior == 1;
+    }
+    InterlockedExchange(&g_appFrameBoundaryProbeState, 3);
+    return FALSE;
 }
 
 static ULONG_PTR g_twinui9C670SubcallModuleBase = 0;

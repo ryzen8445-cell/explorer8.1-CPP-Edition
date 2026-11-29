@@ -69,12 +69,15 @@ tools/test_twinui_9c670_branch_probe.exe: tools/test_twinui_9c670_branch_probe.c
 tools/test_twinui_9c670_subcall_probe.exe: tools/test_twinui_9c670_subcall_probe.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
+tools/test_appframe_boundary_probe.exe: tools/test_appframe_boundary_probe.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
 tools/sp_hook_fixture.dll: tools/sp_hook_fixture.cpp
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $<
 
 tools: tools/pe_patch.exe
 
-tests: tools/test_settingsync_policy.exe tools/test_delay_import_patch.exe tools/test_desktop_creation_check.exe tools/test_taskbar_com_proxy.exe tools/test_apvisual_stub.exe tools/test_dcomp_create_device.exe tools/test_diagnostic_classes.exe tools/test_raise_fail_fast_hook.exe tools/test_pcshell_site_probe.exe tools/test_serviceprovider_vtable28_probe.exe tools/test_twinui_vtable38_probe.exe tools/test_pcshell_cocreate_diagnostic.exe tools/test_pcshell_global_diagnostic.exe tools/test_createwindowinband_shim.exe tools/test_user32_ordinal2564_shim.exe tools/test_user32_ordinal_pair.exe tools/test_twinui_9c670_branch_probe.exe tools/test_twinui_9c670_subcall_probe.exe tools/sp_hook_fixture.dll
+tests: tools/test_settingsync_policy.exe tools/test_delay_import_patch.exe tools/test_desktop_creation_check.exe tools/test_taskbar_com_proxy.exe tools/test_apvisual_stub.exe tools/test_dcomp_create_device.exe tools/test_diagnostic_classes.exe tools/test_raise_fail_fast_hook.exe tools/test_pcshell_site_probe.exe tools/test_serviceprovider_vtable28_probe.exe tools/test_twinui_vtable38_probe.exe tools/test_pcshell_cocreate_diagnostic.exe tools/test_pcshell_global_diagnostic.exe tools/test_createwindowinband_shim.exe tools/test_user32_ordinal2564_shim.exe tools/test_user32_ordinal_pair.exe tools/test_twinui_9c670_branch_probe.exe tools/test_twinui_9c670_subcall_probe.exe tools/test_appframe_boundary_probe.exe tools/sp_hook_fixture.dll
 
 explorer_wrp.exe: explorer.exe wrp81.dll tools/pe_patch.exe
 	.\tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe
@@ -98,4 +101,4 @@ sandbox-payload: dist
 	cmd /c copy /Y sandbox\run_wrp81_sandbox.ps1 sandbox\payload\run_wrp81_sandbox.ps1
 
 clean:
-	-cmd /c del /Q wrp81.dll settingsyncpolicy.dll explorer_wrp.exe .\tools\pe_patch.exe .\tools\test_settingsync_policy.exe .\tools\test_delay_import_patch.exe .\tools\test_desktop_creation_check.exe .\tools\test_taskbar_com_proxy.exe .\tools\test_apvisual_stub.exe .\tools\test_dcomp_create_device.exe .\tools\test_diagnostic_classes.exe .\tools\test_raise_fail_fast_hook.exe .\tools\test_pcshell_site_probe.exe .\tools\test_serviceprovider_vtable28_probe.exe .\tools\test_twinui_vtable38_probe.exe .\tools\test_pcshell_cocreate_diagnostic.exe .\tools\test_pcshell_global_diagnostic.exe .\tools\test_createwindowinband_shim.exe .\tools\test_user32_ordinal2564_shim.exe .\tools\test_twinui_9c670_branch_probe.exe .\tools\test_twinui_9c670_subcall_probe.exe .\tools\sp_hook_fixture.dll 2>NUL
+	-cmd /c del /Q wrp81.dll settingsyncpolicy.dll explorer_wrp.exe .\tools\pe_patch.exe .\tools\test_settingsync_policy.exe .\tools\test_delay_import_patch.exe .\tools\test_desktop_creation_check.exe .\tools\test_taskbar_com_proxy.exe .\tools\test_apvisual_stub.exe .\tools\test_dcomp_create_device.exe .\tools\test_diagnostic_classes.exe .\tools\test_raise_fail_fast_hook.exe .\tools\test_pcshell_site_probe.exe .\tools\test_serviceprovider_vtable28_probe.exe .\tools\test_twinui_vtable38_probe.exe .\tools\test_pcshell_cocreate_diagnostic.exe .\tools\test_pcshell_global_diagnostic.exe .\tools\test_createwindowinband_shim.exe .\tools\test_user32_ordinal2564_shim.exe .\tools\test_twinui_9c670_branch_probe.exe .\tools\test_twinui_9c670_subcall_probe.exe .\tools\test_appframe_boundary_probe.exe .\tools\sp_hook_fixture.dll 2>NUL
