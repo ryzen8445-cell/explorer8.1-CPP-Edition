@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,7 @@ using TrackPopupMenuFn = BOOL (WINAPI *)(HMENU, UINT, int, int, int, HWND,
     const RECT*);
 
 constexpr char kFakeModulePath[] = ".\\wrp81_fake_trackpopupmenu_iat.bin";
+constexpr char kEmptyModulePath[] = ".\\wrp81_fake_no_trackpopupmenu_iat.bin";
 constexpr DWORD kFakeImageSize = 0x20000;
 constexpr DWORD kPeOffset = 0x80;
 constexpr DWORD kImportRva = 0x1000;
@@ -213,9 +215,10 @@ bool LogContainsSince(LONG_PTR start, const char* needle)
 }
 
 bool MakeFakeTrackPopupMenuModule(HMODULE* module, HANDLE* file,
-    HANDLE* mapping)
+    HANDLE* mapping, bool includeTargets)
 {
-    *file = CreateFileA(kFakeModulePath, GENERIC_READ | GENERIC_WRITE, 0,
+    const char* path = includeTargets ? kFakeModulePath : kEmptyModulePath;
+    *file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (*file == INVALID_HANDLE_VALUE) {
         return false;
@@ -244,10 +247,11 @@ bool MakeFakeTrackPopupMenuModule(HMODULE* module, HANDLE* file,
 
     auto* lookup = reinterpret_cast<IMAGE_THUNK_DATA*>(image.data() + kLookupRva);
     lookup[0].u1.AddressOfData = kDummyNameRvaA;
-    lookup[1].u1.AddressOfData = kExNameRva;
-    lookup[2].u1.AddressOfData = kDummyNameRvaB;
-    lookup[3].u1.AddressOfData = kPlainNameRva;
-    lookup[4].u1.AddressOfData = 0;
+    if (includeTargets) {
+        lookup[1].u1.AddressOfData = kExNameRva;
+        lookup[2].u1.AddressOfData = kDummyNameRvaB;
+        lookup[3].u1.AddressOfData = kPlainNameRva;
+    }
 
     auto* dummyA = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
         image.data() + kDummyNameRvaA);
@@ -274,18 +278,21 @@ bool MakeFakeTrackPopupMenuModule(HMODULE* module, HANDLE* file,
         &FakeTrackPopupMenu);
     std::memcpy(image.data() + kFirstThunkRva, &kDummyValueA,
         sizeof(kDummyValueA));
-    std::memcpy(image.data() + kExSlotRva, &originalEx, sizeof(originalEx));
-    std::memcpy(image.data() + kFirstThunkRva +
-        2 * sizeof(ULONG_PTR), &kDummyValueB, sizeof(kDummyValueB));
-    std::memcpy(image.data() + kPlainSlotRva, &originalPlain,
-        sizeof(originalPlain));
+    if (includeTargets) {
+        std::memcpy(image.data() + kExSlotRva, &originalEx,
+            sizeof(originalEx));
+        std::memcpy(image.data() + kFirstThunkRva +
+            2 * sizeof(ULONG_PTR), &kDummyValueB, sizeof(kDummyValueB));
+        std::memcpy(image.data() + kPlainSlotRva, &originalPlain,
+            sizeof(originalPlain));
+    }
 
     DWORD written = 0;
     if (!WriteFile(*file, image.data(), kFakeImageSize, &written, nullptr) ||
         written != kFakeImageSize) {
         CloseHandle(*file);
         *file = INVALID_HANDLE_VALUE;
-        DeleteFileA(kFakeModulePath);
+        DeleteFileA(path);
         return false;
     }
 
@@ -294,7 +301,7 @@ bool MakeFakeTrackPopupMenuModule(HMODULE* module, HANDLE* file,
     if (*mapping == nullptr) {
         CloseHandle(*file);
         *file = INVALID_HANDLE_VALUE;
-        DeleteFileA(kFakeModulePath);
+        DeleteFileA(path);
         return false;
     }
     *module = static_cast<HMODULE>(MapViewOfFile(*mapping,
@@ -304,7 +311,7 @@ bool MakeFakeTrackPopupMenuModule(HMODULE* module, HANDLE* file,
         *mapping = nullptr;
         CloseHandle(*file);
         *file = INVALID_HANDLE_VALUE;
-        DeleteFileA(kFakeModulePath);
+        DeleteFileA(path);
         return false;
     }
     return true;
@@ -355,13 +362,19 @@ int main()
     wchar_t formatted[512] = {0};
     const size_t exLength = format(&snapshot, formatted, ARRAYSIZE(formatted));
     std::printf("FORMATTER_EX_LENGTH=%zu\n", exLength);
+    wchar_t expectedExLine[512] = {0};
+    std::swprintf(expectedExLine, ARRAYSIZE(expectedExLine),
+        L"wrp81: TrackPopupMenuEx hwnd=0x1234 hmenu=0x5678 itemCount=2 "
+        L"flags=0x00000457 x=11 y=22 ret=1 err=5\r\n");
     if (exLength == 0 ||
         !Contains(formatted, L"wrp81: TrackPopupMenuEx hwnd=0x1234") ||
         !Contains(formatted, L"hmenu=0x5678") ||
         !Contains(formatted, L"itemCount=2") ||
         !Contains(formatted, L"flags=0x00000457") ||
         !Contains(formatted, L"x=11 y=22") ||
-        !Contains(formatted, L"ret=1 err=5")) {
+        !Contains(formatted, L"ret=1 err=5") ||
+        exLength != std::wcslen(expectedExLine) ||
+        std::wcscmp(formatted, expectedExLine) != 0) {
         return Fail("TrackPopupMenuEx formatter omitted required fields");
     }
 
@@ -371,10 +384,16 @@ int main()
     const size_t plainLength = format(&snapshot, formatted,
         ARRAYSIZE(formatted));
     std::printf("FORMATTER_PLAIN_LENGTH=%zu\n", plainLength);
+    wchar_t expectedPlainLine[512] = {0};
+    std::swprintf(expectedPlainLine, ARRAYSIZE(expectedPlainLine),
+        L"wrp81: TrackPopupMenu hwnd=0x1234 hmenu=0x5678 itemCount=2 "
+        L"flags=0x00000457 x=11 y=22 ret=0 err=87\r\n");
     if (plainLength == 0 ||
         !Contains(formatted, L"wrp81: TrackPopupMenu hwnd=0x1234") ||
         !Contains(formatted, L"itemCount=2") ||
-        !Contains(formatted, L"ret=0 err=87")) {
+        !Contains(formatted, L"ret=0 err=87") ||
+        plainLength != std::wcslen(expectedPlainLine) ||
+        std::wcscmp(formatted, expectedPlainLine) != 0) {
         return Fail("TrackPopupMenu formatter omitted required fields");
     }
 
@@ -382,7 +401,7 @@ int main()
     HANDLE fixtureFile = INVALID_HANDLE_VALUE;
     HANDLE fixtureMapping = nullptr;
     if (!MakeFakeTrackPopupMenuModule(&fixture, &fixtureFile,
-            &fixtureMapping)) {
+            &fixtureMapping, true)) {
         return Fail("create writable synthetic TrackPopupMenu fixture");
     }
 
@@ -398,8 +417,13 @@ int main()
     if (state() != 0) {
         return Fail("reset did not clear TrackPopupMenu IAT hook state");
     }
+    const LONG_PTR installLogStart = LogSize();
     const BOOL installed = install(fixture);
     const LONG installedState = state();
+    if (!LogContainsSince(installLogStart,
+            "iat: diag TrackPopupMenu slots ex=1 plain=1")) {
+        return Fail("install summary did not match the specified line shape");
+    }
     const ULONG_PTR hookedEx = *exSlot;
     const ULONG_PTR hookedPlain = *plainSlot;
     std::printf("INSTALL first=%d state=%ld ex_inside=%d plain_inside=%d\n",
@@ -490,6 +514,65 @@ int main()
     if (!LogContainsSince(plainLogStart, expectedPlain)) {
         return Fail("TrackPopupMenu hook log omitted required fields");
     }
+
+    HMODULE emptyFixture = nullptr;
+    HANDLE emptyFixtureFile = INVALID_HANDLE_VALUE;
+    HANDLE emptyFixtureMapping = nullptr;
+    if (!MakeFakeTrackPopupMenuModule(&emptyFixture, &emptyFixtureFile,
+            &emptyFixtureMapping, false)) {
+        return Fail("create writable no-target USER32 import fixture");
+    }
+    const BOOL noOpInstall = install(emptyFixture);
+    const LONG noOpState = state();
+    std::printf("INSTALL no_target=%d state=%ld ex_still_hooked=%d "
+        "plain_still_hooked=%d\n",
+        static_cast<int>(noOpInstall), static_cast<long>(noOpState),
+        AddressInsideModule(reinterpret_cast<void*>(*exSlot), hooks) ? 1 : 0,
+        AddressInsideModule(reinterpret_cast<void*>(*plainSlot), hooks) ? 1 : 0);
+    if (noOpInstall != FALSE || noOpState != 3 ||
+        *exSlot != hookedEx || *plainSlot != hookedPlain ||
+        *dummySlotA != kDummyValueA || *dummySlotB != kDummyValueB) {
+        return Fail("no-target install changed existing hooks or state");
+    }
+
+    const DWORD exCallsBefore = g_forwardedEx.count;
+    const DWORD plainCallsBefore = g_forwardedPlain.count;
+    const UINT laterFlags = flags | TPM_NONOTIFY;
+    const BOOL exAfterNoOp = hookedTrackPopupMenuEx(menu, laterFlags, 55, 66,
+        hwnd, &params);
+    const DWORD exErrAfterNoOp = GetLastError();
+    const BOOL plainAfterNoOp = hookedTrackPopupMenu(menu, laterFlags, 77, 88,
+        0x8888, hwnd, &rect);
+    const DWORD plainErrAfterNoOp = GetLastError();
+    std::printf("FORWARD_AFTER_NO_TARGET ex_ret=%d err=%lu calls=%lu "
+        "plain_ret=%d err=%lu calls=%lu\n",
+        static_cast<int>(exAfterNoOp), static_cast<unsigned long>(exErrAfterNoOp),
+        static_cast<unsigned long>(g_forwardedEx.count),
+        static_cast<int>(plainAfterNoOp),
+        static_cast<unsigned long>(plainErrAfterNoOp),
+        static_cast<unsigned long>(g_forwardedPlain.count));
+    if (exAfterNoOp != TRUE || exErrAfterNoOp != ERROR_ACCESS_DENIED ||
+        g_forwardedEx.count != exCallsBefore + 1 ||
+        g_forwardedEx.hmenu != menu || g_forwardedEx.flags != laterFlags ||
+        g_forwardedEx.x != 55 || g_forwardedEx.y != 66 ||
+        g_forwardedEx.hwnd != hwnd || g_forwardedEx.params != &params) {
+        return Fail("no-target install disabled existing TrackPopupMenuEx hook");
+    }
+    if (plainAfterNoOp != FALSE ||
+        plainErrAfterNoOp != ERROR_INVALID_PARAMETER ||
+        g_forwardedPlain.count != plainCallsBefore + 1 ||
+        g_forwardedPlain.hmenu != menu ||
+        g_forwardedPlain.flags != laterFlags ||
+        g_forwardedPlain.x != 77 || g_forwardedPlain.y != 88 ||
+        g_forwardedPlain.reserved != 0x8888 ||
+        g_forwardedPlain.hwnd != hwnd || g_forwardedPlain.rect != &rect) {
+        return Fail("no-target install disabled existing TrackPopupMenu hook");
+    }
+
+    UnmapViewOfFile(emptyFixture);
+    CloseHandle(emptyFixtureMapping);
+    CloseHandle(emptyFixtureFile);
+    DeleteFileA(kEmptyModulePath);
 
     if (!WriteSlot(exSlot, originalExSlot) ||
         !WriteSlot(plainSlot, originalPlainSlot)) {

@@ -426,10 +426,10 @@ extern "C" LONG WINAPI Wrp81GetTrackPopupMenuIatHookState() noexcept {
 }
 
 extern "C" void WINAPI Wrp81ResetTrackPopupMenuIatHookState() noexcept {
+    // TDD state seam only. Real pointers stay valid so any still-patched IAT
+    // slot keeps forwarding to USER32 instead of becoming a FALSE-returning
+    // stub.
     InterlockedExchange(&g_trackPopupMenuIatHookState, 0);
-    g_trackPopupMenuRealEx = nullptr;
-    g_trackPopupMenuRealPlain = nullptr;
-    Wrp81SetRealTrackPopupMenuApis(nullptr, nullptr);
 }
 
 extern "C" BOOL Wrp81InstallTrackPopupMenuIatHook(HMODULE module) noexcept {
@@ -464,17 +464,20 @@ extern "C" BOOL Wrp81InstallTrackPopupMenuIatHook(HMODULE module) noexcept {
     const bool exInstalled = patchedEx != FALSE && previousEx != nullptr;
     const bool plainInstalled = patchedPlain != FALSE &&
         previousPlain != nullptr;
+    // Real pointers are monotonic: a later module with no target slot must
+    // never clear pointers still used by an already-patched module.
+    bool realApisChanged = false;
     if (exInstalled && previousEx != hookEx) {
         g_trackPopupMenuRealEx = previousEx;
+        realApisChanged = true;
     }
     if (plainInstalled && previousPlain != hookPlain) {
         g_trackPopupMenuRealPlain = previousPlain;
+        realApisChanged = true;
     }
-    if (exInstalled || plainInstalled) {
+    if (realApisChanged) {
         Wrp81SetRealTrackPopupMenuApis(g_trackPopupMenuRealEx,
             g_trackPopupMenuRealPlain);
-    } else {
-        Wrp81SetRealTrackPopupMenuApis(nullptr, nullptr);
     }
 
     if (exInstalled) {
@@ -487,7 +490,7 @@ extern "C" BOOL Wrp81InstallTrackPopupMenuIatHook(HMODULE module) noexcept {
 
     char line[192] = {0};
     std::snprintf(line, sizeof(line),
-        "wrp81: TrackPopupMenu IAT hook slots ex=%d plain=%d\r\n",
+        "iat: diag TrackPopupMenu slots ex=%d plain=%d\r\n",
         exInstalled ? 1 : 0, plainInstalled ? 1 : 0);
     Wrp81LogMessage(line);
     return exInstalled || plainInstalled ? TRUE : FALSE;
