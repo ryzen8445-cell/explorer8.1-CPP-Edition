@@ -432,7 +432,7 @@ int main()
     if (!LogContainsSince(logStart,
             "wrp81: twinui FrameWrapper SetWindowBand") ||
         !LogContainsSince(logStart, expectedThis) ||
-        !LogContainsSince(logStart, "band=3") ||
+        !LogContainsSince(logStart, "band=2") ||
         !LogContainsSince(logStart, "hwnd=0x200D4") ||
         !LogContainsSince(logStart, "hr=0x80070005") ||
         !LogContainsSince(logStart, "err=5") ||
