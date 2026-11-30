@@ -502,7 +502,8 @@ extern "C" BOOL Wrp81InstallTrackPopupMenuIatHook(HMODULE module) noexcept {
 // fail-closed: it must be inside an executable section, its low 16 bits must
 // be the observed page-relative function offset 0x5930, and its full 30-byte
 // non-relocatable prologue must match byte-for-byte. Any mismatch leaves the
-// slot unchanged and sets terminal hook state 3.
+// slot unchanged and sets terminal hook state 3. Rejection logs name the
+// candidate target RVA and the failing sub-condition.
 constexpr ULONG_PTR kFrameWrapperSlotRva = 0x50EE70;
 constexpr ULONG_PTR kFrameWrapperTargetRvaLow16 = 0x5930;
 constexpr DWORD kFrameWrapperExecutableSectionFlags =
@@ -518,6 +519,41 @@ constexpr BYTE kFrameWrapperSetWindowBandPrologue[] = {
     0x49, 0x8B, 0x02,                   // mov rax,[r10]
     0x48, 0x8B, 0x40, 0x20,             // mov rax,[rax+20h]
 };
+
+enum class Wrp81FrameWrapperReject : unsigned char {
+    None = 0,
+    NoModule,
+    NoNtHeaders,
+    ImageTooSmall,
+    TargetBelowBase,
+    NotExecutableSection,
+    WrongLow16,
+    PrologueMismatch,
+};
+
+static const char* Wrp81FrameWrapperRejectName(
+    Wrp81FrameWrapperReject reject) noexcept {
+    switch (reject) {
+        case Wrp81FrameWrapperReject::None:
+            return "none";
+        case Wrp81FrameWrapperReject::NoModule:
+            return "no_module";
+        case Wrp81FrameWrapperReject::NoNtHeaders:
+            return "no_nt_headers";
+        case Wrp81FrameWrapperReject::ImageTooSmall:
+            return "image_too_small";
+        case Wrp81FrameWrapperReject::TargetBelowBase:
+            return "target_below_base";
+        case Wrp81FrameWrapperReject::NotExecutableSection:
+            return "not_executable_section";
+        case Wrp81FrameWrapperReject::WrongLow16:
+            return "wrong_low16";
+        case Wrp81FrameWrapperReject::PrologueMismatch:
+            return "prologue_mismatch";
+        default:
+            return "unknown";
+    }
+}
 
 static bool Wrp81RvaInsideExecutableSection(
     const IMAGE_NT_HEADERS* nt, ULONG_PTR rva, ULONG_PTR length) noexcept {
@@ -558,54 +594,101 @@ static bool Wrp81RvaInsideExecutableSection(
 }
 
 static bool Wrp81IsAllowedFrameWrapperSetWindowBandTarget(
-    HMODULE module, ULONG_PTR target, ULONG_PTR* outTargetRva) noexcept {
+    HMODULE module, ULONG_PTR target, ULONG_PTR* outTargetRva,
+    Wrp81FrameWrapperReject* outReject) noexcept {
     if (outTargetRva != nullptr) {
         *outTargetRva = 0;
     }
+    if (outReject != nullptr) {
+        *outReject = Wrp81FrameWrapperReject::None;
+    }
     if (module == nullptr) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::NoModule;
+        }
         return false;
     }
     IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
     if (nt == nullptr) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::NoNtHeaders;
+        }
         return false;
     }
     const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(module);
     if (target < base) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::TargetBelowBase;
+        }
         return false;
     }
     const ULONG_PTR targetRva = target - base;
+    if (outTargetRva != nullptr) {
+        *outTargetRva = targetRva;
+    }
     if (!Wrp81RvaInsideExecutableSection(nt, targetRva,
-            sizeof(kFrameWrapperSetWindowBandPrologue)) ||
-        (targetRva & 0xFFFF) != kFrameWrapperTargetRvaLow16) {
+            sizeof(kFrameWrapperSetWindowBandPrologue))) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::NotExecutableSection;
+        }
+        return false;
+    }
+    if ((targetRva & 0xFFFF) != kFrameWrapperTargetRvaLow16) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::WrongLow16;
+        }
         return false;
     }
     if (std::memcmp(reinterpret_cast<const void*>(target),
             kFrameWrapperSetWindowBandPrologue,
             sizeof(kFrameWrapperSetWindowBandPrologue)) != 0) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::PrologueMismatch;
+        }
         return false;
-    }
-    if (outTargetRva != nullptr) {
-        *outTargetRva = targetRva;
     }
     return true;
 }
 
-extern "C" ULONG_PTR WINAPI
-Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(HMODULE module) noexcept {
+static ULONG_PTR Wrp81FindFrameWrapperSetWindowBandVtableSlotRvaImpl(
+    HMODULE module, ULONG_PTR* outTargetRva,
+    Wrp81FrameWrapperReject* outReject) noexcept {
+    if (outTargetRva != nullptr) {
+        *outTargetRva = 0;
+    }
+    if (outReject != nullptr) {
+        *outReject = Wrp81FrameWrapperReject::None;
+    }
     if (module == nullptr) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::NoModule;
+        }
         return 0;
     }
     IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
-    if (nt == nullptr ||
-        nt->OptionalHeader.SizeOfImage <=
-            kFrameWrapperSlotRva + sizeof(ULONG_PTR)) {
+    if (nt == nullptr) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::NoNtHeaders;
+        }
+        return 0;
+    }
+    if (nt->OptionalHeader.SizeOfImage <=
+        kFrameWrapperSlotRva + sizeof(ULONG_PTR)) {
+        if (outReject != nullptr) {
+            *outReject = Wrp81FrameWrapperReject::ImageTooSmall;
+        }
         return 0;
     }
     const ULONG_PTR* slot = reinterpret_cast<const ULONG_PTR*>(
         reinterpret_cast<BYTE*>(module) + kFrameWrapperSlotRva);
-    ULONG_PTR targetRva = 0;
     return Wrp81IsAllowedFrameWrapperSetWindowBandTarget(module, *slot,
-        &targetRva) ? kFrameWrapperSlotRva : 0;
+        outTargetRva, outReject) ? kFrameWrapperSlotRva : 0;
+}
+
+extern "C" ULONG_PTR WINAPI
+Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(HMODULE module) noexcept {
+    return Wrp81FindFrameWrapperSetWindowBandVtableSlotRvaImpl(
+        module, nullptr, nullptr);
 }
 
 static volatile LONG g_frameWrapperSetWindowBandHookState = 0;
@@ -643,39 +726,45 @@ extern "C" BOOL Wrp81InstallFrameWrapperSetWindowBandHook(
         return prior == 1 ? TRUE : FALSE;
     }
 
+    ULONG_PTR targetRva = 0;
+    Wrp81FrameWrapperReject reject = Wrp81FrameWrapperReject::None;
     const ULONG_PTR slotRva =
-        Wrp81FindFrameWrapperSetWindowBandVtableSlotRva(module);
+        Wrp81FindFrameWrapperSetWindowBandVtableSlotRvaImpl(
+            module, &targetRva, &reject);
     ULONG_PTR* slot = nullptr;
     ULONG_PTR previous = 0;
-    ULONG_PTR targetRva = 0;
     BOOL ok = FALSE;
     if (slotRva != kFrameWrapperSlotRva) {
-        char line[256] = {0};
+        char line[384] = {0};
         std::snprintf(line, sizeof(line),
             "wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED "
-            "rva=0x%llX expected=0x%llX\r\n",
+            "rva=0x%llX expected=0x%llX targetRva=0x%llX reason=%s\r\n",
             static_cast<unsigned long long>(slotRva),
-            static_cast<unsigned long long>(kFrameWrapperSlotRva));
+            static_cast<unsigned long long>(kFrameWrapperSlotRva),
+            static_cast<unsigned long long>(targetRva),
+            Wrp81FrameWrapperRejectName(reject));
         Wrp81LogMessage(line);
     } else {
         slot = reinterpret_cast<ULONG_PTR*>(
             reinterpret_cast<BYTE*>(module) + slotRva);
         previous = *slot;
         const bool allowed = Wrp81IsAllowedFrameWrapperSetWindowBandTarget(
-            module, previous, &targetRva);
+            module, previous, &targetRva, &reject);
         const ULONG_PTR hook =
             reinterpret_cast<ULONG_PTR>(&Hooked_FrameWrapperSetWindowBand);
         if (previous == hook) {
             targetRva = g_frameWrapperSetWindowBandAcceptedRva;
             ok = TRUE;
         } else if (!allowed) {
-            char line[320] = {0};
+            char line[384] = {0};
             std::snprintf(line, sizeof(line),
                 "wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED "
-                "slotRva=0x%llX target=%p targetRva=0x%llX target_rejected\r\n",
+                "slotRva=0x%llX target=%p targetRva=0x%llX target_rejected "
+                "reason=%s\r\n",
                 static_cast<unsigned long long>(slotRva),
                 reinterpret_cast<void*>(previous),
-                static_cast<unsigned long long>(targetRva));
+                static_cast<unsigned long long>(targetRva),
+                Wrp81FrameWrapperRejectName(reject));
             Wrp81LogMessage(line);
         } else {
             Wrp81SetRealFrameWrapperSetWindowBand(

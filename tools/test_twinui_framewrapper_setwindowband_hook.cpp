@@ -7,6 +7,7 @@
 // executable section whose low 16 bits are 0x5930 and whose full 30-byte
 // prologue matches byte-for-byte; it fails closed on wrong low-16-bit RVAs,
 // targets outside the executable section, prologue mismatches, and wrong slots.
+// Every rejection log names the candidate targetRva and the failing sub-condition.
 // The installer patches only that one slot, and the hook forwards
 // this/band/extra register arguments, the returned HRESULT, and GetLastError
 // unchanged while logging the required fields.
@@ -562,6 +563,7 @@ int main()
     reset();
     *slot = reinterpret_cast<ULONG_PTR>(fixture) + kWrongTargetRva;
     const ULONG_PTR beforeBadRva = *slot;
+    const LONG_PTR badRvaLogStart = LogSize();
     const BOOL badRvaInstall = install(fixture);
     const LONG badRvaState = state();
     const ULONG_PTR afterBadRva = *slot;
@@ -572,6 +574,11 @@ int main()
     if (badRvaInstall != FALSE || badRvaState != 3 ||
         afterBadRva != beforeBadRva) {
         return Fail("wrong-RVA install was not terminal or changed the slot");
+    }
+    if (!LogContainsSince(badRvaLogStart, "rva=0x0 expected=0x50EE70") ||
+        !LogContainsSince(badRvaLogStart, "targetRva=0x1F5931") ||
+        !LogContainsSince(badRvaLogStart, "reason=wrong_low16")) {
+        return Fail("wrong-RVA rejection log omitted candidate targetRva or reason");
     }
 
     // Known alternate RVA is accepted only when prologue bytes match.
@@ -625,6 +632,7 @@ int main()
     *slot = reinterpret_cast<ULONG_PTR>(fixture) + kWrongPageOffsetRva;
     const ULONG_PTR beforeWrongPageOffset = *slot;
     reset();
+    const LONG_PTR wrongPageOffsetLogStart = LogSize();
     const BOOL wrongPageOffsetInstall = install(fixture);
     const LONG wrongPageOffsetState = state();
     const ULONG_PTR afterWrongPageOffset = *slot;
@@ -637,6 +645,12 @@ int main()
         afterWrongPageOffset != beforeWrongPageOffset) {
         return Fail("wrong low-16-bit RVA was not terminal or changed the slot");
     }
+    if (!LogContainsSince(wrongPageOffsetLogStart,
+            "rva=0x0 expected=0x50EE70") ||
+        !LogContainsSince(wrongPageOffsetLogStart, "targetRva=0x1F6930") ||
+        !LogContainsSince(wrongPageOffsetLogStart, "reason=wrong_low16")) {
+        return Fail("wrong-page-offset rejection log omitted candidate targetRva or reason");
+    }
 
     // A matching prologue outside the executable section must fail closed.
     if (!WriteSlot(slot, originalSlot)) {
@@ -646,6 +660,7 @@ int main()
     *slot = reinterpret_cast<ULONG_PTR>(fixture) + kOutsideExecutableRva;
     const ULONG_PTR beforeOutsideExecutable = *slot;
     reset();
+    const LONG_PTR outsideExecutableLogStart = LogSize();
     const BOOL outsideExecutableInstall = install(fixture);
     const LONG outsideExecutableState = state();
     const ULONG_PTR afterOutsideExecutable = *slot;
@@ -658,6 +673,13 @@ int main()
         afterOutsideExecutable != beforeOutsideExecutable) {
         return Fail("target outside executable section was not terminal or changed the slot");
     }
+    if (!LogContainsSince(outsideExecutableLogStart,
+            "rva=0x0 expected=0x50EE70") ||
+        !LogContainsSince(outsideExecutableLogStart, "targetRva=0x595930") ||
+        !LogContainsSince(outsideExecutableLogStart,
+            "reason=not_executable_section")) {
+        return Fail("outside-executable rejection log omitted candidate targetRva or reason");
+    }
 
     // Mismatched prologue must fail closed even when RVA is allowlisted.
     if (!WriteSlot(slot, originalSlot)) {
@@ -668,6 +690,7 @@ int main()
     BYTE* badPrologue = reinterpret_cast<BYTE*>(fixture) + kAllowedTargetRvaAlt;
     badPrologue[0] ^= 0x01;
     const ULONG_PTR beforeBadPrologue = *slot;
+    const LONG_PTR badPrologueLogStart = LogSize();
     const BOOL badPrologueInstall = install(fixture);
     const LONG badPrologueState = state();
     const ULONG_PTR afterBadPrologue = *slot;
@@ -678,6 +701,11 @@ int main()
     if (badPrologueInstall != FALSE || badPrologueState != 3 ||
         afterBadPrologue != beforeBadPrologue) {
         return Fail("mismatched prologue was not terminal or changed the slot");
+    }
+    if (!LogContainsSince(badPrologueLogStart, "rva=0x0 expected=0x50EE70") ||
+        !LogContainsSince(badPrologueLogStart, "targetRva=0x1F5930") ||
+        !LogContainsSince(badPrologueLogStart, "reason=prologue_mismatch")) {
+        return Fail("bad-prologue rejection log omitted candidate targetRva or reason");
     }
 
     UnmapViewOfFile(fixture);
