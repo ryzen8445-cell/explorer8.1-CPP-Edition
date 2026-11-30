@@ -3,11 +3,13 @@
 //
 // RED: wrp81.dll does not export the formatter/finder/state/installer.
 // GREEN: the synthetic fixture puts FrameWrapper::SetWindowBand at the pinned
-// vtable slot RVA 0x50EE70 targeting twinui.pcshell.dll+0x1B5930. The finder
-// must fail closed on any other target, the installer must patch only that one
-// slot, and the hook must forward this/band/extra register arguments, the
-// returned HRESULT, and GetLastError unchanged while logging the required
-// fields.
+// vtable slot RVA 0x50EE70. The finder accepts any target inside the module's
+// executable section whose low 16 bits are 0x5930 and whose full 30-byte
+// prologue matches byte-for-byte; it fails closed on wrong low-16-bit RVAs,
+// targets outside the executable section, prologue mismatches, and wrong slots.
+// The installer patches only that one slot, and the hook forwards
+// this/band/extra register arguments, the returned HRESULT, and GetLastError
+// unchanged while logging the required fields.
 
 #include <windows.h>
 
@@ -60,7 +62,12 @@ constexpr DWORD kSlotOffset = 0x30;
 constexpr DWORD kPinnedSlotRva = 0x50EE70;
 constexpr DWORD kExpectedTargetRva = 0x1B5930;
 constexpr DWORD kAllowedTargetRvaAlt = 0x1F5930;
+constexpr DWORD kShiftedTargetRva = 0x235930;
 constexpr DWORD kWrongTargetRva = 0x1F5931;
+constexpr DWORD kWrongPageOffsetRva = 0x1F6930;
+constexpr DWORD kOutsideExecutableRva = 0x595930;
+constexpr DWORD kExecutableSectionRva = 0x1000;
+constexpr DWORD kExecutableSectionSize = 0x500000;
 constexpr BYTE kExpectedPrologue[] = {
     0x40, 0x53,                         // push rbx
     0x48, 0x83, 0xEC, 0x30,             // sub rsp,30h
@@ -155,6 +162,21 @@ bool WriteSlot(ULONG_PTR* slot, ULONG_PTR value)
     return *slot == value;
 }
 
+bool WriteProbeTarget(HMODULE module, DWORD rva)
+{
+    BYTE* target = reinterpret_cast<BYTE*>(module) + rva;
+    std::memcpy(target, kExpectedPrologue, sizeof(kExpectedPrologue));
+    BYTE stub[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
+        0, 0, 0, 0, 0, 0, 0, 0};
+    const ULONG_PTR fakeFunction = reinterpret_cast<ULONG_PTR>(
+        &FakeSetWindowBand);
+    std::memcpy(stub + 6, &fakeFunction, sizeof(fakeFunction));
+    std::memcpy(target + sizeof(kExpectedPrologue), stub, sizeof(stub));
+    FlushInstructionCache(GetCurrentProcess(), target,
+        sizeof(kExpectedPrologue) + sizeof(stub));
+    return true;
+}
+
 LONG_PTR LogSize()
 {
     HANDLE file = CreateFileA("wrp81.log", GENERIC_READ,
@@ -217,6 +239,15 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
     nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER);
     nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
     nt->OptionalHeader.SizeOfImage = kFakeImageSize;
+    nt->FileHeader.NumberOfSections = 1;
+    auto* section = reinterpret_cast<IMAGE_SECTION_HEADER*>(
+        reinterpret_cast<BYTE*>(nt) + sizeof(IMAGE_NT_HEADERS));
+    std::memcpy(section->Name, ".text", 5);
+    section->VirtualAddress = kExecutableSectionRva;
+    section->Misc.VirtualSize = kExecutableSectionSize;
+    section->SizeOfRawData = kExecutableSectionSize;
+    section->Characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE |
+        IMAGE_SCN_MEM_READ;
 
     DWORD written = 0;
     if (!WriteFile(*file, image.data(), kFakeImageSize, &written, nullptr) ||
@@ -247,9 +278,10 @@ bool MakeFakeTwinui(HMODULE* module, HANDLE* file, HANDLE* mapping)
         return false;
     }
 
-    // Pin requires allowlisted RVA and exact prologue bytes. Keep the real
-    // prologue bytes at targetRva and place an executable jmp-stub immediately
-    // after them so forwarding still reaches the fake function.
+    // The pin requires a low-16-bit RVA of 0x5930 inside the executable
+    // section and exact prologue bytes. Keep the real prologue bytes at
+    // targetRva and place an executable jmp-stub immediately after them so
+    // forwarding still reaches the fake function.
     BYTE* target = reinterpret_cast<BYTE*>(*module) + kExpectedTargetRva;
     std::memcpy(target, kExpectedPrologue, sizeof(kExpectedPrologue));
     BYTE* trampoline = target + sizeof(kExpectedPrologue);
@@ -542,20 +574,11 @@ int main()
         return Fail("wrong-RVA install was not terminal or changed the slot");
     }
 
-    // Allowlisted alternate RVA is accepted only when prologue bytes match.
+    // Known alternate RVA is accepted only when prologue bytes match.
     if (!WriteSlot(slot, originalSlot)) {
         return Fail("restore fixture slot before alt-RVA test");
     }
-    BYTE* altTarget = reinterpret_cast<BYTE*>(fixture) + kAllowedTargetRvaAlt;
-    std::memcpy(altTarget, kExpectedPrologue, sizeof(kExpectedPrologue));
-    BYTE* altTrampoline = altTarget + sizeof(kExpectedPrologue);
-    BYTE altStub[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
-        0, 0, 0, 0, 0, 0, 0, 0};
-    const ULONG_PTR altFakeFunction = reinterpret_cast<ULONG_PTR>(&FakeSetWindowBand);
-    std::memcpy(altStub + 6, &altFakeFunction, sizeof(altFakeFunction));
-    std::memcpy(altTrampoline, altStub, sizeof(altStub));
-    FlushInstructionCache(GetCurrentProcess(), altTarget,
-        sizeof(kExpectedPrologue) + sizeof(altStub));
+    WriteProbeTarget(fixture, kAllowedTargetRvaAlt);
     *slot = reinterpret_cast<ULONG_PTR>(fixture) + kAllowedTargetRvaAlt;
     reset();
     const BOOL altInstall = install(fixture);
@@ -567,7 +590,73 @@ int main()
         AddressInsideModule(reinterpret_cast<void*>(altHookedSlot), hooks) ? 1 : 0);
     if (altInstall == FALSE || altState != 1 ||
         !AddressInsideModule(reinterpret_cast<void*>(altHookedSlot), hooks)) {
-        return Fail("allowlisted alternate RVA with matching prologue was not accepted");
+        return Fail("known alternate RVA with matching prologue was not accepted");
+    }
+
+    // A third section shift with the same low-16-bit offset and prologue must
+    // be accepted as well.
+    if (!WriteSlot(slot, originalSlot)) {
+        return Fail("restore fixture slot before shifted-RVA test");
+    }
+    WriteProbeTarget(fixture, kShiftedTargetRva);
+    *slot = reinterpret_cast<ULONG_PTR>(fixture) + kShiftedTargetRva;
+    reset();
+    const LONG_PTR shiftedLogStart = LogSize();
+    const BOOL shiftedInstall = install(fixture);
+    const LONG shiftedState = state();
+    const ULONG_PTR shiftedHookedSlot = *slot;
+    std::printf("INSTALL shifted=%d state=%ld slot=%p inside=%d\n",
+        static_cast<int>(shiftedInstall), static_cast<long>(shiftedState),
+        reinterpret_cast<void*>(shiftedHookedSlot),
+        AddressInsideModule(reinterpret_cast<void*>(shiftedHookedSlot), hooks) ? 1 : 0);
+    if (shiftedInstall == FALSE || shiftedState != 1 ||
+        !AddressInsideModule(reinterpret_cast<void*>(shiftedHookedSlot), hooks)) {
+        return Fail("third shifted RVA with matching prologue was not accepted");
+    }
+    if (!LogContainsSince(shiftedLogStart, "targetRva=0x235930")) {
+        return Fail("shifted-RVA install log omitted targetRva=0x235930");
+    }
+
+    // Correct page-relative offset is required even with a matching prologue.
+    if (!WriteSlot(slot, originalSlot)) {
+        return Fail("restore fixture slot before wrong-page-offset test");
+    }
+    WriteProbeTarget(fixture, kWrongPageOffsetRva);
+    *slot = reinterpret_cast<ULONG_PTR>(fixture) + kWrongPageOffsetRva;
+    const ULONG_PTR beforeWrongPageOffset = *slot;
+    reset();
+    const BOOL wrongPageOffsetInstall = install(fixture);
+    const LONG wrongPageOffsetState = state();
+    const ULONG_PTR afterWrongPageOffset = *slot;
+    std::printf("INSTALL wrong_page_offset=%d state=%ld slot=%p unchanged=%d\n",
+        static_cast<int>(wrongPageOffsetInstall),
+        static_cast<long>(wrongPageOffsetState),
+        reinterpret_cast<void*>(afterWrongPageOffset),
+        afterWrongPageOffset == beforeWrongPageOffset ? 1 : 0);
+    if (wrongPageOffsetInstall != FALSE || wrongPageOffsetState != 3 ||
+        afterWrongPageOffset != beforeWrongPageOffset) {
+        return Fail("wrong low-16-bit RVA was not terminal or changed the slot");
+    }
+
+    // A matching prologue outside the executable section must fail closed.
+    if (!WriteSlot(slot, originalSlot)) {
+        return Fail("restore fixture slot before outside-executable test");
+    }
+    WriteProbeTarget(fixture, kOutsideExecutableRva);
+    *slot = reinterpret_cast<ULONG_PTR>(fixture) + kOutsideExecutableRva;
+    const ULONG_PTR beforeOutsideExecutable = *slot;
+    reset();
+    const BOOL outsideExecutableInstall = install(fixture);
+    const LONG outsideExecutableState = state();
+    const ULONG_PTR afterOutsideExecutable = *slot;
+    std::printf("INSTALL outside_executable=%d state=%ld slot=%p unchanged=%d\n",
+        static_cast<int>(outsideExecutableInstall),
+        static_cast<long>(outsideExecutableState),
+        reinterpret_cast<void*>(afterOutsideExecutable),
+        afterOutsideExecutable == beforeOutsideExecutable ? 1 : 0);
+    if (outsideExecutableInstall != FALSE || outsideExecutableState != 3 ||
+        afterOutsideExecutable != beforeOutsideExecutable) {
+        return Fail("target outside executable section was not terminal or changed the slot");
     }
 
     // Mismatched prologue must fail closed even when RVA is allowlisted.
