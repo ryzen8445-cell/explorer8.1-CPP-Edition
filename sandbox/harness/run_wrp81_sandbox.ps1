@@ -110,6 +110,24 @@ if ($proc.HasExited) {
     Write-Line 'TARGET_EXITED=0'
 }
 
+# Optional Windows 8.1 visual-style guard. Off unless the run opts in, and a
+# no-op when no genuine 6.3.9600 style was staged (tools/theme/Stage-Win81Theme.ps1).
+$themeGuardScript = Join-Path $testDir 'theme\Apply-Win81Theme.ps1'
+$themeGuardAssets = Join-Path $testDir 'themes\win81'
+$themeGuardOn = ($env:WRP81_THEME_GUARD -eq '1')
+Write-Line ('THEME_GUARD_ENABLED=' + [int]$themeGuardOn)
+if ($themeGuardOn) {
+    if (Test-Path -LiteralPath $themeGuardScript) {
+        $guardLog = Join-Path $outDir 'theme_guard.log'
+        $guardOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $themeGuardScript `
+            -Mode Apply -AssetDir $themeGuardAssets -LogPath $guardLog 2>&1
+        foreach ($line in $guardOutput) { Write-Line ('THEME_GUARD ' + $line) }
+        Write-Line ('THEME_GUARD_EXIT=' + $LASTEXITCODE)
+    } else {
+        Write-Line ('THEME_GUARD_SCRIPT_MISSING=' + $themeGuardScript)
+    }
+}
+
 try {
     $explorers = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop)
     foreach ($ep in $explorers) {
