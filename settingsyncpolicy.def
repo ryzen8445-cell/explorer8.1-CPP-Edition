@@ -1,0 +1,5 @@
+LIBRARY SETTINGSYNCPOLICY
+
+EXPORTS
+    ; Delay-load target of the Windows 8.1 explorer.exe: ordinal-only export 3.
+    Wrp81SettingSyncPolicyOrdinal3 @3 NONAME
