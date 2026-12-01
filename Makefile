@@ -106,11 +106,10 @@ dist: explorer_wrp.exe wrp81.dll settingsyncpolicy.dll
 
 sandbox-payload: dist
 	cmd /c if not exist sandbox\\payload mkdir sandbox\\payload
-	-cmd /c del /Q sandbox\\payload\\*.* 2>NUL
 	cmd /c copy /Y dist\\explorer.exe sandbox\\payload\\explorer.exe
 	cmd /c copy /Y dist\\wrp81.dll sandbox\\payload\\wrp81.dll
 	cmd /c copy /Y dist\\settingsyncpolicy.dll sandbox\\payload\\settingsyncpolicy.dll
-	cmd /c copy /Y sandbox\\run_wrp81_sandbox.ps1 sandbox\\payload\\run_wrp81_sandbox.ps1
+	cmd /c copy /Y sandbox\\harness\\run_wrp81_sandbox.ps1 sandbox\\payload\\run_wrp81_sandbox.ps1
 
 WIN81_THEME_SRC ?= D:/WINDOWS ISOS/Resources/Themes/aero
 THEME_ASSET_DIR := sandbox/payload/themes/win81
