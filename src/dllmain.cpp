@@ -497,15 +497,19 @@ extern "C" BOOL Wrp81InstallTrackPopupMenuIatHook(HMODULE module) noexcept {
 }
 
 // ---- twinui.pcshell.dll FrameWrapper::SetWindowBand vtable slot hook -------
-// Log only. The slot RVA comes from the direct-CDB pass recorded in
-// docs/real-target-report.md section 12.21.21. The target is validated
+// Log only. The slot RVAs come from direct-CDB passes recorded in
+// docs/real-target-report.md section 12.21.21 (10.0.19041.7844 as shipped) and
+// the dump recovered from Sandbox run 4940. Two known releases are supported:
+//   slot 0x50EE70, SetWindowBand low 16 bits 0x5930 (original pin)
+//   slot 0x50FE70, SetWindowBand low 16 bits 0x5CE0 (10.0.19041.7844)
+// Both use the same 30-byte non-relocatable prologue. The target is validated
 // fail-closed: it must be inside an executable section, its low 16 bits must
-// be the observed page-relative function offset 0x5930, and its full 30-byte
+// be one of the observed page-relative function offsets, and its full 30-byte
 // non-relocatable prologue must match byte-for-byte. Any mismatch leaves the
 // slot unchanged and sets terminal hook state 3. Rejection logs name the
 // candidate target RVA and the failing sub-condition.
-constexpr ULONG_PTR kFrameWrapperSlotRva = 0x50EE70;
-constexpr ULONG_PTR kFrameWrapperTargetRvaLow16 = 0x5930;
+constexpr ULONG_PTR kFrameWrapperSlotRvas[] = {0x50EE70, 0x50FE70};
+constexpr ULONG_PTR kFrameWrapperTargetRvaLow16s[] = {0x5930, 0x5CE0};
 constexpr DWORD kFrameWrapperExecutableSectionFlags =
     IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE;
 constexpr BYTE kFrameWrapperSetWindowBandPrologue[] = {
@@ -633,7 +637,14 @@ static bool Wrp81IsAllowedFrameWrapperSetWindowBandTarget(
         }
         return false;
     }
-    if ((targetRva & 0xFFFF) != kFrameWrapperTargetRvaLow16) {
+    bool low16Allowed = false;
+    for (const ULONG_PTR allowedLow16 : kFrameWrapperTargetRvaLow16s) {
+        if ((targetRva & 0xFFFF) == allowedLow16) {
+            low16Allowed = true;
+            break;
+        }
+    }
+    if (!low16Allowed) {
         if (outReject != nullptr) {
             *outReject = Wrp81FrameWrapperReject::WrongLow16;
         }
@@ -672,17 +683,44 @@ static ULONG_PTR Wrp81FindFrameWrapperSetWindowBandVtableSlotRvaImpl(
         }
         return 0;
     }
-    if (nt->OptionalHeader.SizeOfImage <=
-        kFrameWrapperSlotRva + sizeof(ULONG_PTR)) {
-        if (outReject != nullptr) {
-            *outReject = Wrp81FrameWrapperReject::ImageTooSmall;
+    ULONG_PTR primaryTargetRva = 0;
+    Wrp81FrameWrapperReject primaryReject = Wrp81FrameWrapperReject::None;
+    bool havePrimary = false;
+    for (const ULONG_PTR slotRva : kFrameWrapperSlotRvas) {
+        if (nt->OptionalHeader.SizeOfImage <= slotRva + sizeof(ULONG_PTR)) {
+            if (!havePrimary) {
+                primaryReject = Wrp81FrameWrapperReject::ImageTooSmall;
+                havePrimary = true;
+            }
+            continue;
         }
-        return 0;
+        const ULONG_PTR* slot = reinterpret_cast<const ULONG_PTR*>(
+            reinterpret_cast<BYTE*>(module) + slotRva);
+        ULONG_PTR candidateTargetRva = 0;
+        Wrp81FrameWrapperReject candidateReject = Wrp81FrameWrapperReject::None;
+        if (Wrp81IsAllowedFrameWrapperSetWindowBandTarget(module, *slot,
+                &candidateTargetRva, &candidateReject)) {
+            if (outTargetRva != nullptr) {
+                *outTargetRva = candidateTargetRva;
+            }
+            if (outReject != nullptr) {
+                *outReject = Wrp81FrameWrapperReject::None;
+            }
+            return slotRva;
+        }
+        if (!havePrimary) {
+            primaryTargetRva = candidateTargetRva;
+            primaryReject = candidateReject;
+            havePrimary = true;
+        }
     }
-    const ULONG_PTR* slot = reinterpret_cast<const ULONG_PTR*>(
-        reinterpret_cast<BYTE*>(module) + kFrameWrapperSlotRva);
-    return Wrp81IsAllowedFrameWrapperSetWindowBandTarget(module, *slot,
-        outTargetRva, outReject) ? kFrameWrapperSlotRva : 0;
+    if (outTargetRva != nullptr) {
+        *outTargetRva = primaryTargetRva;
+    }
+    if (outReject != nullptr) {
+        *outReject = primaryReject;
+    }
+    return 0;
 }
 
 extern "C" ULONG_PTR WINAPI
@@ -734,13 +772,14 @@ extern "C" BOOL Wrp81InstallFrameWrapperSetWindowBandHook(
     ULONG_PTR* slot = nullptr;
     ULONG_PTR previous = 0;
     BOOL ok = FALSE;
-    if (slotRva != kFrameWrapperSlotRva) {
+    if (slotRva == 0) {
         char line[384] = {0};
         std::snprintf(line, sizeof(line),
             "wrp81: twinui FrameWrapper SetWindowBand vtable hook FAILED "
-            "rva=0x%llX expected=0x%llX targetRva=0x%llX reason=%s\r\n",
+            "rva=0x%llX expected=0x%llX|0x%llX targetRva=0x%llX reason=%s\r\n",
             static_cast<unsigned long long>(slotRva),
-            static_cast<unsigned long long>(kFrameWrapperSlotRva),
+            static_cast<unsigned long long>(kFrameWrapperSlotRvas[0]),
+            static_cast<unsigned long long>(kFrameWrapperSlotRvas[1]),
             static_cast<unsigned long long>(targetRva),
             Wrp81FrameWrapperRejectName(reject));
         Wrp81LogMessage(line);
@@ -768,7 +807,7 @@ extern "C" BOOL Wrp81InstallFrameWrapperSetWindowBandHook(
             Wrp81LogMessage(line);
         } else {
             Wrp81SetRealFrameWrapperSetWindowBand(
-                reinterpret_cast<void*>(previous), targetRva);
+                reinterpret_cast<void*>(previous), targetRva, slotRva);
             ok = WriteIatSlot(slot, hook) ? TRUE : FALSE;
         }
         if (ok) {

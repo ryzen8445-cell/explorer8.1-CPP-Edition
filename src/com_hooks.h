@@ -424,7 +424,7 @@ extern "C" size_t WINAPI Wrp81FormatFrameWrapperSetWindowBandDiagnostic(
 extern "C" LONG WINAPI Hooked_FrameWrapperSetWindowBand(
     ULONG_PTR thisPtr, DWORD band, ULONG_PTR arg3, ULONG_PTR arg4) noexcept;
 void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
-    ULONG_PTR targetRva) noexcept;
+    ULONG_PTR targetRva, ULONG_PTR slotRva) noexcept;
 
 extern "C" void WINAPI Wrp81RecordClassAtom(ATOM atom,
     const wchar_t* name) noexcept;

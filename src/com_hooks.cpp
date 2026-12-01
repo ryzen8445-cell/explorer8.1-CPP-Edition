@@ -813,6 +813,9 @@ CreateWindowInBandFn g_realCreateWindowInBand = nullptr;
 CreateWindowInBandExFn g_realCreateWindowInBandEx = nullptr;
 FrameWrapperSetWindowBandFn g_realFrameWrapperSetWindowBand = nullptr;
 ULONG_PTR g_frameWrapperSetWindowBandTargetRva = 0;
+// Updated by the installer to the slot RVA that actually validated, so the
+// log reports the real layout instead of only the original 0x50EE70 pin.
+ULONG_PTR g_frameWrapperSetWindowBandSlotRva = 0x50EE70;
 
 // Class atoms returned by RegisterClassExW live in the window-station atom
 // table; GetAtomNameW can return 0 for them. Remember successful registrations
@@ -952,9 +955,10 @@ void Wrp81SetRealTrackPopupMenuApis(void* realEx, void* realPlain) noexcept {
 }
 
 void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
-    ULONG_PTR targetRva) noexcept {
+    ULONG_PTR targetRva, ULONG_PTR slotRva) noexcept {
     StoreRealApi(real, g_realFrameWrapperSetWindowBand);
     g_frameWrapperSetWindowBandTargetRva = targetRva;
+    g_frameWrapperSetWindowBandSlotRva = slotRva;
 }
 
 void Wrp81SetRealShellGuardApis(void* getShellWindow, void* findWindowW,
@@ -1644,7 +1648,7 @@ extern "C" LONG WINAPI Hooked_FrameWrapperSetWindowBand(
     snapshot.thisPtr = thisPtr;
     snapshot.vtable = thisPtr != 0
         ? *reinterpret_cast<const ULONG_PTR*>(thisPtr) : 0;
-    snapshot.slotRva = 0x50EE70;
+    snapshot.slotRva = g_frameWrapperSetWindowBandSlotRva;
     snapshot.targetFn = reinterpret_cast<ULONG_PTR>(realFn);
     snapshot.targetRva = g_frameWrapperSetWindowBandTargetRva;
     snapshot.band = band;

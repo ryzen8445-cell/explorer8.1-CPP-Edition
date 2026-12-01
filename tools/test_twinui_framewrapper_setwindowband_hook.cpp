@@ -64,6 +64,11 @@ constexpr DWORD kPinnedSlotRva = 0x50EE70;
 constexpr DWORD kExpectedTargetRva = 0x1B5930;
 constexpr DWORD kAllowedTargetRvaAlt = 0x1F5930;
 constexpr DWORD kShiftedTargetRva = 0x235930;
+// twinui.pcshell.dll 10.0.19041.7844: the FrameWrapper vtable is +0x1000 from
+// the original pin and SetWindowBand's low 16 bits are 0x5CE0, not 0x5930.
+constexpr DWORD kNewLayoutVtableRva = 0x50FE40;
+constexpr DWORD kNewLayoutSlotRva = 0x50FE70;
+constexpr DWORD kNewLayoutTargetRva = 0x1F5CE0;
 constexpr DWORD kWrongTargetRva = 0x1F5931;
 constexpr DWORD kWrongPageOffsetRva = 0x1F6930;
 constexpr DWORD kOutsideExecutableRva = 0x595930;
@@ -706,6 +711,78 @@ int main()
         !LogContainsSince(badPrologueLogStart, "targetRva=0x1F5930") ||
         !LogContainsSince(badPrologueLogStart, "reason=prologue_mismatch")) {
         return Fail("bad-prologue rejection log omitted candidate targetRva or reason");
+    }
+
+    // 10.0.19041.7844 layout: the FrameWrapper vtable moved +0x1000 and
+    // SetWindowBand's low 16 bits are 0x5CE0. The finder must consult the
+    // second candidate slot, accept the prologue-matched target, and the hook
+    // must log the real slot RVA rather than the original pin.
+    if (!WriteSlot(slot, kNeighbor0)) {
+        return Fail("invalidate primary slot before new-layout test");
+    }
+    WriteProbeTarget(fixture, kNewLayoutTargetRva);
+    {
+        ULONG_PTR* newVtable = AtRva(fixture, kNewLayoutVtableRva);
+        newVtable[0] = kNeighbor0;
+        newVtable[1] = kNeighbor1;
+        newVtable[2] = kNeighbor2;
+        newVtable[kSlotOffset / sizeof(ULONG_PTR)] =
+            reinterpret_cast<ULONG_PTR>(fixture) + kNewLayoutTargetRva;
+        newVtable[4] = kNeighbor4;
+        newVtable[5] = kNeighbor5;
+    }
+    const ULONG_PTR newLayoutDiscovered = findRva(fixture);
+    std::printf("NEW_LAYOUT_DISCOVERED_RVA=0x%llX\n",
+        static_cast<unsigned long long>(newLayoutDiscovered));
+    if (newLayoutDiscovered != kNewLayoutSlotRva) {
+        return Fail("finder did not accept the 10.0.19041.7844 slot RVA");
+    }
+
+    ULONG_PTR* newSlot = AtRva(fixture, kNewLayoutSlotRva);
+    reset();
+    const LONG_PTR newLayoutLogStart = LogSize();
+    const BOOL newLayoutInstall = install(fixture);
+    const LONG newLayoutState = state();
+    const ULONG_PTR newHookedSlot = *newSlot;
+    std::printf("INSTALL new_layout=%d state=%ld slot=%p inside=%d\n",
+        static_cast<int>(newLayoutInstall), static_cast<long>(newLayoutState),
+        reinterpret_cast<void*>(newHookedSlot),
+        AddressInsideModule(reinterpret_cast<void*>(newHookedSlot), hooks) ? 1 : 0);
+    if (newLayoutInstall == FALSE || newLayoutState != 1 ||
+        !AddressInsideModule(reinterpret_cast<void*>(newHookedSlot), hooks)) {
+        return Fail("10.0.19041.7844 slot was not patched");
+    }
+    if (!LogContainsSince(newLayoutLogStart, "installed rva=0x50FE70") ||
+        !LogContainsSince(newLayoutLogStart, "targetRva=0x1F5CE0")) {
+        return Fail("new-layout install log omitted slot/target RVA");
+    }
+
+    BYTE* newTarget = reinterpret_cast<BYTE*>(fixture) + kNewLayoutTargetRva;
+    std::memcpy(newTarget, forwardStub, sizeof(forwardStub));
+    FlushInstructionCache(GetCurrentProcess(), newTarget, sizeof(forwardStub));
+
+    SetWindowBandFn newHookedSetWindowBand = nullptr;
+    std::memcpy(&newHookedSetWindowBand, &newHookedSlot,
+        sizeof(newHookedSetWindowBand));
+    g_forwarded = {};
+    g_fakeHr = kExpectedHr;
+    g_fakeLastError = ERROR_ACCESS_DENIED;
+    const LONG_PTR newCallLogStart = LogSize();
+    const LONG newForwardHr = newHookedSetWindowBand(fakeThis, 2, fakeArg3,
+        fakeArg4);
+    const DWORD newForwardError = GetLastError();
+    std::printf("NEW_LAYOUT_FORWARD hr=0x%08lX err=%lu calls=%lu\n",
+        static_cast<unsigned long>(newForwardHr),
+        static_cast<unsigned long>(newForwardError),
+        static_cast<unsigned long>(g_forwarded.count));
+    if (newForwardHr != kExpectedHr ||
+        newForwardError != ERROR_ACCESS_DENIED || g_forwarded.count != 1 ||
+        g_forwarded.band != 2) {
+        return Fail("new-layout hook did not forward arguments/result");
+    }
+    if (!LogContainsSince(newCallLogStart, "slotRva=0x50FE70") ||
+        !LogContainsSince(newCallLogStart, "targetRva=0x1F5CE0")) {
+        return Fail("new-layout invocation log omitted slot/target RVA");
     }
 
     UnmapViewOfFile(fixture);
