@@ -32,6 +32,8 @@
 - [x] Append exact commands/outputs and Evidence IDs to `docs/real-target-report.md` (section 10ad) and `docs/superpowers\plans\ledger-wrp81.md` (entry 174).
 - [x] Fixed `Makefile sandbox-payload` copy failure; stale-payload hazard now fixed too (in-VM runner resets `wrp81.log` and `theme_guard.log` before use, reports `LOG_RESET=`/`THEME_GUARD_LOG_RESET=`, and the wiring test asserts each reset precedes its consumer).
 - [x] Fixed WER empty-file evidence inflation: the in-VM WER scan now skips null/whitespace content before the `explorer|twinui|80270233` filter (archived run had counted a 0-byte `WER\Temp` file); the wiring test asserts the guard precedes the filter.
+- [x] Fixed structured WER evidence dropping signature values: the in-VM scan now also records `Sig[n].Name=`/`Sig[n].Value=` lines, so exception code and offset are captured as structured `WER_FILE_LINE` entries instead of only inside truncated `content=`.
+- [x] Fixed `test_taskbar_com_proxy` loading an external checkout's DLL: the test now derives `wrp81.dll`/`wrp81.log` from its own executable path, and the wiring test fails if any test source hardcodes a `Desktop\WIN81SHELL` path or drops `GetModuleFileNameW`.
 - [x] Maintain: no host target launch, no Windows 8.1 shell success claim.
 
 ## Phase 5 — Fail-fast HRESULT pinning (2026-11-24)

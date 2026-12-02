@@ -198,7 +198,7 @@ try {
             $flat = ($werText -replace '\s+', ' ')
             if ($flat.Length -gt 4000) { $flat = $flat.Substring(0, 4000) }
             Write-Line ('WER_FILE path=' + $wf.FullName + ' bytes=' + $wf.Length + ' content=' + $flat)
-            $infoLines = @($werText -split "`r?`n" | Where-Object { $_ -match 'ExceptionInformation|Exception Code|Exception Offset' })
+            $infoLines = @($werText -split "`r?`n" | Where-Object { $_ -match 'ExceptionInformation|Exception Code|Exception Offset|Sig\[\d+\]\.Name=|Sig\[\d+\]\.Value=' })
             foreach ($infoLine in $infoLines) {
                 $one = ($infoLine -replace '\s+', ' ')
                 if ($one.Length -gt 1200) { $one = $one.Substring(0, 1200) }

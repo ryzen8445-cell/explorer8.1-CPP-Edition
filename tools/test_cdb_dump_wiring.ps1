@@ -67,6 +67,11 @@ if (-not (Test-Path -LiteralPath $runner)) {
     if ($werEmptyGuard -ge 0 -and $werFilter -ge 0 -and $werEmptyGuard -gt $werFilter) {
         Fail 'WER empty-content guard appears after the content filter'
     }
+    foreach ($needle in @('Sig\[\d+\]\.Value=')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner WER evidence filter"
+        }
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {
@@ -152,6 +157,22 @@ foreach ($path in @($runner, $analyzer, $launcher, $harnessRunner)) {
     [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
     if (@($errors).Count -gt 0) {
         Fail "parse errors in $path : $(@($errors).Count)"
+    }
+}
+
+foreach ($source in @(Get-ChildItem -LiteralPath (Join-Path $root 'tools') -Filter 'test_*.cpp' -File)) {
+    $sourceText = Get-Content -LiteralPath $source.FullName -Raw
+    if ($sourceText -match 'Desktop[\\/]{1,2}WIN81SHELL') {
+        Fail "test source hardcodes an external checkout path: $($source.Name)"
+    }
+}
+$taskbarTest = Join-Path $root 'tools\test_taskbar_com_proxy.cpp'
+if (Test-Path -LiteralPath $taskbarTest) {
+    $taskbarText = Get-Content -LiteralPath $taskbarTest -Raw
+    foreach ($needle in @('GetModuleFileNameW')) {
+        if (-not $taskbarText.Contains($needle)) {
+            Fail "missing $needle in taskbar proxy test"
+        }
     }
 }
 
