@@ -43,6 +43,20 @@ if (-not (Test-Path -LiteralPath $runner)) {
     if ($resetReport -ge 0 -and $targetLaunch -ge 0 -and $resetReport -gt $targetLaunch) {
         Fail 'sandbox log reset report appears after target launch'
     }
+    foreach ($needle in @('Remove-Item -LiteralPath $guardLog', 'THEME_GUARD_LOG_RESET=')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner"
+        }
+    }
+    $guardLogReset = $text.IndexOf('Remove-Item -LiteralPath $guardLog')
+    $guardLogReport = $text.IndexOf('THEME_GUARD_LOG_RESET=')
+    $themeInvoke = $text.IndexOf('-File $themeGuardScript')
+    if ($guardLogReset -ge 0 -and $themeInvoke -ge 0 -and $guardLogReset -gt $themeInvoke) {
+        Fail 'theme guard log reset appears after theme guard invocation'
+    }
+    if ($guardLogReport -ge 0 -and $themeInvoke -ge 0 -and $guardLogReport -gt $themeInvoke) {
+        Fail 'theme guard log reset report appears after theme guard invocation'
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {

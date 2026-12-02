@@ -130,6 +130,16 @@ Write-Line ('THEME_GUARD_ENABLED=' + [int]$themeGuardOn)
 if ($themeGuardOn) {
     if (Test-Path -LiteralPath $themeGuardScript) {
         $guardLog = Join-Path $outDir 'theme_guard.log'
+        $guardLogResetOk = $false
+        try {
+            if (Test-Path -LiteralPath $guardLog) {
+                Remove-Item -LiteralPath $guardLog -Force -ErrorAction Stop
+            }
+            $guardLogResetOk = -not (Test-Path -LiteralPath $guardLog)
+        } catch {
+            Write-Line ('THEME_GUARD_LOG_RESET_ERROR=' + $_.Exception.Message)
+        }
+        Write-Line ('THEME_GUARD_LOG_RESET=' + [int]$guardLogResetOk)
         $guardOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $themeGuardScript `
             -Mode Apply -AssetDir $themeGuardAssets -LogPath $guardLog 2>&1
         foreach ($line in $guardOutput) { Write-Line ('THEME_GUARD ' + $line) }
