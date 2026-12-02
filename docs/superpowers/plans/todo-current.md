@@ -30,7 +30,7 @@
 
 ## Documentation
 - [x] Append exact commands/outputs and Evidence IDs to `docs/real-target-report.md` (section 10ad) and `docs/superpowers\plans\ledger-wrp81.md` (entry 174).
-- [x] Fix or document `Makefile sandbox-payload` copy failure and stale-payload hazard.
+- [x] Fixed `Makefile sandbox-payload` copy failure; stale-payload hazard now fixed too (in-VM runner resets `wrp81.log` and `theme_guard.log` before use, reports `LOG_RESET=`/`THEME_GUARD_LOG_RESET=`, and the wiring test asserts each reset precedes its consumer).
 - [x] Maintain: no host target launch, no Windows 8.1 shell success claim.
 
 ## Phase 5 — Fail-fast HRESULT pinning (2026-11-24)
