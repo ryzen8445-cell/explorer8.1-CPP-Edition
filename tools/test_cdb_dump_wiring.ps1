@@ -57,6 +57,16 @@ if (-not (Test-Path -LiteralPath $runner)) {
     if ($guardLogReport -ge 0 -and $themeInvoke -ge 0 -and $guardLogReport -gt $themeInvoke) {
         Fail 'theme guard log reset report appears after theme guard invocation'
     }
+    foreach ($needle in @('[string]::IsNullOrWhiteSpace($werText)')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner"
+        }
+    }
+    $werEmptyGuard = $text.IndexOf('[string]::IsNullOrWhiteSpace($werText)')
+    $werFilter = $text.IndexOf("werText -notmatch 'explorer|twinui|80270233'")
+    if ($werEmptyGuard -ge 0 -and $werFilter -ge 0 -and $werEmptyGuard -gt $werFilter) {
+        Fail 'WER empty-content guard appears after the content filter'
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {

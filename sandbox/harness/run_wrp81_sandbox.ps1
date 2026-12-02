@@ -193,6 +193,7 @@ try {
         $werFiles = @(Get-ChildItem -LiteralPath $werRoot -Recurse -File -ErrorAction SilentlyContinue)
         foreach ($wf in $werFiles) {
             $werText = Get-Content -LiteralPath $wf.FullName -Raw -ErrorAction SilentlyContinue
+            if ([string]::IsNullOrWhiteSpace($werText)) { continue }
             if ($werText -notmatch 'explorer|twinui|80270233') { continue }
             $flat = ($werText -replace '\s+', ' ')
             if ($flat.Length -gt 4000) { $flat = $flat.Substring(0, 4000) }
