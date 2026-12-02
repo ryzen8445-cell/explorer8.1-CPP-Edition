@@ -72,6 +72,21 @@ if (-not (Test-Path -LiteralPath $runner)) {
             Fail "missing $needle in sandbox runner WER evidence filter"
         }
     }
+    foreach ($needle in @('$runStart = Get-Date', 'WER_SCAN_SINCE=', 'LastWriteTime -lt $runStart', 'mtime=')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner WER time scope"
+        }
+    }
+    $runStartDecl = $text.IndexOf('$runStart = Get-Date')
+    $launchForTime = $text.IndexOf('Start-Process -FilePath $exe')
+    if ($runStartDecl -ge 0 -and $launchForTime -ge 0 -and $runStartDecl -gt $launchForTime) {
+        Fail 'run start timestamp is captured after target launch'
+    }
+    $werTimeFilter = $text.IndexOf('LastWriteTime -lt $runStart')
+    $werRead = $text.IndexOf('$werText = Get-Content')
+    if ($werTimeFilter -ge 0 -and $werRead -ge 0 -and $werTimeFilter -gt $werRead) {
+        Fail 'WER time filter appears after the file is read'
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {

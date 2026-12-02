@@ -34,6 +34,7 @@
 - [x] Fixed WER empty-file evidence inflation: the in-VM WER scan now skips null/whitespace content before the `explorer|twinui|80270233` filter (archived run had counted a 0-byte `WER\Temp` file); the wiring test asserts the guard precedes the filter.
 - [x] Fixed structured WER evidence dropping signature values: the in-VM scan now also records `Sig[n].Name=`/`Sig[n].Value=` lines, so exception code and offset are captured as structured `WER_FILE_LINE` entries instead of only inside truncated `content=`.
 - [x] Fixed `test_taskbar_com_proxy` loading an external checkout's DLL: the test now derives `wrp81.dll`/`wrp81.log` from its own executable path, and the wiring test fails if any test source hardcodes a `Desktop\WIN81SHELL` path or drops `GetModuleFileNameW`.
+- [x] Scoped WER evidence to the current run: the harness records `WER_SCAN_SINCE=` from `$runStart`, skips WER files older than that before reading them, and writes `mtime=` on every `WER_FILE`; the wiring test asserts the timestamp precedes launch and the filter precedes the read (host archive had 11 stale matching reports).
 - [x] Maintain: no host target launch, no Windows 8.1 shell success claim.
 
 ## Phase 5 — Fail-fast HRESULT pinning (2026-11-24)

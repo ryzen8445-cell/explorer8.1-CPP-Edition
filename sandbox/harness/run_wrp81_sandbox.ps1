@@ -7,6 +7,7 @@ $exe     = Join-Path $testDir 'explorer.exe'
 $log     = Join-Path $testDir 'wrp81.log'
 $summary = Join-Path $outDir 'sandbox_summary.txt'
 $capture = Join-Path $outDir 'desktop_capture.bmp'
+$runStart = Get-Date
 
 function Write-Line([string]$Text) {
     Add-Content -LiteralPath $summary -Value $Text -Encoding UTF8
@@ -16,6 +17,7 @@ function Write-Line([string]$Text) {
 Set-Content -LiteralPath $summary -Encoding UTF8 -Value @(
     'WRP81_SANDBOX_RUN_BEGIN',
     ('RUN_AT=' + (Get-Date).ToString('o')),
+    ('WER_SCAN_SINCE=' + $runStart.ToString('o')),
     ('USER=' + $env:USERNAME),
     ('COMPUTER=' + $env:COMPUTERNAME)
 )
@@ -192,12 +194,13 @@ try {
         if (-not (Test-Path -LiteralPath $werRoot)) { continue }
         $werFiles = @(Get-ChildItem -LiteralPath $werRoot -Recurse -File -ErrorAction SilentlyContinue)
         foreach ($wf in $werFiles) {
+            if ($wf.LastWriteTime -lt $runStart) { continue }
             $werText = Get-Content -LiteralPath $wf.FullName -Raw -ErrorAction SilentlyContinue
             if ([string]::IsNullOrWhiteSpace($werText)) { continue }
             if ($werText -notmatch 'explorer|twinui|80270233') { continue }
             $flat = ($werText -replace '\s+', ' ')
             if ($flat.Length -gt 4000) { $flat = $flat.Substring(0, 4000) }
-            Write-Line ('WER_FILE path=' + $wf.FullName + ' bytes=' + $wf.Length + ' content=' + $flat)
+            Write-Line ('WER_FILE path=' + $wf.FullName + ' mtime=' + $wf.LastWriteTime.ToString('o') + ' bytes=' + $wf.Length + ' content=' + $flat)
             $infoLines = @($werText -split "`r?`n" | Where-Object { $_ -match 'ExceptionInformation|Exception Code|Exception Offset|Sig\[\d+\]\.Name=|Sig\[\d+\]\.Value=' })
             foreach ($infoLine in $infoLines) {
                 $one = ($infoLine -replace '\s+', ' ')
