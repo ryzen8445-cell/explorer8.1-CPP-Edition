@@ -78,6 +78,17 @@ for ($i = 0; $i -lt 5; $i++) {
 $after = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 Write-Line ('SANDBOX_EXPLORER_AFTER=' + ($after -join ','))
 
+$logResetOk = $false
+try {
+    if (Test-Path -LiteralPath $log) {
+        Remove-Item -LiteralPath $log -Force -ErrorAction Stop
+    }
+    $logResetOk = -not (Test-Path -LiteralPath $log)
+} catch {
+    Write-Line ('LOG_RESET_ERROR=' + $_.Exception.Message)
+}
+Write-Line ('LOG_RESET=' + [int]$logResetOk)
+
 try {
     $proc = Start-Process -FilePath $exe -WorkingDirectory $testDir -PassThru -ErrorAction Stop
 } catch {

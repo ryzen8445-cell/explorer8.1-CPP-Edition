@@ -29,6 +29,20 @@ if (-not (Test-Path -LiteralPath $runner)) {
             Fail "missing value-level assertion $needle in sandbox runner"
         }
     }
+    foreach ($needle in @('Remove-Item -LiteralPath $log', 'LOG_RESET=')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner"
+        }
+    }
+    $logReset = $text.IndexOf('Remove-Item -LiteralPath $log')
+    $resetReport = $text.IndexOf('LOG_RESET=')
+    $targetLaunch = $text.IndexOf('Start-Process -FilePath $exe')
+    if ($logReset -ge 0 -and $targetLaunch -ge 0 -and $logReset -gt $targetLaunch) {
+        Fail 'sandbox log reset appears after target launch'
+    }
+    if ($resetReport -ge 0 -and $targetLaunch -ge 0 -and $resetReport -gt $targetLaunch) {
+        Fail 'sandbox log reset report appears after target launch'
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {
