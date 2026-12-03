@@ -161,7 +161,17 @@ try {
 }
 
 try {
-    $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $runStart } -ErrorAction Stop |
+    $rawEvents = @()
+    $noMatchingEvents = $false
+    try {
+        $rawEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $runStart } -ErrorAction Stop)
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+            throw
+        }
+        $noMatchingEvents = $true
+    }
+    $events = @($rawEvents |
         Where-Object { $_.TimeCreated -ge $runStart } |
         Where-Object { $_.Message -match 'explorer' -or $_.ProviderName -match 'Application Error|Windows Error Reporting|Application Hang' } |
         Select-Object -First 20)
@@ -177,6 +187,8 @@ try {
             Write-Line ('EVENTLOG_XML_ERROR id=' + $ev.Id + ' ' + $_.Exception.Message)
         }
     }
+    Write-Line ('EVENTLOG_RAW_COUNT=' + $rawEvents.Count)
+    Write-Line ('EVENTLOG_NO_MATCH=' + [int]$noMatchingEvents)
     Write-Line ('EVENTLOG_COUNT=' + $events.Count)
 } catch {
     Write-Line ('EVENTLOG_ERROR=' + $_.Exception.Message)

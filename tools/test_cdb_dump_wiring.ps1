@@ -100,6 +100,16 @@ if (-not (Test-Path -LiteralPath $runner)) {
     if ($eventScope -ge 0 -and $eventCount -ge 0 -and $eventScope -gt $eventCount) {
         Fail 'event log time scope appears after event counting'
     }
+    foreach ($needle in @('NoMatchingEventsFound', 'EVENTLOG_RAW_COUNT=')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner event log handling"
+        }
+    }
+    $noMatch = $text.IndexOf('NoMatchingEventsFound')
+    $eventError = $text.IndexOf('EVENTLOG_ERROR=')
+    if ($noMatch -ge 0 -and $eventError -ge 0 -and $noMatch -gt $eventError) {
+        Fail 'no-matching-events handling appears after the event log error path'
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {
