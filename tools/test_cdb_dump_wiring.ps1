@@ -110,6 +110,28 @@ if (-not (Test-Path -LiteralPath $runner)) {
     if ($noMatch -ge 0 -and $eventError -ge 0 -and $noMatch -gt $eventError) {
         Fail 'no-matching-events handling appears after the event log error path'
     }
+    foreach ($needle in @('screenshot_shell_1.png', 'screenshot_shell_2.png',
+                          'ImageFormat]::Png', 'CopyFromScreen', '$Tag + ''_ERROR=0''')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner screenshot capture"
+        }
+    }
+    $shot1Call = $text.IndexOf("Save-Screenshot -Path `$screenshot1 -Tag 'SCREENSHOT_1'")
+    $shot2Call = $text.IndexOf("Save-Screenshot -Path `$screenshot2 -Tag 'SCREENSHOT_2'")
+    if ($shot1Call -lt 0) { Fail 'missing screenshot 1 capture call in sandbox runner' }
+    if ($shot2Call -lt 0) { Fail 'missing screenshot 2 capture call in sandbox runner' }
+    $launchForShot = $text.IndexOf('Start-Process -FilePath $exe')
+    if ($shot1Call -ge 0 -and $launchForShot -ge 0 -and $shot1Call -lt $launchForShot) {
+        Fail 'screenshot 1 capture call appears before target launch'
+    }
+    $themeForShot = $text.IndexOf('-File $themeGuardScript')
+    if ($shot2Call -ge 0 -and $themeForShot -ge 0 -and $shot2Call -lt $themeForShot) {
+        Fail 'screenshot 2 capture call appears before the theme guard runs'
+    }
+    $teardownForShot = $text.IndexOf('Stop-Process -Id $proc.Id')
+    if ($shot2Call -ge 0 -and $teardownForShot -ge 0 -and $shot2Call -gt $teardownForShot) {
+        Fail 'screenshot 2 capture call appears after target teardown'
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {
@@ -161,6 +183,11 @@ if (-not (Test-Path -LiteralPath $launcher)) {
     if ($onceWrites -ne 1) {
         Fail "expected exactly one sentinel write, found $onceWrites"
     }
+    foreach ($needle in @('screenshot_shell_1.png', 'screenshot_shell_2.png', 'theme_guard.log')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in cdb launcher stale-output cleanup"
+        }
+    }
 }
 
 if (-not (Test-Path -LiteralPath $wsb)) {
@@ -171,6 +198,9 @@ if (-not (Test-Path -LiteralPath $wsb)) {
         if (-not $wsbText.Contains($needle)) {
             Fail "missing $needle in sandbox config"
         }
+    }
+    if (-not $wsbText.Contains('WRP81_THEME_GUARD=1')) {
+        Fail 'sandbox config does not opt in to the theme guard'
     }
     if ($wsbText.Contains('WIN81SHELL CPP EDITION')) {
         Fail 'sandbox config still maps the main checkout'
@@ -184,6 +214,21 @@ if (-not (Test-Path -LiteralPath $harnessRunner)) {
     $harnessHash = (Get-FileHash -LiteralPath $harnessRunner -Algorithm SHA256).Hash
     if ($harnessHash -ne $runnerHash) {
         Fail 'in-VM harness runner differs from sandbox runner'
+    }
+}
+
+$payloadRunner = Join-Path $root 'sandbox\payload\run_wrp81_sandbox.ps1'
+if (Test-Path -LiteralPath $payloadRunner) {
+    $payloadHash = (Get-FileHash -LiteralPath $payloadRunner -Algorithm SHA256).Hash
+    $runnerHash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash
+    if ($payloadHash -ne $runnerHash) {
+        Fail 'payload runner differs from sandbox runner'
+    }
+    $payloadText = Get-Content -LiteralPath $payloadRunner -Raw
+    foreach ($needle in @('screenshot_shell_1.png', 'screenshot_shell_2.png', 'ImageFormat]::Png')) {
+        if (-not $payloadText.Contains($needle)) {
+            Fail "missing $needle in payload runner screenshot capture"
+        }
     }
 }
 

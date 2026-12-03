@@ -53,7 +53,9 @@ New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 Set-Content -LiteralPath $once -Encoding UTF8 -Value ('SANDBOX_RUN_ONCE=1 AT=' + (Get-Date).ToString('o'))
 $dumpDir = Join-Path $outDir 'dumps'
 New-Item -ItemType Directory -Path $dumpDir -Force | Out-Null
-foreach ($path in @($summary, (Join-Path $outDir 'wrp81.log'), (Join-Path $outDir 'desktop_capture.bmp'))) {
+foreach ($path in @($summary, (Join-Path $outDir 'wrp81.log'), (Join-Path $outDir 'desktop_capture.bmp'),
+                   (Join-Path $outDir 'screenshot_shell_1.png'), (Join-Path $outDir 'screenshot_shell_2.png'),
+                   (Join-Path $outDir 'theme_guard.log'))) {
     if (Test-Path -LiteralPath $path) {
         Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     }

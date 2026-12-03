@@ -17,6 +17,6 @@
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\wrp81_harness\run_wrp81_sandbox.ps1</Command>
+    <Command>cmd.exe /c "set WRP81_THEME_GUARD=1&amp;&amp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\wrp81_harness\run_wrp81_sandbox.ps1"</Command>
   </LogonCommand>
 </Configuration>

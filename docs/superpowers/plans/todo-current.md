@@ -37,6 +37,7 @@
 - [x] Scoped WER evidence to the current run: the harness records `WER_SCAN_SINCE=` from `$runStart`, skips WER files older than that before reading them, and writes `mtime=` on every `WER_FILE`; the wiring test asserts the timestamp precedes launch and the filter precedes the read (host archive had 11 stale matching reports).
 - [x] Scoped event-log evidence to the current run: replaced the relative `StartTime = (Get-Date).AddMinutes(-5)` window with `StartTime = $runStart` plus `TimeCreated -ge $runStart`; the wiring test forbids `AddMinutes(-5)` and asserts the scope precedes `EVENTLOG_COUNT=`.
 - [x] Fixed false `EVENTLOG_ERROR` on clean runs: `Get-WinEvent` throws `NoMatchingEventsFound` when the run window has no Application events, which the harness reported as a query error; the harness now treats that specific error as an empty result and emits `EVENTLOG_RAW_COUNT=`, `EVENTLOG_NO_MATCH=`, `EVENTLOG_COUNT=0`.
+- [x] Added in-guest PNG screenshots: `Save-Screenshot` uses `System.Drawing`/`CopyFromScreen` and `ImageFormat]::Png` to write `screenshot_shell_1.png` (right after shell launch) and `screenshot_shell_2.png` (after the theme guard settles), logging `SCREENSHOT_1_*`/`SCREENSHOT_2_*` path/size/resolution/error; the launcher clears stale PNGs and `theme_guard.log`, the `.wsb` opts in with `WRP81_THEME_GUARD=1`, and the wiring test pins call ordering, payload byte-identity, and cleanup.
 - [x] Maintain: no host target launch, no Windows 8.1 shell success claim.
 
 ## Phase 5 — Fail-fast HRESULT pinning (2026-11-24)

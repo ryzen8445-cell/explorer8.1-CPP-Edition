@@ -7,11 +7,40 @@ $exe     = Join-Path $testDir 'explorer.exe'
 $log     = Join-Path $testDir 'wrp81.log'
 $summary = Join-Path $outDir 'sandbox_summary.txt'
 $capture = Join-Path $outDir 'desktop_capture.bmp'
+$screenshot1 = Join-Path $outDir 'screenshot_shell_1.png'
+$screenshot2 = Join-Path $outDir 'screenshot_shell_2.png'
 $runStart = Get-Date
 
 function Write-Line([string]$Text) {
     Add-Content -LiteralPath $summary -Value $Text -Encoding UTF8
     Write-Output $Text
+}
+
+# Saves the visible guest desktop as a PNG and records path, size, resolution
+# and an explicit error flag. Used twice: right after the shell is up and again
+# after the optional theme guard has settled, so both states are inspectable
+# without relying on the BMP copy taken at the very end of the run.
+function Save-Screenshot([string]$Path, [string]$Tag) {
+    try {
+        Add-Type -AssemblyName System.Drawing
+        Add-Type -AssemblyName System.Windows.Forms
+        $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        $shot = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+        $gfx = [System.Drawing.Graphics]::FromImage($shot)
+        try {
+            $gfx.CopyFromScreen($bounds.X, $bounds.Y, 0, 0, $shot.Size)
+            $shot.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $gfx.Dispose()
+            $shot.Dispose()
+        }
+        Write-Line ($Tag + '_PATH=' + $Path)
+        Write-Line ($Tag + '_BYTES=' + (Get-Item -LiteralPath $Path).Length)
+        Write-Line ($Tag + '_RESOLUTION=' + $bounds.Width + 'x' + $bounds.Height)
+        Write-Line ($Tag + '_ERROR=0')
+    } catch {
+        Write-Line ($Tag + '_ERROR=1 ' + $_.Exception.Message)
+    }
 }
 
 Set-Content -LiteralPath $summary -Encoding UTF8 -Value @(
@@ -123,6 +152,8 @@ if ($proc.HasExited) {
     Write-Line 'TARGET_EXITED=0'
 }
 
+Save-Screenshot -Path $screenshot1 -Tag 'SCREENSHOT_1'
+
 # Optional Windows 8.1 visual-style guard. Off unless the run opts in, and a
 # no-op when no genuine 6.3.9600 style was staged (tools/theme/Stage-Win81Theme.ps1).
 $themeGuardScript = Join-Path $testDir 'theme\Apply-Win81Theme.ps1'
@@ -150,6 +181,9 @@ if ($themeGuardOn) {
         Write-Line ('THEME_GUARD_SCRIPT_MISSING=' + $themeGuardScript)
     }
 }
+
+Start-Sleep -Seconds 3
+Save-Screenshot -Path $screenshot2 -Tag 'SCREENSHOT_2'
 
 try {
     $explorers = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop)
