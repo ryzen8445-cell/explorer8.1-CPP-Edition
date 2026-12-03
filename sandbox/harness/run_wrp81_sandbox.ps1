@@ -43,6 +43,45 @@ function Save-Screenshot([string]$Path, [string]$Tag) {
     }
 }
 
+# Optional Windows 8.1 visual-style guard. Off unless the run opts in, and a
+# no-op when no genuine 6.3.9600 style was staged (tools/theme/Stage-Win81Theme.ps1).
+# It runs once before the shell starts (so the shell measures its themed children
+# against the 8.1 part/state set) and once after, to repair any reset the shell
+# performs while starting.
+$themeGuardScript = Join-Path $testDir 'theme\Apply-Win81Theme.ps1'
+$themeGuardAssets = Join-Path $testDir 'themes\win81'
+$themeGuardOn = ($env:WRP81_THEME_GUARD -eq '1')
+$guardLog = Join-Path $outDir 'theme_guard.log'
+$script:ThemeGuardLogReset = $false
+$script:ThemeGuardExit = 0
+
+function Invoke-ThemeGuard([string]$Mode, [string]$Tag) {
+    if (-not $themeGuardOn) { return }
+    if (-not (Test-Path -LiteralPath $themeGuardScript)) {
+        Write-Line ('THEME_GUARD_SCRIPT_MISSING=' + $themeGuardScript)
+        $script:ThemeGuardExit = 1
+        return
+    }
+    if (-not $script:ThemeGuardLogReset) {
+        $guardLogResetOk = $false
+        try {
+            if (Test-Path -LiteralPath $guardLog) {
+                Remove-Item -LiteralPath $guardLog -Force -ErrorAction Stop
+            }
+            $guardLogResetOk = -not (Test-Path -LiteralPath $guardLog)
+        } catch {
+            Write-Line ('THEME_GUARD_LOG_RESET_ERROR=' + $_.Exception.Message)
+        }
+        Write-Line ('THEME_GUARD_LOG_RESET=' + [int]$guardLogResetOk)
+        $script:ThemeGuardLogReset = $true
+    }
+    $guardOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $themeGuardScript `
+        -Mode $Mode -AssetDir $themeGuardAssets -LogPath $guardLog 2>&1
+    foreach ($line in $guardOutput) { Write-Line ($Tag + ' ' + $line) }
+    $script:ThemeGuardExit = $LASTEXITCODE
+    Write-Line ($Tag + '_EXIT=' + $script:ThemeGuardExit)
+}
+
 Set-Content -LiteralPath $summary -Encoding UTF8 -Value @(
     'WRP81_SANDBOX_RUN_BEGIN',
     ('RUN_AT=' + (Get-Date).ToString('o')),
@@ -120,6 +159,14 @@ try {
 }
 Write-Line ('LOG_RESET=' + [int]$logResetOk)
 
+Write-Line ('THEME_GUARD_ENABLED=' + [int]$themeGuardOn)
+if ($themeGuardOn) {
+    Invoke-ThemeGuard -Mode Apply -Tag 'THEME_GUARD_PRELAUNCH'
+    Write-Line ('THEME_PRELAUNCH_APPLIED=' + [int]($script:ThemeGuardExit -eq 0))
+    # Let the theme service and any pending styles settle before the shell maps.
+    Start-Sleep -Seconds 2
+}
+
 try {
     $proc = Start-Process -FilePath $exe -WorkingDirectory $testDir -PassThru -ErrorAction Stop
 } catch {
@@ -154,32 +201,12 @@ if ($proc.HasExited) {
 
 Save-Screenshot -Path $screenshot1 -Tag 'SCREENSHOT_1'
 
-# Optional Windows 8.1 visual-style guard. Off unless the run opts in, and a
-# no-op when no genuine 6.3.9600 style was staged (tools/theme/Stage-Win81Theme.ps1).
-$themeGuardScript = Join-Path $testDir 'theme\Apply-Win81Theme.ps1'
-$themeGuardAssets = Join-Path $testDir 'themes\win81'
-$themeGuardOn = ($env:WRP81_THEME_GUARD -eq '1')
-Write-Line ('THEME_GUARD_ENABLED=' + [int]$themeGuardOn)
+# The 8.1 style was already installed before launch; re-apply after the shell is
+# up to repair any reset it performed while starting, then let it settle before
+# the second screenshot.
 if ($themeGuardOn) {
-    if (Test-Path -LiteralPath $themeGuardScript) {
-        $guardLog = Join-Path $outDir 'theme_guard.log'
-        $guardLogResetOk = $false
-        try {
-            if (Test-Path -LiteralPath $guardLog) {
-                Remove-Item -LiteralPath $guardLog -Force -ErrorAction Stop
-            }
-            $guardLogResetOk = -not (Test-Path -LiteralPath $guardLog)
-        } catch {
-            Write-Line ('THEME_GUARD_LOG_RESET_ERROR=' + $_.Exception.Message)
-        }
-        Write-Line ('THEME_GUARD_LOG_RESET=' + [int]$guardLogResetOk)
-        $guardOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $themeGuardScript `
-            -Mode Apply -AssetDir $themeGuardAssets -LogPath $guardLog 2>&1
-        foreach ($line in $guardOutput) { Write-Line ('THEME_GUARD ' + $line) }
-        Write-Line ('THEME_GUARD_EXIT=' + $LASTEXITCODE)
-    } else {
-        Write-Line ('THEME_GUARD_SCRIPT_MISSING=' + $themeGuardScript)
-    }
+    Invoke-ThemeGuard -Mode Apply -Tag 'THEME_GUARD'
+    Write-Line ('THEME_GUARD_POSTLAUNCH_APPLIED=' + [int]($script:ThemeGuardExit -eq 0))
 }
 
 Start-Sleep -Seconds 3
@@ -375,12 +402,42 @@ public static class Wrp81WinEnum
 }
 "@
 
+function Get-WindowRectFromEnum([string[]]$Lines, [string]$ClassName) {
+    $pattern = 'class=' + [regex]::Escape($ClassName) + '\s.*?rect=\((-?\d+),(-?\d+)\)-\((-?\d+),(-?\d+)\)'
+    foreach ($line in $Lines) {
+        $m = [regex]::Match($line, $pattern)
+        if ($m.Success) {
+            return [pscustomobject]@{
+                L = [int]$m.Groups[1].Value
+                T = [int]$m.Groups[2].Value
+                R = [int]$m.Groups[3].Value
+                B = [int]$m.Groups[4].Value
+            }
+        }
+    }
+    return $null
+}
+
+$startRect = $null
+$sysPagerRect = $null
+$clockRect = $null
 try {
-    foreach ($line in [Wrp81WinEnum]::Capture([uint32]$proc.Id)) {
+    $winEnumLines = [Wrp81WinEnum]::Capture([uint32]$proc.Id)
+    foreach ($line in $winEnumLines) {
         Write-Line ('WIN_ENUM ' + $line)
+    }
+    $startRect = Get-WindowRectFromEnum $winEnumLines 'Start'
+    $sysPagerRect = Get-WindowRectFromEnum $winEnumLines 'SysPager'
+    $clockRect = Get-WindowRectFromEnum $winEnumLines 'TrayClockWClass'
+    Write-Line ('START_WIDTH=' + $(if ($startRect) { $startRect.R - $startRect.L } else { -1 }))
+    Write-Line ('SYS_PAGER_WIDTH=' + $(if ($sysPagerRect) { $sysPagerRect.R - $sysPagerRect.L } else { -1 }))
+    if ($clockRect) {
+        Write-Line ('TRAYCLOCK_RECT=' + $clockRect.L + ',' + $clockRect.T + ',' + $clockRect.R + ',' + $clockRect.B)
     }
 } catch {
     Write-Line ('WIN_ENUM_ERROR=' + $_.Exception.Message)
+    Write-Line 'START_WIDTH=-1'
+    Write-Line 'SYS_PAGER_WIDTH=-1'
 }
 
 try {
@@ -400,6 +457,52 @@ try {
 } catch {
     Write-Line ('CAPTURE_ERROR=1 ' + $_.Exception.Message)
 }
+
+# Clock readability metric: count pixels inside the TrayClockWClass rect that
+# differ from the rect's dominant colour. A blank panel yields 0; rendered text
+# yields a positive count regardless of whether the glyphs are dark or light.
+$clockInk = -1
+if ($null -ne $clockRect) {
+    try {
+        if (Test-Path -LiteralPath $capture) {
+            $shotBmp = [System.Drawing.Bitmap]::FromFile($capture)
+            try {
+                $left = [Math]::Max(0, $clockRect.L)
+                $top = [Math]::Max(0, $clockRect.T)
+                $right = [Math]::Min($shotBmp.Width - 1, $clockRect.R - 1)
+                $bottom = [Math]::Min($shotBmp.Height - 1, $clockRect.B - 1)
+                if ($right -ge $left -and $bottom -ge $top) {
+                    $counts = @{}
+                    for ($y = $top; $y -le $bottom; $y++) {
+                        for ($x = $left; $x -le $right; $x++) {
+                            $c = $shotBmp.GetPixel($x, $y)
+                            $key = ('{0},{1},{2}' -f $c.R, $c.G, $c.B)
+                            if ($counts.ContainsKey($key)) { $counts[$key]++ } else { $counts[$key] = 1 }
+                        }
+                    }
+                    $dominant = $counts.GetEnumerator() | Sort-Object -Property Value -Descending | Select-Object -First 1
+                    $parts = $dominant.Key -split ','
+                    $dr = [int]$parts[0]; $dg = [int]$parts[1]; $db = [int]$parts[2]
+                    $ink = 0
+                    for ($y = $top; $y -le $bottom; $y++) {
+                        for ($x = $left; $x -le $right; $x++) {
+                            $c = $shotBmp.GetPixel($x, $y)
+                            if ([Math]::Abs($c.R - $dr) -gt 24 -or [Math]::Abs($c.G - $dg) -gt 24 -or [Math]::Abs($c.B - $db) -gt 24) {
+                                $ink++
+                            }
+                        }
+                    }
+                    $clockInk = $ink
+                }
+            } finally {
+                $shotBmp.Dispose()
+            }
+        }
+    } catch {
+        Write-Line ('TRAYCLOCK_METRIC_ERROR=' + $_.Exception.Message)
+    }
+}
+Write-Line ('TRAYCLOCK_DARK_PIXELS=' + $clockInk)
 
 $copiedLog = Join-Path $outDir 'wrp81.log'
 try {

@@ -57,6 +57,31 @@ if (-not (Test-Path -LiteralPath $runner)) {
     if ($guardLogReport -ge 0 -and $themeInvoke -ge 0 -and $guardLogReport -gt $themeInvoke) {
         Fail 'theme guard log reset report appears after theme guard invocation'
     }
+    # Test A: the 8.1 style must be applied before the shell starts so the shell
+    # measures its themed children against the 8.1 part/state set, and the guest
+    # summary must report the child layout/paint metrics that prove it.
+    foreach ($needle in @('$themeGuardOn = ($env:WRP81_THEME_GUARD -eq ''1'')',
+                          'if (-not $themeGuardOn) { return }',
+                          'Invoke-ThemeGuard -Mode Apply -Tag ''THEME_GUARD_PRELAUNCH''',
+                          'THEME_PRELAUNCH_APPLIED=',
+                          'START_WIDTH=',
+                          'SYS_PAGER_WIDTH=',
+                          'TRAYCLOCK_DARK_PIXELS=',
+                          'Get-WindowRectFromEnum',
+                          'TrayClockWClass')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner theme/layout wiring"
+        }
+    }
+    $themeGate = $text.IndexOf('if (-not $themeGuardOn) { return }')
+    $preLaunchApply = $text.IndexOf('Invoke-ThemeGuard -Mode Apply -Tag ''THEME_GUARD_PRELAUNCH''')
+    $launchForTheme = $text.IndexOf('Start-Process -FilePath $exe')
+    if ($preLaunchApply -ge 0 -and $launchForTheme -ge 0 -and $preLaunchApply -gt $launchForTheme) {
+        Fail 'pre-launch theme application appears after target launch'
+    }
+    if ($themeGate -ge 0 -and $preLaunchApply -ge 0 -and $themeGate -gt $preLaunchApply) {
+        Fail 'theme guard opt-in gate appears after the pre-launch application'
+    }
     foreach ($needle in @('[string]::IsNullOrWhiteSpace($werText)')) {
         if (-not $text.Contains($needle)) {
             Fail "missing $needle in sandbox runner"
