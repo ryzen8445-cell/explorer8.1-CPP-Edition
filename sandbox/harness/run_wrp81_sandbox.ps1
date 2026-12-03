@@ -161,7 +161,8 @@ try {
 }
 
 try {
-    $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction Stop |
+    $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $runStart } -ErrorAction Stop |
+        Where-Object { $_.TimeCreated -ge $runStart } |
         Where-Object { $_.Message -match 'explorer' -or $_.ProviderName -match 'Application Error|Windows Error Reporting|Application Hang' } |
         Select-Object -First 20)
     foreach ($ev in $events) {

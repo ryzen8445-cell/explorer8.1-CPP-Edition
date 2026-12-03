@@ -87,6 +87,19 @@ if (-not (Test-Path -LiteralPath $runner)) {
     if ($werTimeFilter -ge 0 -and $werRead -ge 0 -and $werTimeFilter -gt $werRead) {
         Fail 'WER time filter appears after the file is read'
     }
+    foreach ($needle in @('StartTime = $runStart', 'TimeCreated -ge $runStart')) {
+        if (-not $text.Contains($needle)) {
+            Fail "missing $needle in sandbox runner event log scope"
+        }
+    }
+    if ($text.Contains('AddMinutes(-5)')) {
+        Fail 'event log scan still uses a relative five-minute window'
+    }
+    $eventScope = $text.IndexOf('StartTime = $runStart')
+    $eventCount = $text.IndexOf('EVENTLOG_COUNT=')
+    if ($eventScope -ge 0 -and $eventCount -ge 0 -and $eventScope -gt $eventCount) {
+        Fail 'event log time scope appears after event counting'
+    }
     $marker = $text.IndexOf('LOCALDUMPS_CONFIGURED=1')
     $launch = $text.IndexOf('Start-Process -FilePath $exe')
     if ($marker -ge 0 -and $launch -ge 0 -and $marker -gt $launch) {
