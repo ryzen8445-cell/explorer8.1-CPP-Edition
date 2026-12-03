@@ -122,8 +122,11 @@ present.
 
 ## 5. Limitations
 
-* The guard has not been applied to the host or to a sandbox guest yet; doing so
-  changes the desktop appearance and needs the sandbox run milestone.
+* Applied once in a disposable Windows Sandbox guest on 2026-12-03:
+  `THEME_GUARD_CYCLE=1 ACTION=ReinstallThenReapply ASSET_BUILD=6.3.9600`,
+  `THEME_GUARD_RESULT=Reapplied`, `THEME_GUARD_VERIFY attempt=1 ACTION=None`,
+  `THEME_GUARD_EXIT=0`. The guard has still not been applied to the host, and
+  applying it there would change the desktop appearance.
 * A genuine 8.1 `en-US\aero.msstyles.mui` is staged; other locales would need
   their `.mui` from the same ISO.
 * The style is applied per user session; a new user profile starts from the
