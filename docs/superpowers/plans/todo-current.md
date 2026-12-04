@@ -64,7 +64,10 @@
 - [x] Observed GREEN: `INSTALL first=1 state=7 ...`, `FORWARD_OPEN ret=1111222233334444 err=5`, `FORWARD_PART_SIZE hr=0x00000000 cx=70 cy=38 err=87`, `FORWARD_PART_DEFINED ret=1 err=2`, `INSTALL bad=0 state=0 slots_unchanged=1`, `THEME_PROBE_TEST_EXIT=0`.
 - [x] Full gate: `make clean/-B all/-B patch/-B tests/dist/sandbox-payload` exit `0`, no warnings; 24/24 tests pass (three need documented arguments); event-XML test PASS; theme guard 22/22; export parity `107/19/0`; forwarder audit `19/19`; TLS patched.
 - [x] Evidence target: theme handle non-NULL vs NULL, `TaskBand2`/`Start` part/state queries, returned `SIZE`, and `IsThemePartDefined` answers.
-- [ ] Live capture of the probe log requires explicit user authorization (no Sandbox run this cycle).
+- [x] Live capture (authorized, `RUN_AT=2026-12-04T22:08:37.9414514+00:00`, guest `LAUNCH_PID=4856`): 44 `wrp81: theme` lines. `OpenThemeData` returned non-NULL for `TaskBand2` (0x1000B/0x2000B/0x3000B/0x4000B), `TaskBand2Composited::TaskBand2`, `TaskBar2::TaskBar`, `TaskBar2Composited::TaskBar`, `Clock` (0x10007), `TrayNotify` (3 of 5), `Button`, `Flyout`, `TaskbandExtendedUI`. Every `GetThemePartSize(TaskBand2, part=13, state=0, sizeType=1)` returned `hr=0x00000000 cx=1 cy=1`. `IsThemePartDefined` was never called (0 lines). `class="Start"` never opened.
+- [x] Control on host stock theme: `TaskBand2` non-NULL but `IsThemePartDefined(part=13,state=0)=0` and `GetThemePartSize` = `1x1`; `Clock`/`TrayNotify`/`Start` = NULL `0x80070490`. So `1x1` is the "part not defined" sentinel, and the guest style is not wholesale stock (it defines `Clock`/`TrayNotify`).
+- [x] Conclusion: hypothesis H confirmed for the mechanism — non-NULL handle skips the NULL-only fallback (`explorer+0x3e7b2 -> 0x1400cdfb0`) and the taskband lays out from a 1x1 part metric. Live layout stayed RED (`START_WIDTH=0`, `SYS_PAGER_WIDTH=0`, `TRAYCLOCK_DARK_PIXELS=0`), screenshots byte-identical to the previous run.
+- [ ] Next probe: determine why `TaskBand2` part 13 is undefined in the style the process actually loaded (class present, part absent), without changing behavior.
 
 ## Remaining blockers / do not close early
 - [ ] Run a real Windows 8.1 x64 `explorer.exe` before claiming Win8.1 shell success. Current host is Windows 10 `10.0.19045`/Sandbox `10.0.19041`.
