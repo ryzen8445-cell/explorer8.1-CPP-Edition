@@ -48,6 +48,24 @@
 - [x] Prove hook is log-and-forward only; WER/Winlogon still report `0x80270233` and restart Explorer.
 - [x] Document exact commands/output/Evidence IDs in report section 10ae and ledger entry 175.
 
+## Phase 6 - Test A: pre-launch 8.1 theme apply (2026-12-03, commit `481f0a6`)
+- [x] TDD RED: wiring test asserted pre-launch apply, `START_WIDTH`, `SYS_PAGER_WIDTH`, `TRAYCLOCK_DARK_PIXELS`; observed `EXIT=1` with 8 failures.
+- [x] TDD GREEN: harness applies theme before launch, re-applies after, emits layout/clock metrics; wiring gate `PASS`, `EXIT=0`.
+- [x] One authorized live Sandbox pass (run `2026-12-03T21:04:45Z`, guest PID `3252`).
+- [x] Observed RED: `THEME_PRELAUNCH_APPLIED=1`, guard `ASSET_BUILD=6.3.9600 THEME_OK=1 ACTIVE_OK=1`, but `START_WIDTH=0`, `SYS_PAGER_WIDTH=0`, `TRAYCLOCK_DARK_PIXELS=0`, `TARGET_EXITED=0`.
+- [x] Rects: `Shell_TrayWnd` (0,734)-(1520,774); `Start` (0,734)-(0,774); `SysPager` (1405,735)-(1405,735); `TrayClockWClass` (1441,735)-(1511,773).
+- [x] Screenshots: both `394832` B, `1520x774`, SHA-256 `77FED627...153802E`; clock rect single colour `255,255,255` (2660 px, ink 0). Prior run's shot had 23 near-white values in the same rect.
+- [x] Static: 8.1 `explorer.exe` imports `UxTheme.dll` statically (38 entries); `OpenThemeData` IAT RVA `0x188B70`, `IsThemePartDefined` `0x188AE0`, `GetThemePartSize` `0x188BF0`. `FUN_14003e74c` opens `TaskBand2` and only uses hardcoded fallbacks when `OpenThemeData` returns NULL; a non-NULL handle with zero part metrics yields zero layout.
+- [x] Conclusion: registry/file theme application does not make the shell consume 8.1 metrics. Next evidence must come from inside the process.
+
+## Phase 7 - Test B: in-process uxtheme probe (TDD RED first)
+- [x] RED: `tools\test_theme_probe.cpp` loads `wrp81.dll`, builds a synthetic `UxTheme.dll` import fixture, and failed with `FAIL: missing theme probe exports` / `THEME_PROBE_TEST_EXIT=1`.
+- [x] GREEN: log-and-forward IAT hooks for `OpenThemeData`, `GetThemePartSize`, `IsThemePartDefined`; state/reset/install exports; installer invoked from `InstallWrp81Hooks`.
+- [x] Observed GREEN: `INSTALL first=1 state=7 ...`, `FORWARD_OPEN ret=1111222233334444 err=5`, `FORWARD_PART_SIZE hr=0x00000000 cx=70 cy=38 err=87`, `FORWARD_PART_DEFINED ret=1 err=2`, `INSTALL bad=0 state=0 slots_unchanged=1`, `THEME_PROBE_TEST_EXIT=0`.
+- [x] Full gate: `make clean/-B all/-B patch/-B tests/dist/sandbox-payload` exit `0`, no warnings; 24/24 tests pass (three need documented arguments); event-XML test PASS; theme guard 22/22; export parity `107/19/0`; forwarder audit `19/19`; TLS patched.
+- [x] Evidence target: theme handle non-NULL vs NULL, `TaskBand2`/`Start` part/state queries, returned `SIZE`, and `IsThemePartDefined` answers.
+- [ ] Live capture of the probe log requires explicit user authorization (no Sandbox run this cycle).
+
 ## Remaining blockers / do not close early
 - [ ] Run a real Windows 8.1 x64 `explorer.exe` before claiming Win8.1 shell success. Current host is Windows 10 `10.0.19045`/Sandbox `10.0.19041`.
 - [ ] If the private IID `{743BC0BD-69F0-4F28-8401-047AE0C0FFEE}` must be satisfied, prove its contract before any behavioral change; no speculative COM stub is justified by the current evidence.

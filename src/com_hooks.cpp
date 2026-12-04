@@ -787,6 +787,10 @@ using TrackPopupMenuExFn = BOOL(WINAPI*)(HMENU, UINT, int, int, HWND,
     LPTPMPARAMS);
 using TrackPopupMenuFn = BOOL(WINAPI*)(HMENU, UINT, int, int, int, HWND,
     const RECT*);
+using OpenThemeDataFn = HANDLE(WINAPI*)(HWND, const wchar_t*);
+using GetThemePartSizeFn = HRESULT(WINAPI*)(HANDLE, HDC, int, int, RECT*,
+    int, SIZE*);
+using IsThemePartDefinedFn = BOOL(WINAPI*)(HANDLE, int, int);
 using FrameWrapperSetWindowBandFn = LONG(WINAPI*)(ULONG_PTR, DWORD,
     ULONG_PTR, ULONG_PTR);
 using DestroyWindowFn = BOOL(WINAPI*)(HWND);
@@ -900,6 +904,9 @@ DispatchMessageFn g_realDispatchMessageW = nullptr;
 LoadStringWFn g_realLoadStringW = nullptr;
 TrackPopupMenuExFn g_realTrackPopupMenuEx = nullptr;
 TrackPopupMenuFn g_realTrackPopupMenu = nullptr;
+OpenThemeDataFn g_realOpenThemeData = nullptr;
+GetThemePartSizeFn g_realGetThemePartSize = nullptr;
+IsThemePartDefinedFn g_realIsThemePartDefined = nullptr;
 
 template <typename Fn>
 void StoreRealApi(void* real, Fn& target) noexcept {
@@ -952,6 +959,13 @@ void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept {
 void Wrp81SetRealTrackPopupMenuApis(void* realEx, void* realPlain) noexcept {
     StoreRealApi(realEx, g_realTrackPopupMenuEx);
     StoreRealApi(realPlain, g_realTrackPopupMenu);
+}
+
+void Wrp81SetRealThemeProbeApis(void* openThemeData, void* getThemePartSize,
+    void* isThemePartDefined) noexcept {
+    StoreRealApi(openThemeData, g_realOpenThemeData);
+    StoreRealApi(getThemePartSize, g_realGetThemePartSize);
+    StoreRealApi(isThemePartDefined, g_realIsThemePartDefined);
 }
 
 void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
@@ -1600,6 +1614,82 @@ extern "C" BOOL WINAPI Hooked_TrackPopupMenu(HMENU hmenu, UINT flags,
     const int itemCount = GetMenuItemCount(hmenu);
     Wrp81LogTrackPopupMenu(1, hwnd, hmenu, itemCount, flags, x, y, result,
         callError);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" HANDLE WINAPI Hooked_OpenThemeData(HWND window,
+    const wchar_t* classList) noexcept {
+    const OpenThemeDataFn realOpen = g_realOpenThemeData;
+    const HANDLE result = realOpen != nullptr
+        ? realOpen(window, classList)
+        : nullptr;
+    const DWORD callError = GetLastError();
+    char classText[200] = {0};
+    if (classList == nullptr) {
+        std::snprintf(classText, sizeof(classText), "(null)");
+    } else {
+        const int bytes = WideCharToMultiByte(CP_UTF8, 0, classList, -1,
+            classText, sizeof(classText), nullptr, nullptr);
+        if (bytes <= 0) {
+            std::snprintf(classText, sizeof(classText), "(unreadable)");
+        }
+    }
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme OpenThemeData hwnd=0x%llX class=\"%s\" "
+        "ret=0x%llX err=%lu\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(window)),
+        classText,
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(result)),
+        static_cast<unsigned long>(callError));
+    Wrp81LogMessage(line);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" HRESULT WINAPI Hooked_GetThemePartSize(HANDLE theme, HDC hdc,
+    int part, int state, RECT* rect, int sizeType, SIZE* size) noexcept {
+    const GetThemePartSizeFn realPartSize = g_realGetThemePartSize;
+    const HRESULT result = realPartSize != nullptr
+        ? realPartSize(theme, hdc, part, state, rect, sizeType, size)
+        : E_FAIL;
+    const DWORD callError = GetLastError();
+    const long cx = size != nullptr ? static_cast<long>(size->cx) : -1;
+    const long cy = size != nullptr ? static_cast<long>(size->cy) : -1;
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemePartSize theme=0x%llX hdc=0x%llX part=%d "
+        "state=%d sizeType=%d hr=0x%08lX cx=%ld cy=%ld err=%lu\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(theme)),
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(hdc)),
+        part, state, sizeType, static_cast<unsigned long>(result),
+        cx, cy, static_cast<unsigned long>(callError));
+    Wrp81LogMessage(line);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" BOOL WINAPI Hooked_IsThemePartDefined(HANDLE theme, int part,
+    int state) noexcept {
+    const IsThemePartDefinedFn realDefined = g_realIsThemePartDefined;
+    const BOOL result = realDefined != nullptr
+        ? realDefined(theme, part, state)
+        : FALSE;
+    const DWORD callError = GetLastError();
+    char line[320] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme IsThemePartDefined theme=0x%llX part=%d state=%d "
+        "ret=%d err=%lu\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(theme)),
+        part, state, static_cast<int>(result),
+        static_cast<unsigned long>(callError));
+    Wrp81LogMessage(line);
     SetLastError(callError);
     return result;
 }

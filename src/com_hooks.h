@@ -380,6 +380,18 @@ extern "C" BOOL WINAPI Hooked_TrackPopupMenu(HMENU hmenu, UINT flags,
     int x, int y, int reserved, HWND hwnd, const RECT* rect) noexcept;
 void Wrp81SetRealTrackPopupMenuApis(void* realEx, void* realPlain) noexcept;
 
+// Diagnostic log-and-forward UxTheme hooks. HTHEME is an opaque handle and
+// THEMESIZE is an int, so no header outside the locked windows.h/objbase.h/
+// shlwapi.h set is required. They never change an argument or return value.
+extern "C" HANDLE WINAPI Hooked_OpenThemeData(HWND window,
+    const wchar_t* classList) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemePartSize(HANDLE theme, HDC hdc,
+    int part, int state, RECT* rect, int sizeType, SIZE* size) noexcept;
+extern "C" BOOL WINAPI Hooked_IsThemePartDefined(HANDLE theme, int part,
+    int state) noexcept;
+void Wrp81SetRealThemeProbeApis(void* openThemeData, void* getThemePartSize,
+    void* isThemePartDefined) noexcept;
+
 // Read-only snapshot consumed by the FrameWrapper::SetWindowBand log formatter.
 // Fixed offsets keep the test contract and DLL ABI identical.
 struct Wrp81FrameWrapperSetWindowBandSnapshot {

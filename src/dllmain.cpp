@@ -414,6 +414,105 @@ extern "C" BOOL Wrp81InstallApplicationFrameIatHook(HMODULE module) noexcept {
     return ok ? TRUE : FALSE;
 }
 
+// ---- UxTheme theme-metric IAT probe ---------------------------------------
+// Bitmask: 1=OpenThemeData, 2=GetThemePartSize, 4=IsThemePartDefined,
+// 8=installing. Log-and-forward only; no return value or argument changes.
+static volatile LONG g_themeProbeState = 0;
+
+extern "C" LONG WINAPI Wrp81GetThemeProbeState() noexcept {
+    return InterlockedCompareExchange(&g_themeProbeState, 0, 0);
+}
+
+extern "C" void WINAPI Wrp81ResetThemeProbeState() noexcept {
+    // TDD state seam only. Real pointers stay valid so any still-patched IAT
+    // slot keeps forwarding to UxTheme instead of becoming a NULL-returning
+    // stub.
+    InterlockedExchange(&g_themeProbeState, 0);
+}
+
+extern "C" BOOL WINAPI Wrp81InstallThemeProbe(HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&Wrp81InstallThemeProbe), &self);
+    if (module == self) {
+        return FALSE;
+    }
+
+    const LONG current =
+        InterlockedCompareExchange(&g_themeProbeState, 0, 0);
+    if ((current & 8L) != 0) {
+        return FALSE;
+    }
+    InterlockedOr(&g_themeProbeState, 8L);
+
+    void* const hookOpen = reinterpret_cast<void*>(&Hooked_OpenThemeData);
+    void* const hookPartSize =
+        reinterpret_cast<void*>(&Hooked_GetThemePartSize);
+    void* const hookPartDefined =
+        reinterpret_cast<void*>(&Hooked_IsThemePartDefined);
+    void* previousOpen = nullptr;
+    void* previousPartSize = nullptr;
+    void* previousPartDefined = nullptr;
+    const BOOL patchedOpen = PatchImport(module, "UxTheme.dll",
+        "OpenThemeData", 0, false, hookOpen, &previousOpen);
+    const BOOL patchedPartSize = PatchImport(module, "UxTheme.dll",
+        "GetThemePartSize", 0, false, hookPartSize, &previousPartSize);
+    const BOOL patchedPartDefined = PatchImport(module, "UxTheme.dll",
+        "IsThemePartDefined", 0, false, hookPartDefined, &previousPartDefined);
+
+    const bool openInstalled =
+        patchedOpen != FALSE && previousOpen != nullptr;
+    const bool partSizeInstalled =
+        patchedPartSize != FALSE && previousPartSize != nullptr;
+    const bool partDefinedInstalled =
+        patchedPartDefined != FALSE && previousPartDefined != nullptr;
+
+    // Real pointers are monotonic: a later module with no target slot must
+    // never clear pointers still used by an already-patched module.
+    bool realApisChanged = false;
+    if (openInstalled && previousOpen != hookOpen) {
+        realApisChanged = true;
+    }
+    if (partSizeInstalled && previousPartSize != hookPartSize) {
+        realApisChanged = true;
+    }
+    if (partDefinedInstalled && previousPartDefined != hookPartDefined) {
+        realApisChanged = true;
+    }
+    if (realApisChanged) {
+        Wrp81SetRealThemeProbeApis(previousOpen, previousPartSize,
+            previousPartDefined);
+    }
+
+    if (openInstalled) {
+        InterlockedOr(&g_themeProbeState, 1L);
+    }
+    if (partSizeInstalled) {
+        InterlockedOr(&g_themeProbeState, 2L);
+    }
+    if (partDefinedInstalled) {
+        InterlockedOr(&g_themeProbeState, 4L);
+    }
+    InterlockedAnd(&g_themeProbeState, ~8L);
+
+    const LONG published =
+        InterlockedCompareExchange(&g_themeProbeState, 0, 0);
+    char line[224] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme probe installed open=%d partSize=%d partDefined=%d "
+        "state=0x%lX\r\n",
+        openInstalled ? 1 : 0, partSizeInstalled ? 1 : 0,
+        partDefinedInstalled ? 1 : 0, static_cast<unsigned long>(published));
+    Wrp81LogMessage(line);
+    return openInstalled && partSizeInstalled && partDefinedInstalled
+        ? TRUE : FALSE;
+}
+
 // ---- user32 TrackPopupMenu / TrackPopupMenuEx log-only IAT hooks ----------
 // State is a bitmask so one wrp81.dll can instrument explorer.exe and a
 // later-loaded twinui module independently: 1=Ex, 2=Plain, 4=installing.
@@ -4728,6 +4827,10 @@ extern "C" BOOL InstallWrp81Hooks() {
             "iat: host=%p base=0x%p\r\n", reinterpret_cast<void*>(host),
             reinterpret_cast<void*>(host));
         Wrp81LogMessage(line);
+    }
+
+    if (!Wrp81InstallThemeProbe(host)) {
+        Wrp81LogMessage("iat: theme probe slots not found\r\n");
     }
 
     // twinui.pcshell.dll is loaded after the wrapped explorer starts. Register
