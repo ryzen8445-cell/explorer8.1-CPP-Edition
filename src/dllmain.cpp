@@ -416,7 +416,10 @@ extern "C" BOOL Wrp81InstallApplicationFrameIatHook(HMODULE module) noexcept {
 
 // ---- UxTheme theme-metric IAT probe ---------------------------------------
 // Bitmask: 1=OpenThemeData, 2=GetThemePartSize, 4=IsThemePartDefined,
-// 8=installing. Log-and-forward only; no return value or argument changes.
+// 8=part13 diagnostic ready, 16=GetThemeFilename, 32=GetThemeInt,
+// 64=GetThemeMargins, 128=GetThemePropertyOrigin, 0x100=installing.
+// Log-and-forward only; no return value or argument changes.
+static constexpr LONG kThemeProbeInstalling = 0x100L;
 static volatile LONG g_themeProbeState = 0;
 
 extern "C" LONG WINAPI Wrp81GetThemeProbeState() noexcept {
@@ -445,25 +448,44 @@ extern "C" BOOL WINAPI Wrp81InstallThemeProbe(HMODULE module) noexcept {
 
     const LONG current =
         InterlockedCompareExchange(&g_themeProbeState, 0, 0);
-    if ((current & 8L) != 0) {
+    if ((current & kThemeProbeInstalling) != 0) {
         return FALSE;
     }
-    InterlockedOr(&g_themeProbeState, 8L);
+    InterlockedOr(&g_themeProbeState, kThemeProbeInstalling);
 
     void* const hookOpen = reinterpret_cast<void*>(&Hooked_OpenThemeData);
     void* const hookPartSize =
         reinterpret_cast<void*>(&Hooked_GetThemePartSize);
     void* const hookPartDefined =
         reinterpret_cast<void*>(&Hooked_IsThemePartDefined);
+    void* const hookFilename =
+        reinterpret_cast<void*>(&Hooked_GetThemeFilename);
+    void* const hookInt = reinterpret_cast<void*>(&Hooked_GetThemeInt);
+    void* const hookMargins =
+        reinterpret_cast<void*>(&Hooked_GetThemeMargins);
+    void* const hookOrigin =
+        reinterpret_cast<void*>(&Hooked_GetThemePropertyOrigin);
     void* previousOpen = nullptr;
     void* previousPartSize = nullptr;
     void* previousPartDefined = nullptr;
+    void* previousFilename = nullptr;
+    void* previousInt = nullptr;
+    void* previousMargins = nullptr;
+    void* previousOrigin = nullptr;
     const BOOL patchedOpen = PatchImport(module, "UxTheme.dll",
         "OpenThemeData", 0, false, hookOpen, &previousOpen);
     const BOOL patchedPartSize = PatchImport(module, "UxTheme.dll",
         "GetThemePartSize", 0, false, hookPartSize, &previousPartSize);
     const BOOL patchedPartDefined = PatchImport(module, "UxTheme.dll",
         "IsThemePartDefined", 0, false, hookPartDefined, &previousPartDefined);
+    const BOOL patchedFilename = PatchImport(module, "UxTheme.dll",
+        "GetThemeFilename", 0, false, hookFilename, &previousFilename);
+    const BOOL patchedInt = PatchImport(module, "UxTheme.dll",
+        "GetThemeInt", 0, false, hookInt, &previousInt);
+    const BOOL patchedMargins = PatchImport(module, "UxTheme.dll",
+        "GetThemeMargins", 0, false, hookMargins, &previousMargins);
+    const BOOL patchedOrigin = PatchImport(module, "UxTheme.dll",
+        "GetThemePropertyOrigin", 0, false, hookOrigin, &previousOrigin);
 
     const bool openInstalled =
         patchedOpen != FALSE && previousOpen != nullptr;
@@ -471,6 +493,14 @@ extern "C" BOOL WINAPI Wrp81InstallThemeProbe(HMODULE module) noexcept {
         patchedPartSize != FALSE && previousPartSize != nullptr;
     const bool partDefinedInstalled =
         patchedPartDefined != FALSE && previousPartDefined != nullptr;
+    const bool filenameInstalled =
+        patchedFilename != FALSE && previousFilename != nullptr;
+    const bool intInstalled =
+        patchedInt != FALSE && previousInt != nullptr;
+    const bool marginsInstalled =
+        patchedMargins != FALSE && previousMargins != nullptr;
+    const bool originInstalled =
+        patchedOrigin != FALSE && previousOrigin != nullptr;
 
     // Real pointers are monotonic: a later module with no target slot must
     // never clear pointers still used by an already-patched module.
@@ -484,9 +514,25 @@ extern "C" BOOL WINAPI Wrp81InstallThemeProbe(HMODULE module) noexcept {
     if (partDefinedInstalled && previousPartDefined != hookPartDefined) {
         realApisChanged = true;
     }
+    if (filenameInstalled && previousFilename != hookFilename) {
+        realApisChanged = true;
+    }
+    if (intInstalled && previousInt != hookInt) {
+        realApisChanged = true;
+    }
+    if (marginsInstalled && previousMargins != hookMargins) {
+        realApisChanged = true;
+    }
+    if (originInstalled && previousOrigin != hookOrigin) {
+        realApisChanged = true;
+    }
+    const bool anyInstalled = openInstalled || partSizeInstalled ||
+        partDefinedInstalled || filenameInstalled || intInstalled ||
+        marginsInstalled || originInstalled;
     if (realApisChanged) {
         Wrp81SetRealThemeProbeApis(previousOpen, previousPartSize,
-            previousPartDefined);
+            previousPartDefined, previousFilename, previousInt,
+            previousMargins, previousOrigin);
     }
 
     if (openInstalled) {
@@ -498,16 +544,36 @@ extern "C" BOOL WINAPI Wrp81InstallThemeProbe(HMODULE module) noexcept {
     if (partDefinedInstalled) {
         InterlockedOr(&g_themeProbeState, 4L);
     }
-    InterlockedAnd(&g_themeProbeState, ~8L);
+    if (filenameInstalled) {
+        InterlockedOr(&g_themeProbeState, 16L);
+    }
+    if (intInstalled) {
+        InterlockedOr(&g_themeProbeState, 32L);
+    }
+    if (marginsInstalled) {
+        InterlockedOr(&g_themeProbeState, 64L);
+    }
+    if (originInstalled) {
+        InterlockedOr(&g_themeProbeState, 128L);
+    }
+    // explorer.exe imports only some of the query APIs; the rest are resolved
+    // from the loaded UxTheme export table, so the diagnostic can still run.
+    if (anyInstalled && Wrp81ThemeDiagReady()) {
+        InterlockedOr(&g_themeProbeState, 8L);
+    }
+    InterlockedAnd(&g_themeProbeState, ~kThemeProbeInstalling);
 
     const LONG published =
         InterlockedCompareExchange(&g_themeProbeState, 0, 0);
-    char line[224] = {0};
+    char line[288] = {0};
     std::snprintf(line, sizeof(line),
         "wrp81: theme probe installed open=%d partSize=%d partDefined=%d "
-        "state=0x%lX\r\n",
+        "filename=%d int=%d margins=%d origin=%d state=0x%lX\r\n",
         openInstalled ? 1 : 0, partSizeInstalled ? 1 : 0,
-        partDefinedInstalled ? 1 : 0, static_cast<unsigned long>(published));
+        partDefinedInstalled ? 1 : 0, filenameInstalled ? 1 : 0,
+        intInstalled ? 1 : 0, marginsInstalled ? 1 : 0,
+        originInstalled ? 1 : 0,
+        static_cast<unsigned long>(published));
     Wrp81LogMessage(line);
     return openInstalled && partSizeInstalled && partDefinedInstalled
         ? TRUE : FALSE;

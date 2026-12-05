@@ -389,8 +389,33 @@ extern "C" HRESULT WINAPI Hooked_GetThemePartSize(HANDLE theme, HDC hdc,
     int part, int state, RECT* rect, int sizeType, SIZE* size) noexcept;
 extern "C" BOOL WINAPI Hooked_IsThemePartDefined(HANDLE theme, int part,
     int state) noexcept;
+
+// MARGINS-compatible layout (four ints). The locked header set does not
+// expose MARGINS, so the out-parameter is described here.
+struct Wrp81ThemeMargins {
+    int cxLeftWidth;
+    int cxRightWidth;
+    int cyTopHeight;
+    int cyBottomHeight;
+};
+
+extern "C" HRESULT WINAPI Hooked_GetThemeFilename(HANDLE theme, int part,
+    int state, int prop, wchar_t* file, int maxChars) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemeInt(HANDLE theme, int part, int state,
+    int prop, int* value) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemeMargins(HANDLE theme, HDC hdc,
+    int part, int state, int prop, RECT* rect,
+    Wrp81ThemeMargins* margins) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemePropertyOrigin(HANDLE theme, int part,
+    int state, int prop, int* origin) noexcept;
+
 void Wrp81SetRealThemeProbeApis(void* openThemeData, void* getThemePartSize,
-    void* isThemePartDefined) noexcept;
+    void* isThemePartDefined, void* getThemeFilename, void* getThemeInt,
+    void* getThemeMargins, void* getThemePropertyOrigin) noexcept;
+
+// True when every real pointer the part13 side query needs is available, so
+// the installer can publish the "diagnostic ready" state bit.
+bool Wrp81ThemeDiagReady() noexcept;
 
 // Read-only snapshot consumed by the FrameWrapper::SetWindowBand log formatter.
 // Fixed offsets keep the test contract and DLL ABI identical.

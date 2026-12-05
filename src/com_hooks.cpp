@@ -791,6 +791,13 @@ using OpenThemeDataFn = HANDLE(WINAPI*)(HWND, const wchar_t*);
 using GetThemePartSizeFn = HRESULT(WINAPI*)(HANDLE, HDC, int, int, RECT*,
     int, SIZE*);
 using IsThemePartDefinedFn = BOOL(WINAPI*)(HANDLE, int, int);
+using GetThemeFilenameFn = HRESULT(WINAPI*)(HANDLE, int, int, int,
+    wchar_t*, int);
+using GetThemeIntFn = HRESULT(WINAPI*)(HANDLE, int, int, int, int*);
+using GetThemeMarginsFn = HRESULT(WINAPI*)(HANDLE, HDC, int, int, int,
+    RECT*, Wrp81ThemeMargins*);
+using GetThemePropertyOriginFn = HRESULT(WINAPI*)(HANDLE, int, int, int,
+    int*);
 using FrameWrapperSetWindowBandFn = LONG(WINAPI*)(ULONG_PTR, DWORD,
     ULONG_PTR, ULONG_PTR);
 using DestroyWindowFn = BOOL(WINAPI*)(HWND);
@@ -907,10 +914,43 @@ TrackPopupMenuFn g_realTrackPopupMenu = nullptr;
 OpenThemeDataFn g_realOpenThemeData = nullptr;
 GetThemePartSizeFn g_realGetThemePartSize = nullptr;
 IsThemePartDefinedFn g_realIsThemePartDefined = nullptr;
+GetThemeFilenameFn g_realGetThemeFilename = nullptr;
+GetThemeIntFn g_realGetThemeInt = nullptr;
+GetThemeMarginsFn g_realGetThemeMargins = nullptr;
+GetThemePropertyOriginFn g_realGetThemePropertyOrigin = nullptr;
+
+// Guards the part-13 side query against observing its own hooked calls.
+thread_local bool g_inPart13Diagnostic = false;
 
 template <typename Fn>
 void StoreRealApi(void* real, Fn& target) noexcept {
     std::memcpy(&target, &real, sizeof(target));
+}
+
+// Theme probe pointers are monotonic: a module without a target slot must not
+// clear a pointer an already-patched module still calls through.
+template <typename Fn>
+void StoreRealThemeApi(void* real, Fn& target) noexcept {
+    if (real == nullptr) {
+        return;
+    }
+    StoreRealApi(real, target);
+}
+
+template <typename Fn>
+void ResolveThemeApiFromExport(const char* name, Fn& target) noexcept {
+    if (target != nullptr) {
+        return;
+    }
+    HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll");
+    if (uxtheme == nullptr) {
+        return;
+    }
+    FARPROC proc = GetProcAddress(uxtheme, name);
+    if (proc == nullptr) {
+        return;
+    }
+    StoreRealApi(reinterpret_cast<void*>(proc), target);
 }
 
 CreateWindowInBandFn ResolveRealCreateWindowInBand() noexcept {
@@ -962,10 +1002,31 @@ void Wrp81SetRealTrackPopupMenuApis(void* realEx, void* realPlain) noexcept {
 }
 
 void Wrp81SetRealThemeProbeApis(void* openThemeData, void* getThemePartSize,
-    void* isThemePartDefined) noexcept {
-    StoreRealApi(openThemeData, g_realOpenThemeData);
-    StoreRealApi(getThemePartSize, g_realGetThemePartSize);
-    StoreRealApi(isThemePartDefined, g_realIsThemePartDefined);
+    void* isThemePartDefined, void* getThemeFilename, void* getThemeInt,
+    void* getThemeMargins, void* getThemePropertyOrigin) noexcept {
+    StoreRealThemeApi(openThemeData, g_realOpenThemeData);
+    StoreRealThemeApi(getThemePartSize, g_realGetThemePartSize);
+    StoreRealThemeApi(isThemePartDefined, g_realIsThemePartDefined);
+    StoreRealThemeApi(getThemeFilename, g_realGetThemeFilename);
+    StoreRealThemeApi(getThemeInt, g_realGetThemeInt);
+    StoreRealThemeApi(getThemeMargins, g_realGetThemeMargins);
+    StoreRealThemeApi(getThemePropertyOrigin, g_realGetThemePropertyOrigin);
+
+    // explorer.exe imports only GetThemeMargins of the four query APIs, so the
+    // remaining real entry points are taken from the UxTheme export table that
+    // is already loaded for this target.
+    ResolveThemeApiFromExport("GetThemeFilename", g_realGetThemeFilename);
+    ResolveThemeApiFromExport("GetThemeInt", g_realGetThemeInt);
+    ResolveThemeApiFromExport("GetThemeMargins", g_realGetThemeMargins);
+    ResolveThemeApiFromExport("GetThemePropertyOrigin",
+        g_realGetThemePropertyOrigin);
+}
+
+bool Wrp81ThemeDiagReady() noexcept {
+    return g_realIsThemePartDefined != nullptr &&
+        g_realGetThemeFilename != nullptr && g_realGetThemeInt != nullptr &&
+        g_realGetThemeMargins != nullptr &&
+        g_realGetThemePropertyOrigin != nullptr;
 }
 
 void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
@@ -1650,6 +1711,106 @@ extern "C" HANDLE WINAPI Hooked_OpenThemeData(HWND window,
     return result;
 }
 
+namespace {
+
+// TMT property ids from vssym32.h; the locked header set does not include it.
+constexpr int kThemePart13 = 13;
+constexpr int kThemePart13State = 0;
+constexpr int kTmtImageCount = 2401;
+constexpr int kTmtImageFile = 3001;
+constexpr int kTmtSizingMargins = 3601;
+
+// A theme file string is untrusted input; keep the log line one printable row.
+void FormatThemeName(char* out, size_t outChars, const wchar_t* text) noexcept {
+    if (out == nullptr || outChars == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (text == nullptr) {
+        std::snprintf(out, outChars, "?");
+        return;
+    }
+    char utf8[256] = {0};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8,
+        static_cast<int>(sizeof(utf8)), nullptr, nullptr);
+    if (bytes <= 0) {
+        std::snprintf(out, outChars, "(unreadable)");
+        return;
+    }
+    size_t used = 0;
+    for (; used + 1 < outChars && utf8[used] != '\0'; ++used) {
+        const unsigned char value = static_cast<unsigned char>(utf8[used]);
+        if (value < 0x20 || value == 0x7F) {
+            out[used] = '?';
+        } else {
+            out[used] = static_cast<char>(value);
+        }
+    }
+    out[used] = '\0';
+}
+
+// Non-reentrant side query: only the stored real pointers are used, so the
+// probe never observes its own hooks and never changes the caller's result.
+void LogThemePart13Diagnostic(HANDLE theme) noexcept {
+    if (g_inPart13Diagnostic) {
+        return;
+    }
+    g_inPart13Diagnostic = true;
+
+    int defined = -1;
+    wchar_t file[260] = {0};
+    bool fileFound = false;
+    int imageCount = -1;
+    Wrp81ThemeMargins margins = {-1, -1, -1, -1};
+    bool marginsFound = false;
+    int origin = -1;
+
+    if (g_realIsThemePartDefined != nullptr) {
+        defined = g_realIsThemePartDefined(theme, kThemePart13,
+            kThemePart13State) ? 1 : 0;
+    }
+    if (g_realGetThemeFilename != nullptr &&
+        g_realGetThemeFilename(theme, kThemePart13, kThemePart13State,
+            kTmtImageFile, file,
+            static_cast<int>(sizeof(file) / sizeof(file[0]))) == S_OK) {
+        fileFound = true;
+    }
+    if (g_realGetThemeInt != nullptr &&
+        g_realGetThemeInt(theme, kThemePart13, kThemePart13State,
+            kTmtImageCount, &imageCount) != S_OK) {
+        imageCount = -1;
+    }
+    if (g_realGetThemeMargins != nullptr &&
+        g_realGetThemeMargins(theme, nullptr, kThemePart13, kThemePart13State,
+            kTmtSizingMargins, nullptr, &margins) == S_OK) {
+        marginsFound = true;
+    }
+    if (g_realGetThemePropertyOrigin != nullptr &&
+        g_realGetThemePropertyOrigin(theme, kThemePart13, kThemePart13State,
+            kTmtImageFile, &origin) != S_OK) {
+        origin = -1;
+    }
+
+    char name[200] = {0};
+    FormatThemeName(name, sizeof(name), fileFound ? file : nullptr);
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme part13 diag theme=0x%llX defined=%d file=\"%s\" "
+        "count=%d margins=%d,%d,%d,%d origin=%d\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(theme)),
+        defined, name, imageCount,
+        marginsFound ? margins.cxLeftWidth : -1,
+        marginsFound ? margins.cyTopHeight : -1,
+        marginsFound ? margins.cxRightWidth : -1,
+        marginsFound ? margins.cyBottomHeight : -1,
+        origin);
+    Wrp81LogMessage(line);
+    g_inPart13Diagnostic = false;
+}
+
+} // namespace
+
 extern "C" HRESULT WINAPI Hooked_GetThemePartSize(HANDLE theme, HDC hdc,
     int part, int state, RECT* rect, int sizeType, SIZE* size) noexcept {
     const GetThemePartSizeFn realPartSize = g_realGetThemePartSize;
@@ -1670,6 +1831,10 @@ extern "C" HRESULT WINAPI Hooked_GetThemePartSize(HANDLE theme, HDC hdc,
         part, state, sizeType, static_cast<unsigned long>(result),
         cx, cy, static_cast<unsigned long>(callError));
     Wrp81LogMessage(line);
+    if (SUCCEEDED(result) && size != nullptr && part == kThemePart13 &&
+        size->cx == 1 && size->cy == 1) {
+        LogThemePart13Diagnostic(theme);
+    }
     SetLastError(callError);
     return result;
 }
@@ -1688,6 +1853,98 @@ extern "C" BOOL WINAPI Hooked_IsThemePartDefined(HANDLE theme, int part,
         static_cast<unsigned long long>(
             reinterpret_cast<ULONG_PTR>(theme)),
         part, state, static_cast<int>(result),
+        static_cast<unsigned long>(callError));
+    Wrp81LogMessage(line);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" HRESULT WINAPI Hooked_GetThemeFilename(HANDLE theme, int part,
+    int state, int prop, wchar_t* file, int maxChars) noexcept {
+    const GetThemeFilenameFn realFile = g_realGetThemeFilename;
+    const HRESULT result = realFile != nullptr
+        ? realFile(theme, part, state, prop, file, maxChars)
+        : E_FAIL;
+    const DWORD callError = GetLastError();
+    char name[200] = {0};
+    FormatThemeName(name, sizeof(name), SUCCEEDED(result) ? file : nullptr);
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemeFilename theme=0x%llX part=%d state=%d "
+        "prop=%d hr=0x%08lX file=\"%s\" err=%lu\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(theme)),
+        part, state, prop, static_cast<unsigned long>(result), name,
+        static_cast<unsigned long>(callError));
+    Wrp81LogMessage(line);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" HRESULT WINAPI Hooked_GetThemeInt(HANDLE theme, int part, int state,
+    int prop, int* value) noexcept {
+    const GetThemeIntFn realInt = g_realGetThemeInt;
+    const HRESULT result = realInt != nullptr
+        ? realInt(theme, part, state, prop, value)
+        : E_FAIL;
+    const DWORD callError = GetLastError();
+    const int logged = SUCCEEDED(result) && value != nullptr ? *value : -1;
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemeInt theme=0x%llX part=%d state=%d prop=%d "
+        "hr=0x%08lX value=%d err=%lu\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(theme)),
+        part, state, prop, static_cast<unsigned long>(result), logged,
+        static_cast<unsigned long>(callError));
+    Wrp81LogMessage(line);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" HRESULT WINAPI Hooked_GetThemeMargins(HANDLE theme, HDC hdc,
+    int part, int state, int prop, RECT* rect,
+    Wrp81ThemeMargins* margins) noexcept {
+    const GetThemeMarginsFn realMargins = g_realGetThemeMargins;
+    const HRESULT result = realMargins != nullptr
+        ? realMargins(theme, hdc, part, state, prop, rect, margins)
+        : E_FAIL;
+    const DWORD callError = GetLastError();
+    const bool available = SUCCEEDED(result) && margins != nullptr;
+    char line[448] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemeMargins theme=0x%llX hdc=0x%llX part=%d "
+        "state=%d prop=%d hr=0x%08lX l=%d t=%d r=%d b=%d err=%lu\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(theme)),
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(hdc)),
+        part, state, prop, static_cast<unsigned long>(result),
+        available ? margins->cxLeftWidth : -1,
+        available ? margins->cyTopHeight : -1,
+        available ? margins->cxRightWidth : -1,
+        available ? margins->cyBottomHeight : -1,
+        static_cast<unsigned long>(callError));
+    Wrp81LogMessage(line);
+    SetLastError(callError);
+    return result;
+}
+
+extern "C" HRESULT WINAPI Hooked_GetThemePropertyOrigin(HANDLE theme, int part,
+    int state, int prop, int* origin) noexcept {
+    const GetThemePropertyOriginFn realOrigin = g_realGetThemePropertyOrigin;
+    const HRESULT result = realOrigin != nullptr
+        ? realOrigin(theme, part, state, prop, origin)
+        : E_FAIL;
+    const DWORD callError = GetLastError();
+    const int logged = SUCCEEDED(result) && origin != nullptr ? *origin : -1;
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemePropertyOrigin theme=0x%llX part=%d state=%d "
+        "prop=%d hr=0x%08lX origin=%d err=%lu\r\n",
+        static_cast<unsigned long long>(
+            reinterpret_cast<ULONG_PTR>(theme)),
+        part, state, prop, static_cast<unsigned long>(result), logged,
         static_cast<unsigned long>(callError));
     Wrp81LogMessage(line);
     SetLastError(callError);
