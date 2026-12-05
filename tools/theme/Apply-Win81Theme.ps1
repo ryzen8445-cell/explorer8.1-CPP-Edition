@@ -34,6 +34,10 @@ Add-Type -Namespace Wrp81 -Name ThemeNative -MemberDefinition @'
 [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
 public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam,
     IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern IntPtr LoadLibraryW(string path);
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Ansi)]
+public static extern IntPtr GetProcAddress(IntPtr module, string name);
 '@
 
 $windowsDir = if ($TargetRoot) { $TargetRoot.TrimEnd('\') } else { $env:WINDIR }
@@ -64,6 +68,38 @@ function Write-Guard([string]$Text) {
         }
         Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
     } catch { }
+}
+
+function Enable-Wrp81ThemeSignatureBypass {
+    # The genuine 8.1 style is format-valid but unsigned for this host. If our
+    # DLL is available, load it and patch the in-process theme signature check
+    # so the style is not rejected at apply/load time.
+    $candidates = @(
+        (Join-Path $PSScriptRoot '..\wrp81.dll'),
+        (Join-Path $PSScriptRoot '..\..\wrp81.dll'),
+        'C:\wrp81_test\wrp81.dll',
+        (Join-Path (Split-Path -Parent $AssetDir) 'wrp81.dll')
+    ) | Where-Object { $_ -and $_ -ne '' } | Select-Object -Unique
+    foreach ($dll in $candidates) {
+        if (-not (Test-Path -LiteralPath $dll)) { continue }
+        try {
+            $mod = [Wrp81.ThemeNative]::LoadLibraryW($dll)
+            if ($mod -eq [IntPtr]::Zero) { continue }
+            $proc = [Wrp81.ThemeNative]::GetProcAddress($mod, 'Wrp81EnableThemeSignatureBypass')
+            if ($proc -eq [IntPtr]::Zero) {
+                Write-Guard ('THEME_SIG_BYPASS_DLL_LOADED_NO_EXPORT=' + $dll)
+                return
+            }
+            $delegate = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer(
+                $proc, [Func[int]])
+            $ok = $delegate.Invoke()
+            Write-Guard ('THEME_SIG_BYPASS=' + $ok + ' DLL=' + $dll)
+            return
+        } catch {
+            Write-Guard ('THEME_SIG_BYPASS_ERROR=' + $_.Exception.Message)
+        }
+    }
+    Write-Guard 'THEME_SIG_BYPASS_DLL_NOT_FOUND'
 }
 
 function Get-StyleBuild([string]$Path) {
@@ -247,6 +283,7 @@ function Apply-Theme {
         Write-Guard 'THEME_PREVIOUS_STYLE_WAS_STOCK=1'
     }
 
+    Enable-Wrp81ThemeSignatureBypass
     Clear-ThemeCache
     if ($dryRun) {
         Write-Guard 'THEME_REGISTRY_SKIPPED=1 REASON=DRYRUN'

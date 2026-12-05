@@ -4029,6 +4029,13 @@ bool Wrp81EnsureThemeSignatureBypass() noexcept {
     return any;
 }
 
+extern "C" BOOL WINAPI Wrp81EnableThemeSignatureBypass() noexcept {
+    // Convenience export for out-of-process callers (e.g. the theme-apply PS1).
+    // It patches any currently loaded theme DLL in the caller's process.
+    Wrp81EnsureThemeSignatureBypass();
+    return Wrp81GetThemeSignatureBypassState() != 0 ? TRUE : FALSE;
+}
+
 extern "C" size_t WINAPI Wrp81FormatOrdinal2564Diagnostic(
     const Wrp81Ordinal2564Snapshot* snapshot, char* out, size_t outSize) noexcept {
     if (snapshot == nullptr || out == nullptr || outSize == 0) {
