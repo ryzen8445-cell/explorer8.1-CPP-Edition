@@ -110,6 +110,9 @@ EXPORTS
     Wrp81GetThemeProbeState
     Wrp81ResetThemeProbeState
     Wrp81InstallThemeProbe
+    Wrp81GetThemeSignatureBypassState
+    Wrp81ResetThemeSignatureBypassState
+    Wrp81InstallThemeSignatureBypass
     Wrp81FormatFrameWrapperSetWindowBandDiagnostic
     Wrp81FindFrameWrapperSetWindowBandVtableSlotRva
     Wrp81GetFrameWrapperSetWindowBandHookState

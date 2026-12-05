@@ -417,6 +417,16 @@ void Wrp81SetRealThemeProbeApis(void* openThemeData, void* getThemePartSize,
 // the installer can publish the "diagnostic ready" state bit.
 bool Wrp81ThemeDiagReady() noexcept;
 
+// In-process .msstyles signature-verification bypass. The Windows 10 theme
+// DLLs delay-import CRYPTSP.dll!CryptVerifySignatureW; the hook accepts that
+// check without touching the style bytes. State is 0 before install and 1
+// after a successful patch; the reset seam exists for the TDD contract.
+extern "C" LONG WINAPI Wrp81GetThemeSignatureBypassState() noexcept;
+extern "C" void WINAPI Wrp81ResetThemeSignatureBypassState() noexcept;
+extern "C" BOOL WINAPI Wrp81InstallThemeSignatureBypass(
+    HMODULE module) noexcept;
+bool Wrp81EnsureThemeSignatureBypass() noexcept;
+
 // Read-only snapshot consumed by the FrameWrapper::SetWindowBand log formatter.
 // Fixed offsets keep the test contract and DLL ABI identical.
 struct Wrp81FrameWrapperSetWindowBandSnapshot {

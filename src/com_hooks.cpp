@@ -1681,6 +1681,10 @@ extern "C" BOOL WINAPI Hooked_TrackPopupMenu(HMENU hmenu, UINT flags,
 
 extern "C" HANDLE WINAPI Hooked_OpenThemeData(HWND window,
     const wchar_t* classList) noexcept {
+    // Ensure the signature bypass is in place before uxtheme evaluates a theme
+    // file. The attach-time/install-time pass covers already-loaded modules, but
+    // this keeps the check idempotent if a theme DLL loaded later.
+    Wrp81EnsureThemeSignatureBypass();
     const OpenThemeDataFn realOpen = g_realOpenThemeData;
     const HANDLE result = realOpen != nullptr
         ? realOpen(window, classList)

@@ -3559,6 +3559,18 @@ static bool Wrp81IsApplicationFrameBaseName(
     return Wrp81BaseNameEquals(name, L"applicationframe.dll");
 }
 
+static bool Wrp81IsUxThemeBaseName(const Wrp81UnicodeString* name) noexcept {
+    return Wrp81BaseNameEquals(name, L"uxtheme.dll");
+}
+
+static bool Wrp81IsThemeUiBaseName(const Wrp81UnicodeString* name) noexcept {
+    return Wrp81BaseNameEquals(name, L"themeui.dll");
+}
+
+static bool Wrp81IsUxInitBaseName(const Wrp81UnicodeString* name) noexcept {
+    return Wrp81BaseNameEquals(name, L"uxinit.dll");
+}
+
 static volatile LONG g_twinuiShimState = 0;
 static PVOID g_twinuiNotificationCookie = nullptr;
 
@@ -3699,6 +3711,16 @@ extern "C" BOOL WINAPI Wrp81InstallTwinui9C670SubcallProbe(
 static void NTAPI Wrp81DllNotification(ULONG reason,
     Wrp81DllNotificationData* data, PVOID) noexcept {
     if (reason != 1 || data == nullptr) {
+        return;
+    }
+    const bool uxTheme = Wrp81IsUxThemeBaseName(data->BaseDllName);
+    const bool themeUi = Wrp81IsThemeUiBaseName(data->BaseDllName);
+    const bool uxInit = Wrp81IsUxInitBaseName(data->BaseDllName);
+    if (uxTheme || themeUi || uxInit) {
+        HMODULE themeModule = static_cast<HMODULE>(data->DllBase);
+        if (Wrp81InstallThemeSignatureBypass(themeModule)) {
+            Wrp81LogMessage("wrp81: loader notification theme signature bypass\r\n");
+        }
         return;
     }
     const bool twinui = Wrp81IsTwinuiBaseName(data->BaseDllName);
@@ -3907,6 +3929,104 @@ extern "C" BOOL Wrp81PatchDelayImportOrdinalSlot(HMODULE module,
     void** previousFunction) {
     return PatchDelayImportSlotCore(module, dllName, nullptr, ordinal, true,
         newFunction, previousFunction);
+}
+
+// ---- Win8.1 .msstyles signature-verification bypass -----------------------
+// Windows 10 validates the embedded signature of an .msstyles before adopting
+// it. The genuine 8.1 style already carries the format trailer the parser
+// requires (magic 0x84692426, 128-byte signature region, matching file size),
+// but that signature does not chain to a key this host trusts, so the theme
+// DLLs reject it and fall back to the stock style. uxtheme.dll, themeui.dll
+// and UXInit.dll each delay-import CRYPTSP.dll!CryptVerifySignatureW, so the
+// in-process check can be answered here. This changes no file bytes and no
+// other import: only the signature verdict is replaced.
+static volatile LONG g_themeSignatureBypassState = 0;
+static volatile LONG g_themeSignatureModulesPatched = 0;
+
+extern "C" LONG WINAPI Wrp81GetThemeSignatureBypassState() noexcept {
+    return InterlockedCompareExchange(&g_themeSignatureBypassState, 0, 0);
+}
+
+extern "C" void WINAPI Wrp81ResetThemeSignatureBypassState() noexcept {
+    // TDD state seam only. A module that was already patched keeps pointing at
+    // the hook, so a later install is an idempotent rewrite of the same slot.
+    InterlockedExchange(&g_themeSignatureBypassState, 0);
+    InterlockedExchange(&g_themeSignatureModulesPatched, 0);
+}
+
+static BOOL WINAPI Hooked_CryptVerifySignatureW(void*, const BYTE*, DWORD,
+    void*, LPCWSTR, DWORD) noexcept {
+    // The check is a pure predicate: accept the signature, keep the caller's
+    // last error unchanged so unrelated error handling is not disturbed.
+    const DWORD savedError = GetLastError();
+    Wrp81LogMessage("wrp81: theme signature verify bypass\r\n");
+    SetLastError(savedError);
+    return TRUE;
+}
+
+extern "C" BOOL WINAPI Wrp81InstallThemeSignatureBypass(
+    HMODULE module) noexcept {
+    if (module == nullptr) {
+        return FALSE;
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&Wrp81InstallThemeSignatureBypass), &self);
+    if (module == self) {
+        return FALSE;
+    }
+
+    void* const hook = reinterpret_cast<void*>(&Hooked_CryptVerifySignatureW);
+    void* previous = nullptr;
+    const BOOL patched = Wrp81PatchDelayImportSlot(module, "CRYPTSP.dll",
+        "CryptVerifySignatureW", hook, &previous);
+    if (!patched) {
+        return FALSE;
+    }
+    if (previous != hook) {
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme signature bypass installed old=%p new=%p\r\n",
+            previous, hook);
+        Wrp81LogMessage(line);
+    }
+    InterlockedExchange(&g_themeSignatureBypassState, 1);
+    return TRUE;
+}
+
+// Patches each theme DLL that is already mapped. Called at process attach and
+// again from the OpenThemeData hook so a theme module loaded after startup is
+// patched before uxtheme can verify a style. A per-module bit keeps repeated
+// calls from rewriting and re-logging an already patched slot.
+bool Wrp81EnsureThemeSignatureBypass() noexcept {
+    struct Entry {
+        const wchar_t* name;
+        LONG bit;
+    };
+    static constexpr Entry kEntries[] = {
+        {L"uxtheme.dll", 1},
+        {L"themeui.dll", 2},
+        {L"UXInit.dll", 4},
+    };
+    bool any = false;
+    for (const Entry& entry : kEntries) {
+        const LONG patched =
+            InterlockedCompareExchange(&g_themeSignatureModulesPatched, 0, 0);
+        if ((patched & entry.bit) != 0) {
+            continue;
+        }
+        HMODULE module = GetModuleHandleW(entry.name);
+        if (module == nullptr) {
+            continue;
+        }
+        if (Wrp81InstallThemeSignatureBypass(module)) {
+            InterlockedOr(&g_themeSignatureModulesPatched, entry.bit);
+            any = true;
+        }
+    }
+    return any;
 }
 
 extern "C" size_t WINAPI Wrp81FormatOrdinal2564Diagnostic(
@@ -4904,6 +5024,9 @@ extern "C" BOOL InstallWrp81Hooks() {
     // twinui.dll is already loaded in the observed wrapped process, so the same
     // narrow installer is invoked here as well as from the notification.
     Wrp81RegisterDllNotification();
+    // The genuine 8.1 style fails the in-process signature check, so patch the
+    // theme DLLs that are already mapped before explorer adopts a theme.
+    Wrp81EnsureThemeSignatureBypass();
     HMODULE existingTwinui = GetModuleHandleW(L"twinui.pcshell.dll");
     if (existingTwinui != nullptr) {
         Wrp81InstallTwinuiCreateWindowInBandShim(existingTwinui);
