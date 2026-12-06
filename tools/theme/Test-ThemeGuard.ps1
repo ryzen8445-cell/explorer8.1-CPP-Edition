@@ -43,10 +43,11 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
     Write-Output ('CHECK name={0} ok={1}{2}' -f $Name, [int]$Ok, $suffix)
 }
 
-function Invoke-Guard([string]$Mode, [int]$CycleLimit = 0) {
+function Invoke-Guard([string]$Mode, [int]$CycleLimit = 0, [switch]$Force) {
     $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $apply,
         '-Mode', $Mode, '-AssetDir', $AssetDir, '-TargetRoot', $Root, '-LogPath', $log)
     if ($CycleLimit -gt 0) { $args += @('-CycleLimit', $CycleLimit, '-IntervalSeconds', 1) }
+    if ($Force) { $args += '-ForceApply' }
     $output = & powershell.exe @args 2>&1 | ForEach-Object { $_.ToString() }
     return [pscustomobject]@{ Text = ($output -join "`n"); Lines = $output; Exit = $LASTEXITCODE }
 }
@@ -82,6 +83,12 @@ Check 'apply_installed_theme' (Test-Path -LiteralPath $ourTheme) ''
 $apply2 = Invoke-Guard 'Apply'
 Check 'second_apply_is_none' ($apply2.Text -match 'THEME_GUARD_RESULT=None') ''
 Check 'second_apply_does_not_reinstall' (-not ($apply2.Text -match 'THEME_INSTALLED=')) ''
+
+# --- 3b. Forced apply still broadcasts when the registry is already ours -----
+$forced = Invoke-Guard 'Apply' -Force
+Check 'forced_apply_marks_forced' ($forced.Text -match 'THEME_FORCE_APPLY=1') ''
+Check 'forced_apply_reapplies' ($forced.Text -match 'THEME_GUARD_RESULT=Reapplied') ''
+Check 'forced_apply_keeps_style' ((Get-FileHash -LiteralPath $ourStyle -Algorithm SHA256).Hash -eq $srcHash) ''
 
 # --- 4. Deleted style file is reinstalled ---------------------------------
 Remove-Item -LiteralPath $ourStyle -Force

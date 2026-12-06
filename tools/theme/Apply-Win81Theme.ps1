@@ -25,6 +25,7 @@ param(
     [string]$TargetRoot = '',
     [int]$IntervalSeconds = 5,
     [int]$CycleLimit = 0,
+    [switch]$ForceApply,
     [string]$LogPath = 'C:\wrp81_out\theme_guard.log'
 )
 
@@ -279,6 +280,7 @@ function Apply-Theme {
     $HWND_BROADCAST = [IntPtr]0xffff
     [void][Wrp81.ThemeNative]::SendMessageTimeout($HWND_BROADCAST, $WM_THEMECHANGED,
         [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$result)
+    Write-Guard 'THEME_BROADCAST=1 MSG=0x031A'
     Write-Guard ('THEME_APPLIED=' + $ourTheme)
 }
 
@@ -287,6 +289,14 @@ $script:LastAction = 'None'
 function Invoke-GuardCycle([int]$Index) {
     $state = Get-GuardState
     $action = Get-Action $state
+    if ($ForceApply -and $Mode -eq 'Apply' -and $action -eq 'None') {
+        # The registry already points at the 8.1 style, but a shell that was
+        # already running when the theme section was built still shows the old
+        # style until it is told the theme changed. Force one apply so the
+        # WM_THEMECHANGED broadcast reaches the live shell.
+        $action = 'Reapply'
+        Write-Guard 'THEME_FORCE_APPLY=1'
+    }
     Write-Guard ('THEME_GUARD_CYCLE={0} ACTION={1} ASSET_BUILD={2} COPY_MATCH={3} THEME_OK={4} ACTIVE_OK={5} CACHE_STALE={6}' -f
         $Index, $action, $state.sourceBuild,
         [int]$state.sideBySideCopyMatches, [int]$state.themeFilePointsAtSideBySide,

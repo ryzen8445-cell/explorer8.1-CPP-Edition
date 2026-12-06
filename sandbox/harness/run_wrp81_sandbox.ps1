@@ -55,7 +55,7 @@ $guardLog = Join-Path $outDir 'theme_guard.log'
 $script:ThemeGuardLogReset = $false
 $script:ThemeGuardExit = 0
 
-function Invoke-ThemeGuard([string]$Mode, [string]$Tag) {
+function Invoke-ThemeGuard([string]$Mode, [string]$Tag, [switch]$ForceApply) {
     if (-not $themeGuardOn) { return }
     if (-not (Test-Path -LiteralPath $themeGuardScript)) {
         Write-Line ('THEME_GUARD_SCRIPT_MISSING=' + $themeGuardScript)
@@ -75,8 +75,10 @@ function Invoke-ThemeGuard([string]$Mode, [string]$Tag) {
         Write-Line ('THEME_GUARD_LOG_RESET=' + [int]$guardLogResetOk)
         $script:ThemeGuardLogReset = $true
     }
-    $guardOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $themeGuardScript `
-        -Mode $Mode -AssetDir $themeGuardAssets -LogPath $guardLog 2>&1
+    $guardArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $themeGuardScript,
+        '-Mode', $Mode, '-AssetDir', $themeGuardAssets, '-LogPath', $guardLog)
+    if ($ForceApply) { $guardArgs += '-ForceApply' }
+    $guardOutput = & powershell.exe @guardArgs 2>&1
     foreach ($line in $guardOutput) { Write-Line ($Tag + ' ' + $line) }
     $script:ThemeGuardExit = $LASTEXITCODE
     Write-Line ($Tag + '_EXIT=' + $script:ThemeGuardExit)
@@ -222,7 +224,7 @@ Save-Screenshot -Path $screenshot1 -Tag 'SCREENSHOT_1'
 # up to repair any reset it performed while starting, then let it settle before
 # the second screenshot.
 if ($themeGuardOn) {
-    Invoke-ThemeGuard -Mode Apply -Tag 'THEME_GUARD'
+    Invoke-ThemeGuard -Mode Apply -Tag 'THEME_GUARD' -ForceApply
     Write-Line ('THEME_GUARD_POSTLAUNCH_APPLIED=' + [int]($script:ThemeGuardExit -eq 0))
     Write-ThemeRegistryState 'THEME_POSTLAUNCH'
 }
