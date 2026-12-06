@@ -91,6 +91,8 @@ Live sandbox run (Windows Sandbox guest, patched 8.1 shell + 8.1 theme):
 
 ![screenshot_shell_2](docs/screenshots/screenshot_shell_2.png)
 
+![image](docs/screenshots/image.png)
+
 ## Honesty / status notes
 
 - No claim of "the 8.1 shell works" is made unless a real Windows 8.1 x64
