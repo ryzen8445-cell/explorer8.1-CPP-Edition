@@ -425,7 +425,6 @@ extern "C" LONG WINAPI Wrp81GetThemeSignatureBypassState() noexcept;
 extern "C" void WINAPI Wrp81ResetThemeSignatureBypassState() noexcept;
 extern "C" BOOL WINAPI Wrp81InstallThemeSignatureBypass(
     HMODULE module) noexcept;
-extern "C" BOOL WINAPI Wrp81EnableThemeSignatureBypass() noexcept;
 bool Wrp81EnsureThemeSignatureBypass() noexcept;
 
 // Read-only snapshot consumed by the FrameWrapper::SetWindowBand log formatter.

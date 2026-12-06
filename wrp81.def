@@ -113,7 +113,6 @@ EXPORTS
     Wrp81GetThemeSignatureBypassState
     Wrp81ResetThemeSignatureBypassState
     Wrp81InstallThemeSignatureBypass
-    Wrp81EnableThemeSignatureBypass
     Wrp81FormatFrameWrapperSetWindowBandDiagnostic
     Wrp81FindFrameWrapperSetWindowBandVtableSlotRva
     Wrp81GetFrameWrapperSetWindowBandHookState
