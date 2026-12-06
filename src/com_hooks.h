@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <atomic>
+#include <cstddef>
 #include <type_traits>
 
 // w64devkit's objbase.h provides IClassFactory : public IUnknown with virtual
@@ -282,6 +283,196 @@ extern "C" int WINAPI Hooked_LoadStringW(HINSTANCE instance, UINT id,
     LPWSTR buffer, int maxChars) noexcept;
 void Wrp81SetRealLoadStringW(void* real) noexcept;
 extern "C" void Wrp81SetRealCreateWindowInBand(void* real) noexcept;
+
+// Thread-scoped diagnostic tag for window calls made inside the log-only
+// AppFrame boundary hooks. These functions only maintain a counter; they never
+// change a COM/HRESULT/window call result.
+extern "C" void Wrp81AppFrameScopeEnter() noexcept;
+extern "C" void Wrp81AppFrameScopeLeave() noexcept;
+extern "C" BOOL Wrp81AppFrameScopeActive() noexcept;
+
+// Read-only snapshot consumed by the ApplicationFrame CreateWindowInBandEx log
+// formatter. The fixed offsets keep the test contract and DLL ABI identical.
+struct Wrp81ApplicationFrameIatSnapshot {
+    ULONG tid;
+    int scope;
+    const wchar_t* className;
+    const wchar_t* windowName;
+    DWORD band;
+    DWORD style;
+    DWORD exStyle;
+    int x;
+    int y;
+    int width;
+    int height;
+    HWND hwnd;
+    HWND parent;
+    HMENU menu;
+    HINSTANCE instance;
+    void* param;
+    DWORD err;
+    ULONG_PTR slotRva;
+};
+
+static_assert(sizeof(ULONG_PTR) == 8,
+    "ApplicationFrame IAT snapshot is x64-only");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, tid) == 0, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, scope) == 4, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, className) == 8, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, windowName) == 16, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, band) == 24, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, style) == 28, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, exStyle) == 32, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, x) == 36, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, y) == 40, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, width) == 44, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, height) == 48, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, hwnd) == 56, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, parent) == 64, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, menu) == 72, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, instance) == 80, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, param) == 88, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, err) == 96, "layout");
+static_assert(offsetof(Wrp81ApplicationFrameIatSnapshot, slotRva) == 104, "layout");
+
+extern "C" size_t WINAPI Wrp81FormatApplicationFrameIatDiagnostic(
+    const Wrp81ApplicationFrameIatSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept;
+extern "C" HWND WINAPI Hooked_CreateWindowInBandEx(DWORD exStyle,
+    const wchar_t* className, const wchar_t* windowName, DWORD style,
+    int x, int y, int width, int height, HWND parent, HMENU menu,
+    HINSTANCE instance, void* param, DWORD band) noexcept;
+void Wrp81SetRealApplicationFrameCreateWindowInBandEx(void* real) noexcept;
+
+// Read-only snapshot consumed by the TrackPopupMenu IAT hook log formatter.
+// api is 0 for TrackPopupMenuEx and 1 for TrackPopupMenu. Fixed offsets keep
+// the test contract and DLL ABI identical.
+struct Wrp81TrackPopupMenuSnapshot {
+    int api;
+    HWND hwnd;
+    HMENU hmenu;
+    int itemCount;
+    DWORD flags;
+    int x;
+    int y;
+    BOOL ret;
+    DWORD err;
+};
+
+static_assert(sizeof(ULONG_PTR) == 8,
+    "TrackPopupMenu IAT snapshot is x64-only");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, api) == 0, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, hwnd) == 8, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, hmenu) == 16, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, itemCount) == 24, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, flags) == 28, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, x) == 32, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, y) == 36, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, ret) == 40, "layout");
+static_assert(offsetof(Wrp81TrackPopupMenuSnapshot, err) == 44, "layout");
+
+extern "C" size_t WINAPI Wrp81FormatTrackPopupMenuDiagnostic(
+    const Wrp81TrackPopupMenuSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept;
+extern "C" BOOL WINAPI Hooked_TrackPopupMenuEx(HMENU hmenu, UINT flags,
+    int x, int y, HWND hwnd, LPTPMPARAMS params) noexcept;
+extern "C" BOOL WINAPI Hooked_TrackPopupMenu(HMENU hmenu, UINT flags,
+    int x, int y, int reserved, HWND hwnd, const RECT* rect) noexcept;
+void Wrp81SetRealTrackPopupMenuApis(void* realEx, void* realPlain) noexcept;
+
+// Diagnostic log-and-forward UxTheme hooks. HTHEME is an opaque handle and
+// THEMESIZE is an int, so no header outside the locked windows.h/objbase.h/
+// shlwapi.h set is required. They never change an argument or return value.
+extern "C" HANDLE WINAPI Hooked_OpenThemeData(HWND window,
+    const wchar_t* classList) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemePartSize(HANDLE theme, HDC hdc,
+    int part, int state, RECT* rect, int sizeType, SIZE* size) noexcept;
+extern "C" BOOL WINAPI Hooked_IsThemePartDefined(HANDLE theme, int part,
+    int state) noexcept;
+
+// MARGINS-compatible layout (four ints). The locked header set does not
+// expose MARGINS, so the out-parameter is described here.
+struct Wrp81ThemeMargins {
+    int cxLeftWidth;
+    int cxRightWidth;
+    int cyTopHeight;
+    int cyBottomHeight;
+};
+
+extern "C" HRESULT WINAPI Hooked_GetThemeFilename(HANDLE theme, int part,
+    int state, int prop, wchar_t* file, int maxChars) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemeInt(HANDLE theme, int part, int state,
+    int prop, int* value) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemeMargins(HANDLE theme, HDC hdc,
+    int part, int state, int prop, RECT* rect,
+    Wrp81ThemeMargins* margins) noexcept;
+extern "C" HRESULT WINAPI Hooked_GetThemePropertyOrigin(HANDLE theme, int part,
+    int state, int prop, int* origin) noexcept;
+
+void Wrp81SetRealThemeProbeApis(void* openThemeData, void* getThemePartSize,
+    void* isThemePartDefined, void* getThemeFilename, void* getThemeInt,
+    void* getThemeMargins, void* getThemePropertyOrigin) noexcept;
+
+// True when every real pointer the part13 side query needs is available, so
+// the installer can publish the "diagnostic ready" state bit.
+bool Wrp81ThemeDiagReady() noexcept;
+
+// In-process .msstyles signature-verification bypass. The Windows 10 theme
+// DLLs delay-import CRYPTSP.dll!CryptVerifySignatureW; the hook accepts that
+// check without touching the style bytes. State is 0 before install and 1
+// after a successful patch; the reset seam exists for the TDD contract.
+extern "C" LONG WINAPI Wrp81GetThemeSignatureBypassState() noexcept;
+extern "C" void WINAPI Wrp81ResetThemeSignatureBypassState() noexcept;
+extern "C" BOOL WINAPI Wrp81InstallThemeSignatureBypass(
+    HMODULE module) noexcept;
+bool Wrp81EnsureThemeSignatureBypass() noexcept;
+
+// Read-only snapshot consumed by the FrameWrapper::SetWindowBand log formatter.
+// Fixed offsets keep the test contract and DLL ABI identical.
+struct Wrp81FrameWrapperSetWindowBandSnapshot {
+    ULONG_PTR thisPtr;
+    ULONG_PTR vtable;
+    ULONG_PTR slotRva;
+    ULONG_PTR targetFn;
+    ULONG_PTR targetRva;
+    DWORD band;
+    ULONG_PTR hwnd;
+    LONG hr;
+    DWORD err;
+    DWORD tid;
+};
+
+static_assert(sizeof(ULONG_PTR) == 8,
+    "FrameWrapper SetWindowBand snapshot is x64-only");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, thisPtr) == 0,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, vtable) == 8,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, slotRva) == 16,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, targetFn) == 24,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, targetRva) == 32,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, band) == 40,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, hwnd) == 48,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, hr) == 56,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, err) == 60,
+    "layout");
+static_assert(offsetof(Wrp81FrameWrapperSetWindowBandSnapshot, tid) == 64,
+    "layout");
+
+extern "C" size_t WINAPI Wrp81FormatFrameWrapperSetWindowBandDiagnostic(
+    const Wrp81FrameWrapperSetWindowBandSnapshot* snapshot, wchar_t* out,
+    size_t outChars) noexcept;
+extern "C" LONG WINAPI Hooked_FrameWrapperSetWindowBand(
+    ULONG_PTR thisPtr, DWORD band, ULONG_PTR arg3, ULONG_PTR arg4) noexcept;
+void Wrp81SetRealFrameWrapperSetWindowBand(void* real,
+    ULONG_PTR targetRva, ULONG_PTR slotRva) noexcept;
+
 extern "C" void WINAPI Wrp81RecordClassAtom(ATOM atom,
     const wchar_t* name) noexcept;
 extern "C" BOOL WINAPI Wrp81ResolveClassAtom(ATOM atom, wchar_t* out,

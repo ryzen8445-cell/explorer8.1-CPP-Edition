@@ -3,8 +3,42 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 
 namespace {
+
+struct TestPaths {
+    wchar_t dll[2 * MAX_PATH];
+    wchar_t log[2 * MAX_PATH];
+};
+
+const TestPaths& Paths() {
+    static const TestPaths paths = [] {
+        TestPaths resolved{};
+        wchar_t exe[MAX_PATH] = {0};
+        const DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH) {
+            lstrcpyW(resolved.dll, L"wrp81.dll");
+            lstrcpyW(resolved.log, L"wrp81.log");
+            return resolved;
+        }
+        // tools\test_taskbar_com_proxy.exe -> tools -> repository root
+        wchar_t* separator = std::wcsrchr(exe, L'\\');
+        if (separator != nullptr) {
+            *separator = L'\0';
+        }
+        separator = std::wcsrchr(exe, L'\\');
+        if (separator != nullptr) {
+            *separator = L'\0';
+        }
+        lstrcpyW(resolved.dll, exe);
+        lstrcatW(resolved.dll, L"\\wrp81.dll");
+        lstrcpyW(resolved.log, exe);
+        lstrcatW(resolved.log, L"\\wrp81.log");
+        return resolved;
+    }();
+    return paths;
+}
 
 const CLSID kTaskbarClsid = {0x4AA0A5C4, 0x1B9B, 0x4F2E,
     {0x99, 0xD7, 0x99, 0xC6, 0xAE, 0xC8, 0x34, 0x74}};
@@ -20,11 +54,6 @@ const CLSID kExplorerLauncherClsid = {0x1F849CCE, 0x2546, 0x4B9F,
 const GUID kExplorerLauncherIid81 = {0x5AC8C8F7, 0x1CC7, 0x46CB,
     {0x8D, 0x7D, 0x3C, 0xF1, 0x4B, 0x64, 0x86, 0x8C}};
 
-const wchar_t kDllPath[] =
-    L"C:\\Users\\Ryzen\\Desktop\\WIN81SHELL CPP EDITION\\wrp81.dll";
-const wchar_t kLogPath[] =
-    L"C:\\Users\\Ryzen\\Desktop\\WIN81SHELL CPP EDITION\\wrp81.log";
-
 int g_failures = 0;
 
 void Check(bool condition, const char* name, HRESULT hr = S_OK) {
@@ -37,7 +66,7 @@ void Check(bool condition, const char* name, HRESULT hr = S_OK) {
 }
 
 DWORD LogSize() {
-    HANDLE file = CreateFileW(kLogPath, GENERIC_READ,
+    HANDLE file = CreateFileW(Paths().log, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -49,7 +78,7 @@ DWORD LogSize() {
 }
 
 int CountSince(DWORD offset, const char* needle) {
-    HANDLE file = CreateFileW(kLogPath, GENERIC_READ,
+    HANDLE file = CreateFileW(Paths().log, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -90,7 +119,7 @@ int main() {
     HRESULT hr = CoInitialize(nullptr);
     Check(SUCCEEDED(hr), "coinit", hr);
 
-    HMODULE dll = LoadLibraryW(kDllPath);
+    HMODULE dll = LoadLibraryW(Paths().dll);
     Check(dll != nullptr, "load-dll", HRESULT_FROM_WIN32(GetLastError()));
     if (dll == nullptr) {
         std::printf("RESULT failures=%d\n", g_failures);
