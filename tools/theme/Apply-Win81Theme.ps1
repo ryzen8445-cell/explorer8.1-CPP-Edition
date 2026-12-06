@@ -52,6 +52,11 @@ if (-not (Test-Path -LiteralPath $sourceStyle)) {
 }
 $themeKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes'
 $managerKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\ThemeManager'
+# uxtheme reads the per-user ThemeManager DllName first and only falls back to
+# the machine value, so both have to point at the 8.1 style. Writing only HKLM
+# leaves the stock per-user Aero style in charge and the custom style is never
+# even opened (and therefore never signature-checked).
+$userManagerKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ThemeManager'
 $cacheDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Themes\CachedFiles'
 
 function Write-Guard([string]$Text) {
@@ -106,6 +111,9 @@ function Get-CurrentThemePath {
 
 function Get-ActiveStylePath {
     if ($dryRun) { return $ourStyle }
+    try {
+        return (Get-ItemProperty -LiteralPath $userManagerKey -Name 'DllName' -ErrorAction Stop).DllName
+    } catch { }
     try {
         return (Get-ItemProperty -LiteralPath $managerKey -Name 'DllName' -ErrorAction Stop).DllName
     } catch { return $null }
@@ -250,12 +258,21 @@ function Apply-Theme {
     Clear-ThemeCache
     if ($dryRun) {
         Write-Guard 'THEME_REGISTRY_SKIPPED=1 REASON=DRYRUN'
+        Write-Guard ('THEME_REGISTRY_PLAN USER_DLLNAME=' + $ourStyle +
+            ' MACHINE_DLLNAME=' + $ourStyle + ' CURRENTTHEME=' + $ourTheme)
         Write-Guard ('THEME_APPLIED_DRYRUN=' + $ourTheme)
         return
     }
     if (-not (Test-Path -LiteralPath $themeKey)) { New-Item -Path $themeKey -Force | Out-Null }
+    if (-not (Test-Path -LiteralPath $userManagerKey)) {
+        New-Item -Path $userManagerKey -Force | Out-Null
+    }
     New-ItemProperty -LiteralPath $themeKey -Name 'CurrentTheme' -Value $ourTheme -PropertyType String -Force | Out-Null
+    New-ItemProperty -LiteralPath $userManagerKey -Name 'DllName' -Value $ourStyle -PropertyType ExpandString -Force | Out-Null
+    New-ItemProperty -LiteralPath $userManagerKey -Name 'ThemeActive' -Value '1' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $managerKey -Name 'DllName' -Value $ourStyle -PropertyType ExpandString -Force | Out-Null
+    Write-Guard ('THEME_REGISTRY_APPLIED USER_DLLNAME=' + (Get-ActiveStylePath) +
+        ' CURRENTTHEME=' + (Get-CurrentThemePath))
 
     $result = [IntPtr]::Zero
     $WM_THEMECHANGED = 0x031A

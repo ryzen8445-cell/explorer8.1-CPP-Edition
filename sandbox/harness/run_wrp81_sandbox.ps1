@@ -82,6 +82,22 @@ function Invoke-ThemeGuard([string]$Mode, [string]$Tag) {
     Write-Line ($Tag + '_EXIT=' + $script:ThemeGuardExit)
 }
 
+function Write-ThemeRegistryState([string]$Tag) {
+    $entries = @(
+        @('HKCU_DLLNAME', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ThemeManager', 'DllName'),
+        @('HKCU_THEMEACTIVE', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ThemeManager', 'ThemeActive'),
+        @('HKLM_DLLNAME', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\ThemeManager', 'DllName'),
+        @('CURRENTTHEME', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes', 'CurrentTheme')
+    )
+    foreach ($entry in $entries) {
+        $value = '<missing>'
+        try {
+            $value = (Get-ItemProperty -LiteralPath $entry[1] -Name $entry[2] -ErrorAction Stop).$($entry[2])
+        } catch { }
+        Write-Line ($Tag + '_REG_' + $entry[0] + '=' + $value)
+    }
+}
+
 Set-Content -LiteralPath $summary -Encoding UTF8 -Value @(
     'WRP81_SANDBOX_RUN_BEGIN',
     ('RUN_AT=' + (Get-Date).ToString('o')),
@@ -163,6 +179,7 @@ Write-Line ('THEME_GUARD_ENABLED=' + [int]$themeGuardOn)
 if ($themeGuardOn) {
     Invoke-ThemeGuard -Mode Apply -Tag 'THEME_GUARD_PRELAUNCH'
     Write-Line ('THEME_PRELAUNCH_APPLIED=' + [int]($script:ThemeGuardExit -eq 0))
+    Write-ThemeRegistryState 'THEME_PRELAUNCH'
     # Let the theme service and any pending styles settle before the shell maps.
     Start-Sleep -Seconds 2
 }
@@ -207,6 +224,7 @@ Save-Screenshot -Path $screenshot1 -Tag 'SCREENSHOT_1'
 if ($themeGuardOn) {
     Invoke-ThemeGuard -Mode Apply -Tag 'THEME_GUARD'
     Write-Line ('THEME_GUARD_POSTLAUNCH_APPLIED=' + [int]($script:ThemeGuardExit -eq 0))
+    Write-ThemeRegistryState 'THEME_POSTLAUNCH'
 }
 
 Start-Sleep -Seconds 3

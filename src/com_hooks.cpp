@@ -1679,12 +1679,55 @@ extern "C" BOOL WINAPI Hooked_TrackPopupMenu(HMENU hmenu, UINT flags,
     return result;
 }
 
+// One-shot diagnostic: report the visual style uxtheme considers active in
+// this process. This distinguishes "the 8.1 style was rejected" from "the 8.1
+// style was never selected at all", which the per-part probe cannot show.
+static void Wrp81LogCurrentThemeNameOnce() noexcept {
+    static volatile LONG logged = 0;
+    if (InterlockedCompareExchange(&logged, 1, 0) != 0) {
+        return;
+    }
+    HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+    if (ux == nullptr) {
+        return;
+    }
+    FARPROC raw = GetProcAddress(ux, "GetCurrentThemeName");
+    if (raw == nullptr) {
+        return;
+    }
+    using GetCurrentThemeNameFn =
+        HRESULT(WINAPI*)(LPWSTR, int, LPWSTR, int, LPWSTR, int);
+    GetCurrentThemeNameFn real = nullptr;
+    std::memcpy(&real, &raw, sizeof(real));
+    wchar_t style[260] = {0};
+    wchar_t color[64] = {0};
+    wchar_t size[64] = {0};
+    const HRESULT hr = real(style, 260, color, 64, size, 64);
+    char styleText[520] = {0};
+    char colorText[128] = {0};
+    char sizeText[128] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, style, -1, styleText,
+        static_cast<int>(sizeof(styleText)), nullptr, nullptr);
+    WideCharToMultiByte(CP_UTF8, 0, color, -1, colorText,
+        static_cast<int>(sizeof(colorText)), nullptr, nullptr);
+    WideCharToMultiByte(CP_UTF8, 0, size, -1, sizeText,
+        static_cast<int>(sizeof(sizeText)), nullptr, nullptr);
+    char line[768] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme current style hr=0x%08lX style=\"%s\" color=\"%s\" "
+        "size=\"%s\"\r\n",
+        static_cast<unsigned long>(static_cast<unsigned int>(hr)),
+        styleText, colorText, sizeText);
+    Wrp81LogMessage(line);
+}
+
 extern "C" HANDLE WINAPI Hooked_OpenThemeData(HWND window,
     const wchar_t* classList) noexcept {
     // Ensure the signature bypass is in place before uxtheme evaluates a theme
     // file. The attach-time/install-time pass covers already-loaded modules, but
     // this keeps the check idempotent if a theme DLL loaded later.
     Wrp81EnsureThemeSignatureBypass();
+    Wrp81LogCurrentThemeNameOnce();
     const OpenThemeDataFn realOpen = g_realOpenThemeData;
     const HANDLE result = realOpen != nullptr
         ? realOpen(window, classList)

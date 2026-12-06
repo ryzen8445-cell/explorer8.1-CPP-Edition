@@ -72,6 +72,8 @@ Check 'check_writes_nothing' (-not (Test-Path -LiteralPath $ourDir)) ''
 $apply1 = Invoke-Guard 'Apply'
 Check 'apply_exit_zero' ($apply1.Exit -eq 0) ('exit=' + $apply1.Exit)
 Check 'apply_reports_reapplied' ($apply1.Text -match 'THEME_GUARD_RESULT=Reapplied') ''
+Check 'apply_plans_user_dllname' ($apply1.Text -match '(?m)THEME_REGISTRY_PLAN .*USER_DLLNAME=.*aero81\.msstyles') ''
+Check 'apply_plans_machine_dllname' ($apply1.Text -match '(?m)THEME_REGISTRY_PLAN .*MACHINE_DLLNAME=.*aero81\.msstyles') ''
 Check 'apply_installed_style' ((Test-Path -LiteralPath $ourStyle) -and
     ((Get-FileHash -LiteralPath $ourStyle -Algorithm SHA256).Hash -eq $srcHash)) ''
 Check 'apply_installed_theme' (Test-Path -LiteralPath $ourTheme) ''
