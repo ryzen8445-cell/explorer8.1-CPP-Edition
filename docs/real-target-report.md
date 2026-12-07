@@ -15569,3 +15569,28 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 
 ### Interpretation
 - New plausible-range predicate is in place and wired (GREEN). No crash reproduced; sampled hits remain the same out-of-range page neighbors (`0x3B514/0x3B51B`) with non-plausible r13 state, so inRange/plausible-populated-vector capture remains blocked on reproduction.
+
+## 10bk. Bounded overnight pass loop on 039cdac/237E1BE7... (max 6 attempts, 2026-12-07, Sandbox)
+
+### Preflight
+- `main` @ `039cdac21760bc152605bf80ed2bc9580551ce08`. Lockstep verified (root/dist/sandbox\payload identical): `wrp81.dll=237E1BE7BC7A00BC638BDD2F359CA9E8B7F108AB65C73F83A1698D761D90E15A`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+### Passes
+- **p1 (valid, archived `sandbox\output_archive_10bk_p1`)**: Summary SHA256 `95DD15B0600667BA9D640D8EBE0F8091DCCF40CE08F08DB063EFCDC2AAD4B0D5` (9638B) `RUN_AT=2026-12-07T22:39:25.6627319+00:00 RUN_COMPLETE=1 LAUNCH_PID=4996 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=152495`. Log SHA256 `7B9E811311076DA43742D7136152C2D8754CEDA2B7524DDD45A3397CA24DAE7D` (152495B, 546 lines, pid 4996). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974B). Probe: armed dr0+guard threads=13 self=1 guard=1; 4 out-of-range guard hits + 4 summaries (`0x3B514/0x3B51B`, `r13=0x1`, begin/end=0, elems=-1, arrayReadable=0, rearms 0..3). `INRANGE_COUNT=0 ARRAY_COUNT=0 SP_PROBE_COUNT=0`. Tray+AppMgr present (C028=6 MSG0428=13). No crash. Sandbox processes auto-kill verified `SB_LEFT=0`.
+- **p2 (invalid/duplicate)**: archived as `sandbox\output_archive_10bk_p2` but summary/log were not cleared before launch (operator error); inspected artifacts identical to p1 (same RUN_AT/PID/hashes) so not counted as a fresh pass.
+- **p2r attempt (timeout/no summary, archived `sandbox\output_archive_10bk_p2r_empty` pre-state; timeout marker archive `sandbox\output_archive_10bk_p2r_timeout`)**: relaunched after clearing output; wait timed out at 110s with no `sandbox_summary.txt` produced; sandbox processes force-killed and verified `SB_LEFT=0`.
+- **p3 attempt (timeout/no summary, archived `sandbox\output_archive_10bk_p3_empty` pre-state not needed / timeout marker `sandbox\output_archive_10bk_p3_timeout`)**: same outcome; no summary produced within 110s; force-killed and verified `SB_LEFT=0`.
+
+Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instability) to avoid hammering; 1 valid completed pass + 2 timeout attempts recorded. No crash reproduced, no inRange/array capture.
+
+### vtable/caller context inspection (read-only, recommended next step)
+- `.data` RVA `0xB6ADD8` contains `0x18003BA70` (target function) as a vtable-like slot amid consecutive code pointers (`0xB6ADC0..0xB6AEB0` range shows nearby slots 0x1698D0,0x169600,0x169A10,**0x3BA70**,0x1698C0,...). Simple scan found no direct 64-bit pointer refs to `0xB6ADC0/0xB6ADD8/0xB6ADB8/0xB6AD80/0xB6AD90` (refs may be RIP-relative/RTTI-based).
+- Interpretation: 0x3BA70 is a virtual method slot; the crash requires this method to run with a bad `r13` vector element/vptr. Current guard hits show only same-page neighbor code (`0x3B514/0x3B51B`) with `r13=0x1` (non-plausible) — no in-range 0x3BA70 execution captured.
+
+### Recommended next step
+- If sandbox becomes stable: rerun bounded passes to catch inRange. 
+- If crash reproduces with `INRANGE_COUNT=0`: RED->GREEN to arm DR0 on newly created threads / broaden capture.
+- If stable no-crash persists: RED->GREEN probe for non-trivial `r13` / loop-call context (e.g. log when 0x3BA70-range executes with plausible r13, or hook vtable slot caller) while keeping caps/budgets.
+
+### End state
+- Sandbox/WindowsSandboxClient/vmwp process counts: 0.

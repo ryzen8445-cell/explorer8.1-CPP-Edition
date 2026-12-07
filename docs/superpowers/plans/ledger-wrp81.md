@@ -637,3 +637,14 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE, 10bj):** archived to `sandbox\output_archive_10bi`. Summary SHA256 `5512276DAFE0CCB5E7E370E2BF3874FCB3771B3646C61094410BBAD8685273DD` RUN_COMPLETE=1 LAUNCH_PID=4968 TARGET_EXITED=0 WER=0 LOG_COPY_BYTES=151583. Log SHA256 `28480E0AEBD088FEE36E884399ACADB44ECB84612BF5A24E70749A72C52E986E` (545 lines, pid 4968). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
 - **Evidence:** armed dr0+guard threads=13 self=1 guard=1. 4 out-of-range guard hits + 4 summaries (guardHits 1..4 outOfRange 1..4 rearms 0..3 inRangeLogs=0 r13=0x1 begin/end=0 elems=-1 arrayReadable=0). ARRAY_COUNT=0 INRANGE_COUNT=0. Tray/start progression present. No crash.
 - **Interpretation:** plausible-range gate active; sampled context non-plausible/unreadable, so no populated-vector line; inRange capture still blocked on intermittent reproduction.
+
+## 252 - 2026-12-07 - 10bk bounded overnight pass loop on 039cdac (1 valid + 2 timeouts)
+
+- **Preflight:** `main` @ `039cdac21760bc152605bf80ed2bc9580551ce08`; lockstep 237E1BE7/28423A417/03C6D5D5 verified; sandbox counts 0.
+- **p1 valid (archive output_archive_10bk_p1):** RUN_COMPLETE=1 LAUNCH_PID=4996 TARGET_EXITED=0 WER=0; summary SHA256 95DD15B0600667BA9D640D8EBE0F8091DCCF40CE08F08DB063EFCDC2AAD4B0D5; log SHA256 7B9E811311076DA43742D7136152C2D8754CEDA2B7524DDD45A3397CA24DAE7D (546 lines, pid 4996); capture SHA256 49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF. 4 out-of-range guard hits/summaries (0x3B514/0x3B51B, r13=0x1, elems=-1), INRANGE=0 ARRAY=0 SP=0, tray/appmgr present. Sandbox killed/verified 0.
+- **p2 invalid:** archive created but output not cleared before launch -> identical to p1; not counted.
+- **p2r timeout:** cleared/launched; no summary within 110s; force-killed, SB_LEFT=0.
+- **p3 timeout:** same; no summary within 110s; force-killed, SB_LEFT=0.
+- **Stop:** 2 consecutive timeout/no-summary attempts (sandbox instability); did not keep hammering. No crash/inRange/array captured.
+- **Read-only inspection:** .data vtable-like slot at RVA 0xB6ADD8 points to 0x18003BA70 (neighbors 0x169A10/0x1698C0 etc.); no direct 64-bit ptr refs found to 0xB6ADC0/0xB6ADD8 by simple scan.
+- **End state:** sandbox process counts 0. No code changes.
