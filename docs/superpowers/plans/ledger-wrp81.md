@@ -480,3 +480,12 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Sequencing:** tls_attach begin/atom_ok -> hooks_install begin/end -> tls_attach end -> dllmain_attach begin/veh_ready/end (TLS ran before DllMain).
 - **Probe:** `twinui-loop-probe armed (page-guard)` present; `twinui-loop rcx=` count 0. Original crash unchanged. Probe misses because it logs only on RIP==+0x3BBCC while crash is at +0x3BBCF.
 - **Next:** widen probe RIP window to +0x3BBC0..+0x3BBD6 (or include +0x3BBCF) and capture rax/rcx/vptr; consider DR0 if page-guard overhead problematic.
+
+## 233 - 2026-12-07 - Widened twinui loop probe range; still no capture
+
+- **TDD RED:** added `Wrp81FormatTwinuiLoopProbeEx` (off+rcx+rax+vptr+...) and `Wrp81TwinuiLoopProbeOffsetInRange` (0x3BBC0..0x3BBD6) tests. `FAIL twinui-loop-probe-format-ex-symbol hr=0x8007007F`, `FAIL twinui-loop-probe-range-symbol hr=0x8007007F`, `RESULT failures=2` (54 PASS).
+- **GREEN:** implemented range helper + Ex formatter; VEH logs on RIP in range with offset/rax; kept single-page PAGE_GUARD+single-step rearm. `RESULT failures=0` (60 PASS).
+- **Build/lockstep:** `make -B tests && make -B all && tools\pe_patch.exe ... && make dist` + payload sync. SHA-256: `wrp81.dll=ACF0B2C5C5F7BA526678E1614B52C0D7799F88E8E51CF4B15723353B736D4EF8`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10ar`; payload log cleared. Summary SHA256 `0E37DD25548FE21082993B5DBBC54C8345C356503467AA3A643544F931C48D23`: RUN_COMPLETE=1 LAUNCH_PID=4956 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `4100470CD08917F6DE42F1F887DFCE81220DE3409553B7F4C38EE571E7998D16` (702 lines, pid 4956 only). Capture SHA256 `D7567A495D4E62ABA5FC84181A1DA82FE9241DA1F0C178DF58242129C5310918`.
+- **Evidence:** sequencing OK; `twinui-loop-probe armed (page-guard)` present; `twinui-loop` records PROBE_COUNT=0; no veh crash capture.
+- **Next:** switch to DR0 hardware breakpoint at +0x3BBCF/+0x3BBCC (thread-context install) to capture registers/vptr before fast-fail.

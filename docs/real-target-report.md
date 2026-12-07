@@ -15031,3 +15031,33 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Next
 - RED->GREEN: widen probe match to log on RIP in `base+0x3BBC0..+0x3BBD6` (or include +0x3BBCF) and capture rcx/vptr/rax context; keep bounded count and single-page guard. If page single-step overhead is problematic, switch to DR0 hardware breakpoint on +0x3BBCC/+0x3BBCF.
+
+## 10ar. Widened twinui loop probe window (+0x3BBC0..+0x3BBD6) (2026-12-07, Sandbox)
+
+### Goal / constraints
+- RED->GREEN widen probe match to `base+0x3BBC0..+0x3BBD6` (including +0x3BBCF) and formatter output for offset + rcx/rax/vptr/rsi/r12/r13/r14d. Keep single-page PAGE_GUARD (0x1000) + single-step re-arm. One Sandbox pass.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81FormatTwinuiLoopProbeEx` + `Wrp81TwinuiLoopProbeOffsetInRange` tests (range start/crash/end/before/after; Ex formatter content incl. off+rax). `FAIL twinui-loop-probe-format-ex-symbol hr=0x8007007F`, `FAIL twinui-loop-probe-range-symbol hr=0x8007007F`, 54 PASS, `RESULT failures=2`.
+- GREEN: implemented `Wrp81TwinuiLoopProbeOffsetInRange` (0x3BBC0..0x3BBD6 inclusive), `Wrp81FormatTwinuiLoopProbeEx` (off/rcx/rax/vptr/rsi/r12/r13/r14d), updated VEH handler to log on any RIP in range and pass offset+rax. `RESULT failures=0` (60 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=ACF0B2C5C5F7BA526678E1614B52C0D7799F88E8E51CF4B15723353B736D4EF8`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10ar`; stale payload log cleared.
+- Summary SHA256 `0E37DD25548FE21082993B5DBBC54C8345C356503467AA3A643544F931C48D23` (26393 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4956`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=184388`. WER: BEX64 `explorer.exe` / `twinui.pcshell.dll` 10.0.19041.7844, exception `0xc0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `4100470CD08917F6DE42F1F887DFCE81220DE3409553B7F4C38EE571E7998D16` (184388 bytes, 702 lines, pid 4956 only). Capture SHA256 `D7567A495D4E62ABA5FC84181A1DA82FE9241DA1F0C178DF58242129C5310918` (4705974 bytes).
+
+### Evidence
+- Sequencing OK (tls_attach begin/atom_ok -> hooks_install begin/end -> tls_attach end -> dllmain_attach begin/veh_ready/end).
+- `[pid=4956 tid=5020] wrp81: twinui-loop-probe armed (page-guard)`.
+- `twinui-loop` probe records (off/rcx/rax/vptr/rsi/r12/r13/r14d): `PROBE_COUNT=0`.
+- No `wrp81: veh code=` / no crash-context capture.
+
+### Interpretation
+- Widened range (including crash offset 0x3BBCF) still produced no probe records. PAGE_GUARD armed but the expected range hit was not observed/logged before the same 0xc0000409 crash; cause of miss is not proven (page-guard delivery/single-step interaction on this hot page remains suspect). The probe mechanism is not yielding evidence.
+
+### Next
+- Highest-signal next: switch from PAGE_GUARD page-wide trapping to a DR0 hardware breakpoint on `base+0x3BBCF` (or +0x3BBCC) installed on relevant thread(s), logging rcx/rax/[rcx] vptr/rsi/r12/r13/r14d in the VEH on EXCEPTION_SINGLE_STEP/DR0 hit; avoids whole-page single-step noise. Keep as RED->GREEN unit-tested formatter/range helper.

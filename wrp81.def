@@ -105,6 +105,8 @@ EXPORTS
     Wrp81SehCrashDisposition
     Wrp81FormatSeqMarker
     Wrp81FormatTwinuiLoopProbe
+    Wrp81FormatTwinuiLoopProbeEx
+    Wrp81TwinuiLoopProbeOffsetInRange
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe
     Wrp81InstallTwinuiCrashVeh

@@ -58,6 +58,11 @@ using SehPolicyFn = int (WINAPI *)(unsigned long code, unsigned int seenCount, u
 using TwinuiLoopFmtFn = int (WINAPI *)(unsigned long long rcxReg, unsigned long long vptr,
     int vptrReadable, unsigned long long rsiReg, unsigned long long r12Reg,
     unsigned long long r13Reg, unsigned int r14d, char* out, unsigned int outCap);
+using TwinuiLoopFmtExFn = int (WINAPI *)(unsigned int ripOff, unsigned long long rcxReg,
+    unsigned long long raxReg, unsigned long long vptr, int vptrReadable,
+    unsigned long long rsiReg, unsigned long long r12Reg, unsigned long long r13Reg,
+    unsigned int r14d, char* out, unsigned int outCap);
+using TwinuiLoopRangeFn = BOOL (WINAPI *)(unsigned int ripOff);
 using TwinuiLoopBytesFn = BOOL (WINAPI *)(const unsigned char* bytes, unsigned int len);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
@@ -176,6 +181,18 @@ int main() {
     TwinuiLoopFmtFn loopFmt = nullptr;
     std::memcpy(&loopFmt, &rawLoopFmt, sizeof(loopFmt));
     Check(loopFmt != nullptr, "twinui-loop-probe-format-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawLoopFmtEx = GetProcAddress(dll, "Wrp81FormatTwinuiLoopProbeEx");
+    TwinuiLoopFmtExFn loopFmtEx = nullptr;
+    std::memcpy(&loopFmtEx, &rawLoopFmtEx, sizeof(loopFmtEx));
+    Check(loopFmtEx != nullptr, "twinui-loop-probe-format-ex-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawLoopRange = GetProcAddress(dll, "Wrp81TwinuiLoopProbeOffsetInRange");
+    TwinuiLoopRangeFn loopRange = nullptr;
+    std::memcpy(&loopRange, &rawLoopRange, sizeof(loopRange));
+    Check(loopRange != nullptr, "twinui-loop-probe-range-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
@@ -389,6 +406,27 @@ int main() {
             "wrp81: twinui-loop rcx=0x0000000001111111 vptr=0x00007FFFD69D0000 vptrReadable=1 "
             "rsi=0x0000000003333333 r12=0x0000000004444444 r13=0x0000000005555555 r14d=0x00000026";
         Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-probe-format-content");
+    }
+
+    if (loopFmtEx != nullptr) {
+        char buf[640] = {};
+        const int n = loopFmtEx(0x3BBCFu, 0x0000000001111111ull, 0x0000000002222222ull,
+            0x00007FFFD69D0000ull, 1,
+            0x0000000003333333ull, 0x0000000004444444ull, 0x0000000005555555ull,
+            0x26u, buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: twinui-loop off=0x0003BBCF rcx=0x0000000001111111 rax=0x0000000002222222 "
+            "vptr=0x00007FFFD69D0000 vptrReadable=1 "
+            "rsi=0x0000000003333333 r12=0x0000000004444444 r13=0x0000000005555555 r14d=0x00000026";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-probe-format-ex-content");
+    }
+
+    if (loopRange != nullptr) {
+        Check(loopRange(0x3BBC0u) == TRUE, "twinui-loop-range-start");
+        Check(loopRange(0x3BBCFu) == TRUE, "twinui-loop-range-crash-offset");
+        Check(loopRange(0x3BBD6u) == TRUE, "twinui-loop-range-end-inclusive");
+        Check(loopRange(0x3BBBFu) == FALSE, "twinui-loop-range-before");
+        Check(loopRange(0x3BBD7u) == FALSE, "twinui-loop-range-after");
     }
 
     if (loopBytes != nullptr) {

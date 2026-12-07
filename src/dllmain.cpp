@@ -4600,6 +4600,36 @@ extern "C" int WINAPI Wrp81FormatTwinuiLoopProbe(
     return n;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeOffsetInRange(unsigned int ripOff) {
+    return (ripOff >= 0x3BBC0u && ripOff <= 0x3BBD6u) ? TRUE : FALSE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeEx(
+    unsigned int ripOff,
+    unsigned long long rcxReg,
+    unsigned long long raxReg,
+    unsigned long long vptr,
+    int vptrReadable,
+    unsigned long long rsiReg,
+    unsigned long long r12Reg,
+    unsigned long long r13Reg,
+    unsigned int r14d,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-loop off=0x%08X rcx=0x%016llX rax=0x%016llX "
+        "vptr=0x%016llX vptrReadable=%d "
+        "rsi=0x%016llX r12=0x%016llX r13=0x%016llX r14d=0x%08X",
+        ripOff, rcxReg, raxReg, vptr, vptrReadable ? 1 : 0, rsiReg, r12Reg, r13Reg, r14d);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
 extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeExpectedBytes(
     const unsigned char* bytes, unsigned int len) {
     static const unsigned char kExpected[] = {
@@ -4746,7 +4776,7 @@ static uintptr_t g_twinuiLoopProbePage = 0;
 static DWORD g_twinuiLoopProbePageProt = 0;
 extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept;
 
-static void Wrp81TwinuiLoopProbeLog(_EXCEPTION_POINTERS* info) noexcept {
+static void Wrp81TwinuiLoopProbeLog(_EXCEPTION_POINTERS* info, unsigned int ripOff) noexcept {
     if (info == nullptr || info->ContextRecord == nullptr) return;
     const LONG n = InterlockedIncrement(&g_twinuiLoopProbeLogs) - 1;
     if (n >= 8) return;
@@ -4760,16 +4790,19 @@ static void Wrp81TwinuiLoopProbeLog(_EXCEPTION_POINTERS* info) noexcept {
             readable = 1;
         }
     }
-    char line[320] = {};
-    const int m = Wrp81FormatTwinuiLoopProbe(
-        rcxReg, vptr, readable,
+    char line[420] = {};
+    const int m = Wrp81FormatTwinuiLoopProbeEx(
+        ripOff,
+        rcxReg,
+        static_cast<unsigned long long>(info->ContextRecord->Rax),
+        vptr, readable,
         static_cast<unsigned long long>(info->ContextRecord->Rsi),
         static_cast<unsigned long long>(info->ContextRecord->R12),
         static_cast<unsigned long long>(info->ContextRecord->R13),
         static_cast<unsigned int>(info->ContextRecord->R14),
         line, static_cast<unsigned int>(sizeof(line)));
     if (m > 0) {
-        char outLine[360] = {};
+        char outLine[460] = {};
         std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
         Wrp81LogMessage(outLine);
     }
@@ -4786,8 +4819,10 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
             if (code == STATUS_GUARD_PAGE_VIOLATION) {
                 const uintptr_t faultPage = rip & ~(static_cast<uintptr_t>(0xFFF));
                 if (faultPage == page) {
-                    if (rip == target && g_twinuiLoopProbeLogs < 8) {
-                        Wrp81TwinuiLoopProbeLog(info);
+                    const uintptr_t base = target - 0x3BBCCu;
+                    const unsigned int off = (rip >= base) ? static_cast<unsigned int>(rip - base) : 0xFFFFFFFFu;
+                    if (Wrp81TwinuiLoopProbeOffsetInRange(off) && g_twinuiLoopProbeLogs < 8) {
+                        Wrp81TwinuiLoopProbeLog(info, off);
                     }
                     // single-step next instruction, then re-arm guard in SINGLE_STEP handler
                     info->ContextRecord->EFlags |= 0x100u; // TF
