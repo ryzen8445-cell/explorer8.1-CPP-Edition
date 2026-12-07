@@ -4622,6 +4622,22 @@ extern "C" BOOL WINAPI Wrp81Dr6IsDr0Hit(unsigned long long dr6) {
     return (dr6 & 0x1ull) != 0 ? TRUE : FALSE;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeIsGuardTripwireHit(
+    unsigned long code,
+    unsigned long long rip,
+    unsigned long long pageBase,
+    unsigned long long pageSize) {
+    if (code != 0x80000001ul) return FALSE; // STATUS_GUARD_PAGE_VIOLATION
+    if (pageSize == 0) return FALSE;
+    return (rip >= pageBase && rip < (pageBase + pageSize)) ? TRUE : FALSE;
+}
+
+extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldRearmGuard(int isDr0Hit, long logs, long maxLogs) {
+    if (isDr0Hit) return FALSE;
+    if (logs >= maxLogs) return FALSE;
+    return TRUE;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeEx(
     unsigned int ripOff,
     unsigned long long rcxReg,
@@ -4790,6 +4806,8 @@ static void Wrp81LogCrashExceptionPointers(const char* source, _EXCEPTION_POINTE
 
 static LONG g_twinuiLoopProbeLogs = 0;
 static uintptr_t g_twinuiLoopProbeTarget = 0; // base+0x3BBCC anchor (also used to compute base)
+static uintptr_t g_twinuiLoopProbePageBase = 0;
+static LONG g_twinuiLoopProbeNeedRearmGuard = 0;
 extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept;
 
 static void Wrp81TwinuiLoopProbeLog(_EXCEPTION_POINTERS* info, unsigned int ripOff) noexcept {
@@ -4825,26 +4843,50 @@ static void Wrp81TwinuiLoopProbeLog(_EXCEPTION_POINTERS* info, unsigned int ripO
 }
 
 static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
-    // Proactive loop probe (DR0 hardware execution breakpoint), no code-byte patching.
+    // Proactive loop probe: DR0 hw breakpoint + PAGE_GUARD tripwire for new threads.
     if (info != nullptr && info->ExceptionRecord != nullptr && info->ContextRecord != nullptr) {
         const DWORD code = info->ExceptionRecord->ExceptionCode;
         const uintptr_t target = g_twinuiLoopProbeTarget;
-        if (target != 0 && code == STATUS_SINGLE_STEP) {
-            const uintptr_t rip = static_cast<uintptr_t>(info->ContextRecord->Rip);
-            const uintptr_t base = target - 0x3BBCCu;
-            const unsigned int off = (rip >= base) ? static_cast<unsigned int>(rip - base) : 0xFFFFFFFFu;
-            const bool dr0Hit = Wrp81Dr6IsDr0Hit(info->ContextRecord->Dr6) == TRUE;
-            const bool inRange = Wrp81TwinuiLoopProbeOffsetInRange(off) == TRUE;
-            if (dr0Hit || inRange) {
-                if (g_twinuiLoopProbeLogs < 8) {
-                    Wrp81TwinuiLoopProbeLog(info, off);
+        const uintptr_t pageBase = g_twinuiLoopProbePageBase;
+        if (target != 0) {
+            if (code == STATUS_SINGLE_STEP) {
+                const uintptr_t rip = static_cast<uintptr_t>(info->ContextRecord->Rip);
+                const uintptr_t base = target - 0x3BBCCu;
+                const unsigned int off = (rip >= base) ? static_cast<unsigned int>(rip - base) : 0xFFFFFFFFu;
+                const bool dr0Hit = Wrp81Dr6IsDr0Hit(info->ContextRecord->Dr6) == TRUE;
+                const bool inRange = Wrp81TwinuiLoopProbeOffsetInRange(off) == TRUE;
+                if (dr0Hit || inRange) {
+                    if (g_twinuiLoopProbeLogs < 8) {
+                        Wrp81TwinuiLoopProbeLog(info, off);
+                    }
+                    // disarm DR0 for this thread to avoid infinite breakpoint loop
+                    info->ContextRecord->Dr0 = 0;
+                    info->ContextRecord->Dr7 = Wrp81Dr7DisableLocalDr0(info->ContextRecord->Dr7);
+                    info->ContextRecord->Dr6 &= ~(1ull); // clear B0
+                    info->ContextRecord->EFlags |= 0x10000u; // RF: resume past breakpoint once
+                    InterlockedExchange(&g_twinuiLoopProbeNeedRearmGuard, 0);
+                    return EXCEPTION_CONTINUE_EXECUTION;
                 }
-                // disarm DR0 for this thread to avoid infinite breakpoint loop
-                info->ContextRecord->Dr0 = 0;
-                info->ContextRecord->Dr7 = Wrp81Dr7DisableLocalDr0(info->ContextRecord->Dr7);
-                info->ContextRecord->Dr6 &= ~(1ull); // clear B0
-                info->ContextRecord->EFlags |= 0x10000u; // RF: resume past the breakpointed instruction once
-                return EXCEPTION_CONTINUE_EXECUTION;
+                // Tripwire follow-up: re-arm PAGE_GUARD after one-step so new threads can be armed.
+                if (InterlockedCompareExchange(&g_twinuiLoopProbeNeedRearmGuard, 0, 1) == 1) {
+                    if (pageBase != 0 && g_twinuiLoopProbeLogs < 8) {
+                        DWORD oldProt = 0;
+                        VirtualProtect(reinterpret_cast<LPVOID>(pageBase), 0x1000, PAGE_EXECUTE_READ | PAGE_GUARD, &oldProt);
+                    }
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+            } else if (code == STATUS_GUARD_PAGE_VIOLATION && pageBase != 0) {
+                const uintptr_t rip = static_cast<uintptr_t>(info->ContextRecord->Rip);
+                if (Wrp81TwinuiLoopProbeIsGuardTripwireHit(code, static_cast<unsigned long long>(rip),
+                        static_cast<unsigned long long>(pageBase), 0x1000ull) == TRUE) {
+                    // Arm DR0 on this (new) thread, single-step once, then re-arm guard.
+                    info->ContextRecord->Dr0 = static_cast<DWORD64>(target);
+                    info->ContextRecord->Dr7 = Wrp81Dr7EnableLocalDr0(info->ContextRecord->Dr7);
+                    info->ContextRecord->Dr6 = 0;
+                    info->ContextRecord->EFlags |= 0x100u; // TF: one-step then rearm guard
+                    InterlockedExchange(&g_twinuiLoopProbeNeedRearmGuard, 1);
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
             }
         }
     }
@@ -4880,6 +4922,7 @@ extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept {
     }
 
     g_twinuiLoopProbeTarget = target;
+    g_twinuiLoopProbePageBase = target & ~(static_cast<uintptr_t>(0xFFF));
 
     // Arm DR0 on existing threads (best-effort). Skip current thread (armed below).
     const DWORD pid = GetCurrentProcessId();
@@ -4927,8 +4970,18 @@ extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept {
         }
     }
 
-    char line[220] = {};
-    std::snprintf(line, sizeof(line), "wrp81: twinui-loop-probe armed (dr0) threads=%d self=%d\r\n", armed, selfArmed ? 1 : 0);
+    // One-page PAGE_GUARD tripwire for threads not armed at snapshot time.
+    // On guard hit VEH sets DR0 in that thread, single-steps once, then re-arms guard.
+    MEMORY_BASIC_INFORMATION mbi = {};
+    DWORD oldProt = 0;
+    BOOL guardOk = FALSE;
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(g_twinuiLoopProbePageBase), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        guardOk = VirtualProtect(mbi.BaseAddress, 0x1000, (mbi.Protect & 0xFFu) | PAGE_GUARD, &oldProt);
+    }
+
+    char line[260] = {};
+    std::snprintf(line, sizeof(line), "wrp81: twinui-loop-probe armed (dr0+guard) threads=%d self=%d guard=%d\r\n",
+        armed, selfArmed ? 1 : 0, guardOk ? 1 : 0);
     Wrp81LogMessage(line);
     InterlockedExchange(&state, 1);
     return TRUE;

@@ -499,3 +499,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Evidence:** sequencing OK; `twinui-loop-probe armed (dr0) threads=13 self=1`; PROBE_COUNT=0; no veh crash capture.
 - **Interpretation:** DR0 is per-thread; crashing thread likely created after arm time. Need hybrid PAGE_GUARD tripwire to arm new threads then switch to DR0.
 - **Next:** hybrid guard->DR0 arming on first page touch (one-shot per thread, no noisy whole-page stepping loop).
+
+## 235 - 2026-12-07 - Hybrid DR0+PAGE_GUARD tripwire armed but no log (crash on first-touch)
+
+- **TDD RED:** guard-tripwire/rearm helper tests. 2 symbol-missing failures (`RESULT failures=2`, 67 PASS). Fixed bad page-base fixture in test (containing page).
+- **GREEN:** implemented `Wrp81TwinuiLoopProbeIsGuardTripwireHit` + `Wrp81TwinuiLoopProbeShouldRearmGuard`; VEH hybrid (guard hit => arm DR0 + TF one-step + rearm flag; single-step rearm => re-protect PAGE_GUARD; DR0 hit => log+disarm+RF). `RESULT failures=0` (76 PASS).
+- **Build/lockstep:** `make -B tests && make -B all && tools\pe_patch.exe ... && make dist` + payload sync. SHA-256: `wrp81.dll=BB9FDF09CCD415D809FBBEBE018161550B9B3B29EFCAA608CA72844AFE405959`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10at`; payload log cleared. Summary SHA256 `224A41FF3A63F93DFFE6C1457CBE74FDC1DB507DDB84D0FE1BE9ADA47195280F`: RUN_COMPLETE=1 LAUNCH_PID=5032 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `07387BC71B38ABA771EB2C92BC0FCE568AE443A8C6CAA0E691B6E975C1172C4D` (701 lines, pid 5032 only). Capture SHA256 `CF75F78585B42A10AA3C896CDCC750B379E70F0D73D43A6B86AEA86648A9CAB8`.
+- **Evidence:** `twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`; PROBE_COUNT=0; no veh crash capture.
+- **Interpretation:** likely first-touch guard fired at faulting instruction but probe logged only on DR0/single-step path; instruction then fast-failed (0xc0000409) before single-step handler could log.
+- **Next:** log on guard-tripwire hit (in range, under budget) before continuing, so state is captured even if resumed instruction fast-fails.

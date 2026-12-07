@@ -110,6 +110,8 @@ EXPORTS
     Wrp81Dr7EnableLocalDr0
     Wrp81Dr7DisableLocalDr0
     Wrp81Dr6IsDr0Hit
+    Wrp81TwinuiLoopProbeIsGuardTripwireHit
+    Wrp81TwinuiLoopProbeShouldRearmGuard
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe
     Wrp81InstallTwinuiCrashVeh

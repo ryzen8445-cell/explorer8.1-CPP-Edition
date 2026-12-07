@@ -15091,3 +15091,33 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Next
 - Highest-signal next: hybrid tripwire - keep DR0 on existing threads, and also set one-page PAGE_GUARD as a one-shot per-thread arming trap: on guard hit set DR0 in context + RF/continue (do not re-arm guard globally in the old noisy way; or re-arm guard only until DR0 is set for that thread) so new threads get DR0 before executing the target. Alternatively hook thread creation / use loader notification + periodic scan (risky). RED->GREEN the arming helper.
+
+## 10at. Hybrid PAGE_GUARD tripwire + per-thread DR0 arming (2026-12-07, Sandbox)
+
+### Goal / constraints
+- RED->GREEN hybrid: keep DR0 on existing threads + add one-page (0x1000) PAGE_GUARD tripwire to arm DR0 on new threads on first touch, without whole-page single-stepping storm. One Sandbox pass.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81TwinuiLoopProbeIsGuardTripwireHit` and `Wrp81TwinuiLoopProbeShouldRearmGuard` tests (target-page hit, page-end hit, next-page miss, wrong code; rearm decision). `FAIL guard-tripwire-symbol hr=0x8007007F`, `FAIL guard-rearm-symbol hr=0x8007007F`, 67 PASS, `RESULT failures=2`. (Initial test had bad page-base fixtures; fixed test to use real containing page.)
+- GREEN: implemented helpers + VEH hybrid: STATUS_GUARD_PAGE_VIOLATION on target page => set DR0 in faulting thread context, TF one-step, set rearm flag; SINGLE_STEP non-DR0-hit with rearm flag => re-arm PAGE_GUARD once; DR0 hit/in-range => log+disarm DR0+RF. Install sets PAGE_GUARD on target page and arms existing threads. `RESULT failures=0` (76 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=BB9FDF09CCD415D809FBBEBE018161550B9B3B29EFCAA608CA72844AFE405959`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10at`; stale payload log cleared.
+- Summary SHA256 `224A41FF3A63F93DFFE6C1457CBE74FDC1DB507DDB84D0FE1BE9ADA47195280F` (26393 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=5032`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=184393`. WER: BEX64 `explorer.exe` / `twinui.pcshell.dll` 10.0.19041.7844, exception `0xc0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `07387BC71B38ABA771EB2C92BC0FCE568AE443A8C6CAA0E691B6E975C1172C4D` (184393 bytes, 701 lines, pid 5032 only). Capture SHA256 `CF75F78585B42A10AA3C896CDCC750B379E70F0D73D43A6B86AEA86648A9CAB8` (4705974 bytes).
+
+### Evidence
+- Sequencing OK.
+- `[pid=5032 tid=5096] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`.
+- `twinui-loop` probe records (off/rcx/rax/vptr/rsi/r12/r13/r14d): `PROBE_COUNT=0`.
+- No `wrp81: veh code=` / no crash-context capture.
+
+### Interpretation
+- Hybrid armed correctly (DR0 on 13 existing threads + self, PAGE_GUARD tripwire active). Still no log. Most plausible explanation given evidence: the faulting instruction (+0x3BBCF, first touch of that guarded page by the crashing thread) triggered STATUS_GUARD_PAGE_VIOLATION; VEH armed DR0 + TF and continued (but did not log on tripwire); the instruction then executed and raised non-continuable 0xc0000409 fast-fail, so the single-step/DR0 logging never ran and VEH did not receive the fast-fail. This fits all observations.
+
+### Next
+- Small RED->GREEN: log `Wrp81TwinuiLoopProbeLog` in the STATUS_GUARD_PAGE_VIOLATION tripwire branch (when in range / under budget) BEFORE continuing execution, so we capture rcx/rax/vptr state even if the instruction fast-fails on resume. Keep DR0 arming as secondary.

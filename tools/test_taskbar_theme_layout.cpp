@@ -67,6 +67,9 @@ using TwinuiLoopBytesFn = BOOL (WINAPI *)(const unsigned char* bytes, unsigned i
 using Dr7EnableFn = unsigned long long (WINAPI *)(unsigned long long dr7);
 using Dr7DisableFn = unsigned long long (WINAPI *)(unsigned long long dr7);
 using Dr6HitFn = BOOL (WINAPI *)(unsigned long long dr6);
+using GuardTripwireFn = BOOL (WINAPI *)(unsigned long code, unsigned long long rip,
+    unsigned long long pageBase, unsigned long long pageSize);
+using RearmGuardFn = BOOL (WINAPI *)(int isDr0Hit, long logs, long maxLogs);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -212,6 +215,16 @@ int main() {
     Dr6HitFn dr6Hit = nullptr;
     std::memcpy(&dr6Hit, &rawDr6Hit, sizeof(dr6Hit));
     Check(dr6Hit != nullptr, "dr6-dr0-hit-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawGuardTripwire = GetProcAddress(dll, "Wrp81TwinuiLoopProbeIsGuardTripwireHit");
+    GuardTripwireFn guardTripwire = nullptr;
+    std::memcpy(&guardTripwire, &rawGuardTripwire, sizeof(guardTripwire));
+    Check(guardTripwire != nullptr, "guard-tripwire-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawRearmGuard = GetProcAddress(dll, "Wrp81TwinuiLoopProbeShouldRearmGuard");
+    RearmGuardFn rearmGuard = nullptr;
+    std::memcpy(&rearmGuard, &rawRearmGuard, sizeof(rearmGuard));
+    Check(rearmGuard != nullptr, "guard-rearm-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
     TwinuiLoopBytesFn loopBytes = nullptr;
@@ -462,6 +475,24 @@ int main() {
         Check(dr6Hit(0x1ull) == TRUE, "dr6-dr0-hit");
         Check(dr6Hit(0x0ull) == FALSE, "dr6-dr0-nohit");
         Check(dr6Hit(0xEull) == FALSE, "dr6-dr0-other-bits");
+    }
+
+    if (guardTripwire != nullptr) {
+        const unsigned long guardCode = 0x80000001ul; // STATUS_GUARD_PAGE_VIOLATION
+        Check(guardTripwire(guardCode, 0x18003BBCCull, 0x18003B000ull, 0x1000ull) == TRUE,
+            "guard-tripwire-hit-target-page");
+        Check(guardTripwire(guardCode, 0x18003BFFFull, 0x18003B000ull, 0x1000ull) == TRUE,
+            "guard-tripwire-hit-page-end");
+        Check(guardTripwire(guardCode, 0x18003C000ull, 0x18003B000ull, 0x1000ull) == FALSE,
+            "guard-tripwire-miss-next-page");
+        Check(guardTripwire(0xC0000005ul, 0x18003BBCCull, 0x18003B000ull, 0x1000ull) == FALSE,
+            "guard-tripwire-wrong-code");
+    }
+
+    if (rearmGuard != nullptr) {
+        Check(rearmGuard(0, 0, 8) == TRUE, "guard-rearm-when-no-dr0-hit-under-budget");
+        Check(rearmGuard(1, 0, 8) == FALSE, "guard-rearm-skip-on-dr0-hit");
+        Check(rearmGuard(0, 8, 8) == FALSE, "guard-rearm-skip-at-budget");
     }
 
     if (loopBytes != nullptr) {
