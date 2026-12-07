@@ -14887,3 +14887,32 @@ STRICT_UTF8_ledger-wrp81.md=OK
 
 ### Next
 - Highest-signal next RED->GREEN: capture fast-fail by hooking `KernelBase!RaiseFailFastException` / `NtRaiseHardError` path or by installing an unhandled-exception filter + WER-local dump capture hook (if feasible in sandbox) / or add a `RtlAddVectoredExceptionHandler`-independent probe via import patch on fail-fast entry; alternatively instrument the specific twinui function prologue (IAT/inline hook in twinui.pcshell.dll) to log rcx/rax/rsi/r12/r13/r14d before the +0x120 vtable call.
+
+## 10am. SEH/UEF policy + capture attempt (2026-12-07, Sandbox)
+
+### Goal / constraints
+- TDD RED->GREEN for SEH crash-context formatter/filter policy helper and SEH-adjacent capture hook. GCC/w64devkit cannot emit MSVC `__try/__except`; implemented testable policy/formatter plus UEF (`SetUnhandledExceptionFilter`) + existing VEH (observe-only, `EXCEPTION_CONTINUE_SEARCH`). No wrapping of twinui.pcshell.dll internal code (not ours).
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81SehCrashDisposition` symbol/policy tests in `tools/test_taskbar_theme_layout.cpp`. Old DLL (`A9D50E6F...`): `FAIL seh-crash-disposition-symbol hr=0x8007007F`, `RESULT failures=1` (38 existing PASS).
+- GREEN: added `Wrp81SehCrashDisposition` (returns 0/EXCEPTION_CONTINUE_SEARCH; observe-only) and `Wrp81CrashUef` + install via `SetUnhandledExceptionFilter`; shared crash-context logger used by VEH/UEF (`[src=veh|uef]`). Exports/def updated. Test: `RESULT failures=0` (43 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 lockstep (root/dist/sandbox\payload identical): `wrp81.dll=C501368967A498E7AC2004067FC054E88EDBBF3EFFC4CC0D27E49F1E3876734D`; `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10am`.
+- Summary SHA256 `583978770C221AB40F8933159F632F458783C816F4908E91E5D7B2C581F8EDAA`: `RUN_COMPLETE=1`, `LAUNCH_PID=4972`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=1257015`. WER: BEX64 `explorer.exe` faulting `twinui.pcshell.dll` 10.0.19041.7844, exception `c0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `1EF78CAFDCD5ED314F5D7F3A8AC123A37BDA566C5C86634304C4B999DB52BF01` (1257015 bytes). Capture SHA256 `D597A3F54B3601049B24FB67418592F1842EE1A10BA58F4C261E328D24BEEFC5` (4705974 bytes).
+
+### Evidence
+- `[pid=4972 tid=4976] wrp81: veh twinui-crash installed`
+- `[pid=4972 tid=4976] wrp81: uef crash-capture installed`
+- No `seh-source=` / `wrp81: veh code=` crash-context line captured. Same 0xc0000409 BEX64 crash.
+
+### Interpretation
+- 0xc0000409 fast-fail (STATUS_STACK_BUFFER_OVERRUN / fail-fast) was not delivered to VEH or UEF. Reactive exception-handler capture (VEH/UEF) is ineffective for this crash; `__try/__except` is unavailable under GCC and would also not wrap twinui.pcshell.dll internal code.
+
+### Next
+- Highest-signal next RED->GREEN: proactive in-process instrumentation of `twinui.pcshell.dll+0x3ba70` (or narrow hook at `+0x3bbc0..+0x3bbea`) via wrp81 import/IAT-independent patch to log `rcx`(object), vptr (`[rcx]`), `rsi`/`r12`/`r13`/`r14d` before dereferencing slot +0x120; correlate logged object/vptr to `sp-probe` records. This captures state before fail-fast.

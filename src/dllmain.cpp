@@ -4528,6 +4528,17 @@ extern "C" BOOL WINAPI Wrp81VehShouldCaptureCrash(
     return (code == 0xC0000409ul || code == 0xC0000005ul) ? TRUE : FALSE;
 }
 
+extern "C" int WINAPI Wrp81SehCrashDisposition(
+    unsigned long code, unsigned int seenCount, unsigned int maxCount) {
+    // Observe-only: we may log (bounded by Wrp81VehShouldCaptureCrash) but never
+    // continue execution from a fast-fail/AV. GCC/w64devkit cannot emit MSVC
+    // __try/__except, so UEF/VEH are used as SEH-adjacent capture points.
+    (void)code;
+    (void)seenCount;
+    (void)maxCount;
+    return 0; // EXCEPTION_CONTINUE_SEARCH
+}
+
 extern "C" int WINAPI Wrp81FormatCrashVehContextEx(
     unsigned long code,
     const char* moduleName,
@@ -4583,22 +4594,21 @@ extern "C" int WINAPI Wrp81FormatCrashVehContextEx(
     return n;
 }
 
-static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
+static void Wrp81LogCrashExceptionPointers(const char* source, _EXCEPTION_POINTERS* info) noexcept {
     static LONG s_seen = 0;
     if (info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr) {
-        return EXCEPTION_CONTINUE_SEARCH;
+        return;
     }
     const DWORD code = info->ExceptionRecord->ExceptionCode;
     const LONG seen = InterlockedIncrement(&s_seen) - 1;
     if (!Wrp81VehShouldCaptureCrash(static_cast<unsigned long>(code),
             static_cast<unsigned int>(seen), 4u)) {
-        return EXCEPTION_CONTINUE_SEARCH;
+        return;
     }
 
     const unsigned long long rip = static_cast<unsigned long long>(info->ContextRecord->Rip);
     const unsigned long long rsp = static_cast<unsigned long long>(info->ContextRecord->Rsp);
 
-    // Resolve RIP module name/offset (best-effort).
     char modName[128] = "<unknown>";
     unsigned long long modOff = rip;
     HMODULE mod = nullptr;
@@ -4618,7 +4628,6 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
         if (rip >= baseAddr) modOff = rip - baseAddr;
     }
 
-    // Read bounded stack words (best-effort, safe via ReadProcessMemory).
     unsigned long long stackWords[6] = {};
     unsigned int stackCount = 0;
     for (unsigned int i = 0; i < 6u; ++i) {
@@ -4629,7 +4638,6 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
         if (ReadProcessMemory(GetCurrentProcess(), addr, &v, sizeof(v), &got) && got == sizeof(v)) {
             stackWords[stackCount++] = v;
         } else {
-            // stop on first unreadable word to keep it simple
             break;
         }
     }
@@ -4652,10 +4660,20 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
         line,
         static_cast<unsigned int>(sizeof(line)));
     if (n > 0) {
-        char outLine[1100] = {};
-        std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+        char outLine[1150] = {};
+        std::snprintf(outLine, sizeof(outLine), "%s [src=%s]\r\n",
+            line, (source != nullptr) ? source : "?");
         Wrp81LogMessage(outLine);
     }
+}
+
+static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
+    Wrp81LogCrashExceptionPointers("veh", info);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI Wrp81CrashUef(_EXCEPTION_POINTERS* info) noexcept {
+    Wrp81LogCrashExceptionPointers("uef", info);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -4799,6 +4817,13 @@ extern "C" BOOL InstallWrp81Hooks() {
     }
 
     Wrp81InstallTwinuiCrashVeh();
+    {
+        static LONG s_uefState = 0;
+        if (InterlockedCompareExchange(&s_uefState, 1, 0) == 0) {
+            SetUnhandledExceptionFilter(&Wrp81CrashUef);
+            Wrp81LogMessage("wrp81: uef crash-capture installed\r\n");
+        }
+    }
 
     // twinui.pcshell.dll is loaded after the wrapped explorer starts. Register
     // loader notification for it and also handle the already-loaded case.

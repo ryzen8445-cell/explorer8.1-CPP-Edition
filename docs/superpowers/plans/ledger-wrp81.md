@@ -435,3 +435,12 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10al`. Summary SHA256 `85953DC666C364D2C577D8E0558C1C59FD7F823A16F0B21C4444989CF15FE9BA`: RUN_COMPLETE=1 LAUNCH_PID=4952 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll c0000409 offset 0x3bbbcf. Log SHA256 `9FB4242D0E331AFFB49505900173926BAFAA44172A295EF21010554CE3EBD43E`. Capture SHA256 `23A69710F6485B85C438160BFC965544DFCA05BBF6762FCDDA81960D47EE63DF`.
 - **Evidence:** `veh twinui-crash installed` present for pid 4952; no `veh code=` line captured. Same crash. Fast-fail likely not delivered to VEH.
 - **Next:** hook fail-fast entry (KernelBase!RaiseFailFastException) or instrument twinui.pcshell+0x3bbbcf caller/vtable-call site to capture object/vptr before fail-fast.
+
+## 228 - 2026-12-07 - SEH/UEF observe-only policy (fast-fail bypasses handlers)
+
+- **TDD RED:** added `Wrp81SehCrashDisposition` symbol/policy tests. Old DLL `A9D50E6F...`: `FAIL seh-crash-disposition-symbol hr=0x8007007F`, `RESULT failures=1`.
+- **GREEN:** added `Wrp81SehCrashDisposition` (observe-only, returns EXCEPTION_CONTINUE_SEARCH), shared VEH/UEF crash logger (`[src=veh|uef]`), `SetUnhandledExceptionFilter` install. Export/def updated. `RESULT failures=0` (43 PASS). Note: GCC/w64devkit cannot emit MSVC `__try/__except`; cannot wrap twinui.pcshell.dll internal code.
+- **Build/lockstep:** `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync. SHA-256: `wrp81.dll=C501368967A498E7AC2004067FC054E88EDBBF3EFFC4CC0D27E49F1E3876734D`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10am`. Summary SHA256 `583978770C221AB40F8933159F632F458783C816F4908E91E5D7B2C581F8EDAA`: RUN_COMPLETE=1 LAUNCH_PID=4972 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll c0000409 offset 0x3bbbcf. Log SHA256 `1EF78CAFDCD5ED314F5D7F3A8AC123A37BDA566C5C86634304C4B999DB52BF01`. Capture SHA256 `D597A3F54B3601049B24FB67418592F1842EE1A10BA58F4C261E328D24BEEFC5`.
+- **Evidence:** VEH+UEF installed (pid 4972); no crash-context line captured. Same fast-fail. Reactive VEH/UEF/SEH capture is ineffective for this 0xc0000409.
+- **Next:** proactive twinui.pcshell+0x3bbbcf instrumentation (log object/vptr before slot+0x120 call) to identify bad element.

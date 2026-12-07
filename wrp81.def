@@ -102,6 +102,7 @@ EXPORTS
     Wrp81FormatTwinuiCrashVehContext
     Wrp81FormatCrashVehContextEx
     Wrp81VehShouldCaptureCrash
+    Wrp81SehCrashDisposition
     Wrp81InstallTwinuiCrashVeh
     Wrp81TaskBand2Part13ShimSize
     Wrp81TaskBand2Part13ShimMargins

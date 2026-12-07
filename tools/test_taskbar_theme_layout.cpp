@@ -54,6 +54,7 @@ using VehFormatExFn = int (WINAPI *)(unsigned long code, const char* moduleName,
     unsigned long long r12Reg, unsigned long long r13Reg, unsigned int r14d,
     const unsigned long long* stackWords, unsigned int stackWordCount,
     char* out, unsigned int outCap);
+using SehPolicyFn = int (WINAPI *)(unsigned long code, unsigned int seenCount, unsigned int maxCount);
 
 } // namespace
 
@@ -157,6 +158,12 @@ int main() {
     VehFormatExFn vehFmtEx = nullptr;
     std::memcpy(&vehFmtEx, &rawVehFmtEx, sizeof(vehFmtEx));
     Check(vehFmtEx != nullptr, "veh-format-ex-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawSehPolicy = GetProcAddress(dll, "Wrp81SehCrashDisposition");
+    SehPolicyFn sehPolicy = nullptr;
+    std::memcpy(&sehPolicy, &rawSehPolicy, sizeof(sehPolicy));
+    Check(sehPolicy != nullptr, "seh-crash-disposition-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
 
     // Formatter content checks (pure; no hooked calls required).
@@ -339,6 +346,14 @@ int main() {
             "r14d=0x00000026 stk[0]=0x00007FFFD687BBCF stk[1]=0x00007FF612345678 "
             "stk[2]=0x0000000000000001";
         Check(n > 0 && std::strcmp(buf, expected) == 0, "veh-crash-context-format-ex-content");
+    }
+
+    if (sehPolicy != nullptr) {
+        // 0 = EXCEPTION_CONTINUE_SEARCH, 1 = EXCEPTION_EXECUTE_HANDLER
+        Check(sehPolicy(0xC0000409ul, 0, 4) == 0, "seh-policy-fastfail-continue-search");
+        Check(sehPolicy(0xC0000005ul, 0, 4) == 0, "seh-policy-av-continue-search");
+        Check(sehPolicy(0xC0000409ul, 4, 4) == 0, "seh-policy-over-budget-continue-search");
+        Check(sehPolicy(0x80000003ul, 0, 4) == 0, "seh-policy-other-continue-search");
     }
 
     std::printf("RESULT failures=%d\n", g_failures);
