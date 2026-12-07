@@ -4638,6 +4638,12 @@ extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldRearmGuard(int isDr0Hit, long l
     return TRUE;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldLogTripwire(int inRange, long logs, long maxLogs) {
+    if (!inRange) return FALSE;
+    if (logs >= maxLogs) return FALSE;
+    return TRUE;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeEx(
     unsigned int ripOff,
     unsigned long long rcxReg,
@@ -4879,6 +4885,12 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                 const uintptr_t rip = static_cast<uintptr_t>(info->ContextRecord->Rip);
                 if (Wrp81TwinuiLoopProbeIsGuardTripwireHit(code, static_cast<unsigned long long>(rip),
                         static_cast<unsigned long long>(pageBase), 0x1000ull) == TRUE) {
+                    const uintptr_t base = target - 0x3BBCCu;
+                    const unsigned int off = (rip >= base) ? static_cast<unsigned int>(rip - base) : 0xFFFFFFFFu;
+                    const BOOL inRange = Wrp81TwinuiLoopProbeOffsetInRange(off);
+                    if (Wrp81TwinuiLoopProbeShouldLogTripwire(inRange ? 1 : 0, g_twinuiLoopProbeLogs, 8) == TRUE) {
+                        Wrp81TwinuiLoopProbeLog(info, off);
+                    }
                     // Arm DR0 on this (new) thread, single-step once, then re-arm guard.
                     info->ContextRecord->Dr0 = static_cast<DWORD64>(target);
                     info->ContextRecord->Dr7 = Wrp81Dr7EnableLocalDr0(info->ContextRecord->Dr7);

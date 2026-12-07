@@ -70,6 +70,7 @@ using Dr6HitFn = BOOL (WINAPI *)(unsigned long long dr6);
 using GuardTripwireFn = BOOL (WINAPI *)(unsigned long code, unsigned long long rip,
     unsigned long long pageBase, unsigned long long pageSize);
 using RearmGuardFn = BOOL (WINAPI *)(int isDr0Hit, long logs, long maxLogs);
+using TripwireLogFn = BOOL (WINAPI *)(int inRange, long logs, long maxLogs);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -225,6 +226,11 @@ int main() {
     RearmGuardFn rearmGuard = nullptr;
     std::memcpy(&rearmGuard, &rawRearmGuard, sizeof(rearmGuard));
     Check(rearmGuard != nullptr, "guard-rearm-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawTripwireLog = GetProcAddress(dll, "Wrp81TwinuiLoopProbeShouldLogTripwire");
+    TripwireLogFn tripwireLog = nullptr;
+    std::memcpy(&tripwireLog, &rawTripwireLog, sizeof(tripwireLog));
+    Check(tripwireLog != nullptr, "tripwire-log-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
     TwinuiLoopBytesFn loopBytes = nullptr;
@@ -493,6 +499,13 @@ int main() {
         Check(rearmGuard(0, 0, 8) == TRUE, "guard-rearm-when-no-dr0-hit-under-budget");
         Check(rearmGuard(1, 0, 8) == FALSE, "guard-rearm-skip-on-dr0-hit");
         Check(rearmGuard(0, 8, 8) == FALSE, "guard-rearm-skip-at-budget");
+    }
+
+    if (tripwireLog != nullptr) {
+        Check(tripwireLog(1, 0, 8) == TRUE, "tripwire-log-in-range-under-budget");
+        Check(tripwireLog(1, 7, 8) == TRUE, "tripwire-log-last-slot");
+        Check(tripwireLog(1, 8, 8) == FALSE, "tripwire-log-over-budget");
+        Check(tripwireLog(0, 0, 8) == FALSE, "tripwire-log-out-of-range");
     }
 
     if (loopBytes != nullptr) {

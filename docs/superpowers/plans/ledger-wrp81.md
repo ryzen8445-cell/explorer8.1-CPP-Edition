@@ -509,3 +509,12 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Evidence:** `twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`; PROBE_COUNT=0; no veh crash capture.
 - **Interpretation:** likely first-touch guard fired at faulting instruction but probe logged only on DR0/single-step path; instruction then fast-failed (0xc0000409) before single-step handler could log.
 - **Next:** log on guard-tripwire hit (in range, under budget) before continuing, so state is captured even if resumed instruction fast-fails.
+
+## 236 - 2026-12-07 - Guard-tripwire logging added; still no probe record
+
+- **TDD RED:** `Wrp81TwinuiLoopProbeShouldLogTripwire` tests. `FAIL tripwire-log-symbol hr=0x8007007F`, `RESULT failures=1` (75 PASS).
+- **GREEN:** implemented helper/export; guard-tripwire VEH path logs (in range, under budget) before arming DR0+TF+continue. `RESULT failures=0` (81 PASS).
+- **Build/lockstep:** `make -B tests && make -B all && tools\pe_patch.exe ... && make dist` + payload sync. SHA-256: `wrp81.dll=2CD2C9CD06AE2A62B20CC9146F53B9037EC6B60C2D7AE4173B279C6F7DF1E70B`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10au`; payload log cleared. Summary SHA256 `D08537A3EAB9556B6307C7EE4CE8B7F0BBA72D1A29707401E7745D4D43C4662D`: RUN_COMPLETE=1 LAUNCH_PID=4964 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `64A310361856CB731AF0DC3B9BAC9012E0DE6F5EDEF1BC8FF3C59B0D54476321` (701 lines, pid 4964 only). Capture SHA256 `4B6D8A2F910FFD65F8B60F0EA957FC37C2B92EB0BEC8E6652FABC0D232C3ED52`.
+- **Evidence:** armed (dr0+guard, guard=1); PROBE_COUNT=0; no veh crash capture.
+- **Next:** log any target-page guard hit unconditionally (raw RIP/off) to prove delivery; then rerun one sandbox pass.

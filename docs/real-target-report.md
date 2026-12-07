@@ -15121,3 +15121,33 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Next
 - Small RED->GREEN: log `Wrp81TwinuiLoopProbeLog` in the STATUS_GUARD_PAGE_VIOLATION tripwire branch (when in range / under budget) BEFORE continuing execution, so we capture rcx/rax/vptr state even if the instruction fast-fails on resume. Keep DR0 arming as secondary.
+
+## 10au. Log on guard-tripwire hit before continue (2026-12-07, Sandbox)
+
+### Goal / constraints
+- RED->GREEN: log `Wrp81TwinuiLoopProbeLog` in STATUS_GUARD_PAGE_VIOLATION tripwire branch (when RIP in +0x3BBC0..+0x3BBD6 and under budget) before arming DR0+TF+continue. One Sandbox pass.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81TwinuiLoopProbeShouldLogTripwire(inRange, logs, maxLogs)` tests. `FAIL tripwire-log-symbol hr=0x8007007F`, 75 PASS, `RESULT failures=1`.
+- GREEN: implemented helper/export; guard-tripwire branch now logs before arming DR0+TF+continue. `RESULT failures=0` (81 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=2CD2C9CD06AE2A62B20CC9146F53B9037EC6B60C2D7AE4173B279C6F7DF1E70B`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10au`; stale payload log cleared.
+- Summary SHA256 `D08537A3EAB9556B6307C7EE4CE8B7F0BBA72D1A29707401E7745D4D43C4662D` (26675 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4964`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=184392`. WER: BEX64 `explorer.exe` / `twinui.pcshell.dll` 10.0.19041.7844, exception `0xc0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `64A310361856CB731AF0DC3B9BAC9012E0DE6F5EDEF1BC8FF3C59B0D54476321` (184392 bytes, 701 lines, pid 4964 only). Capture SHA256 `4B6D8A2F910FFD65F8B60F0EA957FC37C2B92EB0BEC8E6652FABC0D232C3ED52` (4705974 bytes).
+
+### Evidence
+- Sequencing OK.
+- `[pid=4964 tid=5032] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`.
+- `twinui-loop` probe records (off/rcx/rax/vptr/rsi/r12/r13/r14d): `PROBE_COUNT=0`.
+- No `wrp81: veh code=` / no crash-context capture.
+
+### Interpretation
+- No probe record despite guard-tripwire logging being enabled. Possible explanations (not proven): guard did not fire for the crashing access; guard fired but out-of-range path was taken (would be surprising since crash offset is in range); or process terminated before log flush (unlikely, log uses open/write/close). Next diagnostic must confirm whether target-page STATUS_GUARD_PAGE_VIOLATION is delivered at all.
+
+### Next
+- RED->GREEN: log any target-page STATUS_GUARD_PAGE_VIOLATION tripwire hit (even out-of-range) with raw RIP/off/count before arming DR0+TF, so we can prove delivery and see actual RIP. Then rerun one sandbox pass.

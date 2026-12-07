@@ -112,6 +112,7 @@ EXPORTS
     Wrp81Dr6IsDr0Hit
     Wrp81TwinuiLoopProbeIsGuardTripwireHit
     Wrp81TwinuiLoopProbeShouldRearmGuard
+    Wrp81TwinuiLoopProbeShouldLogTripwire
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe
     Wrp81InstallTwinuiCrashVeh
