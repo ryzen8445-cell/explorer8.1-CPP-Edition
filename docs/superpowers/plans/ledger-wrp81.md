@@ -576,3 +576,10 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10bb`; payload log cleared. Summary SHA256 `9AF179B1B64C855E6F5CEC9E39E595116C53F9A9FFAD8898343EE40B54280937`: RUN_COMPLETE=1 LAUNCH_PID=4972 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=148571. Log SHA256 `D696ECC3CF27D0617E471CBEC95AEB59C83DF134C1D521B0B37686BD068B084A` (541 lines, pid 4972 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
 - **Evidence:** armed (dr0+guard threads=13 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. No crash.
 - **Interpretation:** 4th consecutive no-crash run; intermittent/data-dependent.
+
+## 245 - 2026-12-07 - 10bd rerun on 46b57aa; no crash, tray progression present
+
+- **Preflight:** `main` @ `46b57aa35119784f16570b0ba7a44bc2bcf96849`; lockstep `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`; Sandbox count 0. No code changes.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10bd`; payload log cleared. Summary SHA256 `4FB7E38A0F98E90BF16552BF079326107D26215F95F8BCCFEEC689DA10955DA2`: RUN_COMPLETE=1 LAUNCH_PID=5080 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=151819. Log SHA256 `8F7144303BDA4AB57BB49BAEA2D9D48C6A543FECB4544A00D9A1F15AD87005AB` (541 lines, pid 5080 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
+- **Evidence:** armed (dr0+guard threads=13 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. Shell_TrayWnd create/show + ApplicationManager_DesktopShellWindow present; msg=0x0428 count 13, msg=0xC028 count 5. No crash.
+- **Interpretation:** 5th consecutive no-crash; tray/start progression observed but failing twinui state not reproduced.
