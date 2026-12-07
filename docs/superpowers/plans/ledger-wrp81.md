@@ -590,3 +590,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10be`; payload log cleared. Summary SHA256 `C0C275C0CEA696CAF48BF44422248C9FD0BE86388BE24C7B749C245CD331614D`: RUN_COMPLETE=1 LAUNCH_PID=4940 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=152625. Log SHA256 `A58555CA97C2690DCB701BBF50B7EA80BAA387906A0C694E029F0015A500745A` (546 lines, pid 4940 only). Capture SHA256 `E6B2EFB0CC06C8379EC56204ECC184605A294F8863023176C76F19FF6D9F3ED2`.
 - **Evidence:** armed (dr0+guard threads=14 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. Shell_TrayWnd create/show + ApplicationManager_DesktopShellWindow present; msg=0x0428 count 13, msg=0xC028 count 5. No crash.
 - **Interpretation:** 6th consecutive no-crash; tray/start progression observed but failing twinui state not reproduced.
+
+## 247 - 2026-12-07 - 10bf guard-rearm/array telemetry RED->GREEN + sandbox (no crash)
+
+- **Baseline:** `main` @ `f691277227607376368088c657f10dea6097571f`; lockstep ECFF8274 / 28423A41 / 03C6D5D5; Sandbox count 0.
+- **RED:** added tests for `Wrp81TwinuiLoopArrayElementCount` + `Wrp81FormatTwinuiLoopProbeSummary`; targeted run on old DLL failed symbol checks (2 FAIL), existing passed.
+- **GREEN:** implemented/exported both helpers in `src/dllmain.cpp`/`wrp81.def`; added bounded total/out-of-range/rearm/summary counters and summary emission on guard-hit + inRange/dr0 paths (safe ReadProcessMemory of r13+0x120/+0x128). `make -B tests` EXIT=0; targeted test failures=0.
+- **Build/lockstep:** `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` (PATCH ALL_OK). Hashes identical root/dist/sandbox payload: `wrp81.dll=B0DE3B2369F38A9178BDA7F062B45B1E73DC84ECD0B2B44B3513F6A695A71E33`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE, 10bf):** archived to `sandbox\output_archive_10bf`. Summary SHA256 `537769A7F53E04056FDD8DFEA22DE998D06E7837FE3FCA91EF71C8B42B4A1E1B` RUN_COMPLETE=1 LAUNCH_PID=4980 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=152297. Log SHA256 `6C2D3DD94F931A088CDA05CAFB0A3905CF0162AD4099EE04875B37DA0EF4D381` (545 lines, pid 4980). Capture SHA256 `CFEA77546AB9A9F50AF668E611DC26E25C8BAC31B533DC01F9E6D168A4598836`.
+- **Evidence:** armed dr0+guard threads=14 self=1 guard=1. 4 out-of-range guard hits + 4 bounded summaries: guardHits 1..4 outOfRange 1..4 rearms 0..3 inRangeLogs=0 r13=0x1 begin/end=0 elems=-1 arrayReadable=0. Shell_TrayWnd + ApplicationManager_DesktopShellWindow present; 0x0428=13 0xC028=5. No inRange/crash.
+- **Interpretation:** telemetry/counters work; crash still intermittent, inRange capture blocked on reproduction.

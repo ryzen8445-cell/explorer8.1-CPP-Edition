@@ -15408,3 +15408,42 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 
 ### Interpretation
 - 6th consecutive no-crash run on `ECFF8274...`. Tray/start progression observed (Shell_TrayWnd + 0x0428/0xC028 + ApplicationManager_DesktopShellWindow) but the `twinui.pcshell+0x3BBCF` bad-vptr/list-state condition did not reproduce; in-range capture remains blocked on reproduction.
+
+## 10bf. Compact guard-rearm/loop-array telemetry (RED->GREEN) + sandbox pass (2026-12-07, Sandbox)
+
+### Goal / constraints
+- Add compact guard-tripwire/rearm counts and safe `[r13+0x120, r13+0x128)` array-bounds/element-count telemetry; keep inRange=1 capture and existing caps. One Sandbox pass. No C:\Windows/System32/registry writes.
+
+### Preflight / baseline
+- Baseline `main` @ `f691277227607376368088c657f10dea6097571f`. Lockstep before edits: `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, `explorer=28423A417...`, `settingsyncpolicy.dll=03C6D5D5...`. Sandbox count 0.
+
+### RED -> GREEN
+- RED: added tests in `tools/test_taskbar_theme_layout.cpp` for `Wrp81TwinuiLoopArrayElementCount` + `Wrp81FormatTwinuiLoopProbeSummary` (symbol + behavior/content). Built test exe and ran against existing ECFF8274 DLL: FAIL `twinui-loop-array-count-symbol hr=0x8007007F`, FAIL `twinui-loop-summary-format-symbol hr=0x8007007F` (existing tests passed). Misaligned-diff test case corrected after first GREEN attempt (diff-multiple-of-8 but pointer offset case) to assert non-8-diff rejection.
+- GREEN: implemented/exported `Wrp81TwinuiLoopArrayElementCount` and `Wrp81FormatTwinuiLoopProbeSummary` in `src/dllmain.cpp`/`wrp81.def`; added bounded counters (`g_twinuiGuardTripwireTotalHits/OutOfRangeHits/Rearms/SummaryLogs`) and bounded summary logging on guard-hit and inRange/dr0-hit paths (reads r13+0x120/+0x128 safely via ReadProcessMemory). Preserved existing guard/inRange capture and caps.
+- Tests: `make -B tests` EXIT=0. Targeted `tools/test_taskbar_theme_layout.exe` RESULT failures=0 (includes new array-count/summary PASS cases).
+
+### Build / lockstep
+- `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` (PATCH ALL_OK). Synced payload. Verified identical SHA-256:
+  - `wrp81.dll = B0DE3B2369F38A9178BDA7F062B45B1E73DC84ECD0B2B44B3513F6A695A71E33` (root/dist/sandbox\payload)
+  - `explorer_wrp.exe` / `dist\explorer.exe` / `sandbox\payload\explorer.exe` = `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10bf`; stale payload log cleared.
+- Summary SHA256 `537769A7F53E04056FDD8DFEA22DE998D06E7837FE3FCA91EF71C8B42B4A1E1B` (9758 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4980`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=152297`.
+- Log SHA256 `6C2D3DD94F931A088CDA05CAFB0A3905CF0162AD4099EE04875B37DA0EF4D381` (152297 bytes, 545 lines, pid 4980 only). Capture SHA256 `CFEA77546AB9A9F50AF668E611DC26E25C8BAC31B533DC01F9E6D168A4598836` (4705974 bytes).
+- Progression: `Shell_TrayWnd` register/create/show + `ApplicationManager_DesktopShellWindow` present; `msg=0x0428` count 13, `msg=0xC028` count 5.
+- Armed: `[pid=4980 tid=5044] wrp81: twinui-loop-probe armed (dr0+guard) threads=14 self=1 guard=1`
+- Guard/loop telemetry (4 out-of-range samples + 4 bounded summaries, INRANGE_COUNT=0):
+  - `guard-tripwire rip=0x00007FFFD647B514 off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD6A905E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD64CFA00 r13=0x0000000000000001 r14d=0xD6440000`
+  - `twinui-loop-summary guardHits=1 outOfRange=1 rearms=0 inRangeLogs=0 r13=0x0000000000000001 begin=0x0000000000000000 end=0x0000000000000000 elems=-1 arrayReadable=0`
+  - `guard-tripwire rip=0x00007FFFD647B51B off=0x0003B51B inRange=0 logs=1 ... r13=0x0000000000000001 ...`
+  - `twinui-loop-summary guardHits=2 outOfRange=2 rearms=1 inRangeLogs=0 ... elems=-1 arrayReadable=0`
+  - `guard-tripwire rip=0x00007FFFD647B514 off=0x0003B514 inRange=0 logs=2 ...`
+  - `twinui-loop-summary guardHits=3 outOfRange=3 rearms=2 inRangeLogs=0 ... elems=-1 arrayReadable=0`
+  - `guard-tripwire rip=0x00007FFFD647B51B off=0x0003B51B inRange=0 logs=3 ...`
+  - `twinui-loop-summary guardHits=4 outOfRange=4 rearms=3 inRangeLogs=0 ... elems=-1 arrayReadable=0`
+- No `twinui-loop off=` inRange record, no `wrp81: veh code=` crash-context, no `sp-probe` correlation.
+
+### Interpretation
+- New telemetry works and is bounded; rearm counter increments after actual guard rearm (0 then 1..3). r13 array unreadable in sampled out-of-range context (`r13=0x1`), so elems=-1/arrayReadable=0 as designed. No crash reproduced (TARGET_EXITED=0/WER 0); inRange capture still blocked on reproduction.

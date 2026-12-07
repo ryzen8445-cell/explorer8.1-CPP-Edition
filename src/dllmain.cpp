@@ -4696,6 +4696,52 @@ extern "C" int WINAPI Wrp81FormatTwinuiGuardTripwireHit(
     return n;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopArrayElementCount(
+    unsigned long long beginPtr,
+    unsigned long long endPtr,
+    int beginReadable,
+    int endReadable,
+    long long* outCount) {
+    if (outCount != nullptr) *outCount = -1;
+    if (outCount == nullptr) return FALSE;
+    if (!beginReadable || !endReadable) return FALSE;
+    if ((beginPtr % 8ull) != 0ull || (endPtr % 8ull) != 0ull) return FALSE;
+    if (endPtr < beginPtr) return FALSE;
+    const unsigned long long diff = endPtr - beginPtr;
+    if ((diff % 8ull) != 0ull) return FALSE;
+    *outCount = static_cast<long long>(diff / 8ull);
+    return TRUE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeSummary(
+    long totalGuardHits,
+    long totalOutOfRangeHits,
+    long totalRearms,
+    long inRangeLogs,
+    unsigned long long r13,
+    unsigned long long beginPtr,
+    unsigned long long endPtr,
+    int beginReadable,
+    int endReadable,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    long long elems = -1;
+    const BOOL readable = Wrp81TwinuiLoopArrayElementCount(beginPtr, endPtr, beginReadable, endReadable, &elems);
+    const int arrayReadable = (readable == TRUE) ? 1 : 0;
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-loop-summary guardHits=%ld outOfRange=%ld rearms=%ld inRangeLogs=%ld "
+        "r13=0x%016llX begin=0x%016llX end=0x%016llX elems=%lld arrayReadable=%d",
+        totalGuardHits, totalOutOfRangeHits, totalRearms, inRangeLogs,
+        r13, beginPtr, endPtr, static_cast<long long>(elems), arrayReadable);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeEx(
     unsigned int ripOff,
     unsigned long long rcxReg,
@@ -4864,6 +4910,10 @@ static void Wrp81LogCrashExceptionPointers(const char* source, _EXCEPTION_POINTE
 
 static LONG g_twinuiLoopProbeLogs = 0;
 static LONG g_twinuiGuardTripwireSampleLogs = 0;
+static LONG g_twinuiGuardTripwireTotalHits = 0;
+static LONG g_twinuiGuardTripwireOutOfRangeHits = 0;
+static LONG g_twinuiGuardTripwireRearms = 0;
+static LONG g_twinuiLoopProbeSummaryLogs = 0;
 static uintptr_t g_twinuiLoopProbeTarget = 0; // base+0x3BBCC anchor (also used to compute base)
 static uintptr_t g_twinuiLoopProbePageBase = 0;
 static LONG g_twinuiLoopProbeNeedRearmGuard = 0;
@@ -4919,6 +4969,39 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                     if (g_twinuiLoopProbeLogs < 8) {
                         Wrp81TwinuiLoopProbeLog(info, off);
                     }
+                    if (g_twinuiLoopProbeSummaryLogs < 12) {
+                        InterlockedIncrement(&g_twinuiLoopProbeSummaryLogs);
+                        const unsigned long long r13 = static_cast<unsigned long long>(info->ContextRecord->R13);
+                        unsigned long long beginPtr = 0;
+                        unsigned long long endPtr = 0;
+                        int beginReadable = 0;
+                        int endReadable = 0;
+                        SIZE_T got = 0;
+                        if (r13 != 0 && ReadProcessMemory(GetCurrentProcess(),
+                                reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(r13 + 0x120ull)),
+                                &beginPtr, sizeof(beginPtr), &got) && got == sizeof(beginPtr)) {
+                            beginReadable = 1;
+                        }
+                        got = 0;
+                        if (r13 != 0 && ReadProcessMemory(GetCurrentProcess(),
+                                reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(r13 + 0x128ull)),
+                                &endPtr, sizeof(endPtr), &got) && got == sizeof(endPtr)) {
+                            endReadable = 1;
+                        }
+                        char sline[420] = {};
+                        const int sn = Wrp81FormatTwinuiLoopProbeSummary(
+                            static_cast<long>(g_twinuiGuardTripwireTotalHits),
+                            static_cast<long>(g_twinuiGuardTripwireOutOfRangeHits),
+                            static_cast<long>(g_twinuiGuardTripwireRearms),
+                            static_cast<long>(g_twinuiLoopProbeLogs),
+                            r13, beginPtr, endPtr, beginReadable, endReadable,
+                            sline, static_cast<unsigned int>(sizeof(sline)));
+                        if (sn > 0) {
+                            char sout[460] = {};
+                            std::snprintf(sout, sizeof(sout), "%s\r\n", sline);
+                            Wrp81LogMessage(sout);
+                        }
+                    }
                     // disarm DR0 for this thread to avoid infinite breakpoint loop
                     info->ContextRecord->Dr0 = 0;
                     info->ContextRecord->Dr7 = Wrp81Dr7DisableLocalDr0(info->ContextRecord->Dr7);
@@ -4931,7 +5014,9 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                 if (InterlockedCompareExchange(&g_twinuiLoopProbeNeedRearmGuard, 0, 1) == 1) {
                     if (pageBase != 0 && g_twinuiLoopProbeLogs < 8) {
                         DWORD oldProt = 0;
-                        VirtualProtect(reinterpret_cast<LPVOID>(pageBase), 0x1000, PAGE_EXECUTE_READ | PAGE_GUARD, &oldProt);
+                        if (VirtualProtect(reinterpret_cast<LPVOID>(pageBase), 0x1000, PAGE_EXECUTE_READ | PAGE_GUARD, &oldProt)) {
+                            InterlockedIncrement(&g_twinuiGuardTripwireRearms);
+                        }
                     }
                     return EXCEPTION_CONTINUE_EXECUTION;
                 }
@@ -4939,9 +5024,13 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                 const uintptr_t rip = static_cast<uintptr_t>(info->ContextRecord->Rip);
                 if (Wrp81TwinuiLoopProbeIsGuardTripwireHit(code, static_cast<unsigned long long>(rip),
                         static_cast<unsigned long long>(pageBase), 0x1000ull) == TRUE) {
+                    InterlockedIncrement(&g_twinuiGuardTripwireTotalHits);
                     const uintptr_t base = target - 0x3BBCCu;
                     const unsigned int off = (rip >= base) ? static_cast<unsigned int>(rip - base) : 0xFFFFFFFFu;
                     const BOOL inRange = Wrp81TwinuiLoopProbeOffsetInRange(off);
+                    if (inRange != TRUE) {
+                        InterlockedIncrement(&g_twinuiGuardTripwireOutOfRangeHits);
+                    }
                     const LONG inRangeLogs = g_twinuiLoopProbeLogs;
                     const LONG outSampleLogs = g_twinuiGuardTripwireSampleLogs;
                     if (Wrp81TwinuiLoopProbeShouldLogGuardTripwire(inRange ? 1 : 0, inRangeLogs, 8, outSampleLogs, 4) == TRUE) {
@@ -4971,6 +5060,39 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                             char outLine[520] = {};
                             std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
                             Wrp81LogMessage(outLine);
+                        }
+                        if (g_twinuiLoopProbeSummaryLogs < 12) {
+                            InterlockedIncrement(&g_twinuiLoopProbeSummaryLogs);
+                            const unsigned long long r13 = static_cast<unsigned long long>(info->ContextRecord->R13);
+                            unsigned long long beginPtr = 0;
+                            unsigned long long endPtr = 0;
+                            int beginReadable = 0;
+                            int endReadable = 0;
+                            SIZE_T got = 0;
+                            if (r13 != 0 && ReadProcessMemory(GetCurrentProcess(),
+                                    reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(r13 + 0x120ull)),
+                                    &beginPtr, sizeof(beginPtr), &got) && got == sizeof(beginPtr)) {
+                                beginReadable = 1;
+                            }
+                            got = 0;
+                            if (r13 != 0 && ReadProcessMemory(GetCurrentProcess(),
+                                    reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(r13 + 0x128ull)),
+                                    &endPtr, sizeof(endPtr), &got) && got == sizeof(endPtr)) {
+                                endReadable = 1;
+                            }
+                            char sline[420] = {};
+                            const int sn = Wrp81FormatTwinuiLoopProbeSummary(
+                                static_cast<long>(g_twinuiGuardTripwireTotalHits),
+                                static_cast<long>(g_twinuiGuardTripwireOutOfRangeHits),
+                                static_cast<long>(g_twinuiGuardTripwireRearms),
+                                static_cast<long>(g_twinuiLoopProbeLogs),
+                                r13, beginPtr, endPtr, beginReadable, endReadable,
+                                sline, static_cast<unsigned int>(sizeof(sline)));
+                            if (sn > 0) {
+                                char sout[460] = {};
+                                std::snprintf(sout, sizeof(sout), "%s\r\n", sline);
+                                Wrp81LogMessage(sout);
+                            }
                         }
                     }
                     // Arm DR0 on this (faulting) thread, single-step once, then re-arm guard.

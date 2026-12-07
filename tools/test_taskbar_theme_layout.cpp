@@ -78,6 +78,11 @@ using GuardTripwireFmtFn = int (WINAPI *)(unsigned long long rip, unsigned int o
     long logs, unsigned long long rcxReg, unsigned long long raxReg, unsigned long long vptr,
     int vptrReadable, unsigned long long rsiReg, unsigned long long r12Reg,
     unsigned long long r13Reg, unsigned int r14d, char* out, unsigned int outCap);
+using TwinuiLoopArrayCountFn = BOOL (WINAPI *)(unsigned long long beginPtr, unsigned long long endPtr,
+    int beginReadable, int endReadable, long long* outCount);
+using TwinuiLoopSummaryFmtFn = int (WINAPI *)(long totalGuardHits, long totalOutOfRangeHits, long totalRearms,
+    long inRangeLogs, unsigned long long r13, unsigned long long beginPtr, unsigned long long endPtr,
+    int beginReadable, int endReadable, char* out, unsigned int outCap);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -253,6 +258,16 @@ int main() {
     GuardTripwireFmtFn guardFmt = nullptr;
     std::memcpy(&guardFmt, &rawGuardFmt, sizeof(guardFmt));
     Check(guardFmt != nullptr, "guard-tripwire-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawArrayCount = GetProcAddress(dll, "Wrp81TwinuiLoopArrayElementCount");
+    TwinuiLoopArrayCountFn arrayCount = nullptr;
+    std::memcpy(&arrayCount, &rawArrayCount, sizeof(arrayCount));
+    Check(arrayCount != nullptr, "twinui-loop-array-count-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawLoopSummary = GetProcAddress(dll, "Wrp81FormatTwinuiLoopProbeSummary");
+    TwinuiLoopSummaryFmtFn loopSummary = nullptr;
+    std::memcpy(&loopSummary, &rawLoopSummary, sizeof(loopSummary));
+    Check(loopSummary != nullptr, "twinui-loop-summary-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
     TwinuiLoopBytesFn loopBytes = nullptr;
@@ -573,6 +588,49 @@ int main() {
             "rcx=0xAAAAAAAAAAAAAAAA rax=0xBBBBBBBBBBBBBBBB vptr=0x0000000000000000 vptrReadable=1 "
             "rsi=0xCCCCCCCCCCCCCCCC r12=0xDDDDDDDDDDDDDDDD r13=0xEEEEEEEEEEEEEEEE r14d=0x00000011";
         Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "guard-tripwire-format-out-of-range-content");
+    }
+
+    if (arrayCount != nullptr) {
+        long long count = -99;
+        Check(arrayCount(0x1000ull, 0x1020ull, 1, 1, &count) == TRUE && count == 4,
+            "twinui-loop-array-count-basic");
+        count = -99;
+        Check(arrayCount(0x1000ull, 0x1000ull, 1, 1, &count) == TRUE && count == 0,
+            "twinui-loop-array-count-empty");
+        count = 7;
+        Check(arrayCount(0x1020ull, 0x1000ull, 1, 1, &count) == FALSE && count == -1,
+            "twinui-loop-array-count-reversed");
+        count = 7;
+        Check(arrayCount(0x1000ull, 0x1005ull, 1, 1, &count) == FALSE && count == -1,
+            "twinui-loop-array-count-misaligned");
+        count = 7;
+        Check(arrayCount(0x1000ull, 0x1020ull, 0, 1, &count) == FALSE && count == -1,
+            "twinui-loop-array-count-unreadable-begin");
+        count = 7;
+        Check(arrayCount(0x1000ull, 0x1020ull, 1, 0, &count) == FALSE && count == -1,
+            "twinui-loop-array-count-unreadable-end");
+        Check(arrayCount(0x1000ull, 0x1020ull, 1, 1, nullptr) == FALSE,
+            "twinui-loop-array-count-null-out");
+    }
+
+    if (loopSummary != nullptr) {
+        char buf[512] = {};
+        const int n = loopSummary(64, 64, 63, 0,
+            0x0000000000000001ull, 0x0000020000001000ull, 0x0000020000001020ull, 1, 1,
+            buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: twinui-loop-summary guardHits=64 outOfRange=64 rearms=63 inRangeLogs=0 "
+            "r13=0x0000000000000001 begin=0x0000020000001000 end=0x0000020000001020 elems=4 arrayReadable=1";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-summary-format-readable");
+
+        char buf2[512] = {};
+        const int n2 = loopSummary(5, 4, 5, 1,
+            0x00007FFFD651FA00ull, 0x0ull, 0x0ull, 0, 0,
+            buf2, (unsigned)sizeof(buf2));
+        const char* expected2 =
+            "wrp81: twinui-loop-summary guardHits=5 outOfRange=4 rearms=5 inRangeLogs=1 "
+            "r13=0x00007FFFD651FA00 begin=0x0000000000000000 end=0x0000000000000000 elems=-1 arrayReadable=0";
+        Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "twinui-loop-summary-format-unreadable");
     }
 
     if (loopBytes != nullptr) {
