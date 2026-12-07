@@ -461,3 +461,11 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10ao`. Summary SHA256 `9E3055C7BD07EC765741B68AA468E646D709C427289E1630D0571BFACACBEE94`: RUN_COMPLETE=1 LAUNCH_PID=4980 TARGET_EXITED=1 EXIT_CODE=0xC0000142, no WER. Log SHA256 `4894828E822310722786EEE4B8D85178A4AA2C2A646853F09E796C3607032BDD` shows only 3 pid=4980 lines (attached/VEH installed/InitCommonControlsEx ok=1) then no further output; log interleaved with old pid lines. Capture SHA256 `A410A72784DB0816DAB4B20A0250CF0753E613E7E7DD551749236843A438ECA2`.
 - **Result:** no probe armed, no twinui-loop records; early DLL/init failure (0xC0000142) before probe point.
 - **Next:** diagnose 0xC0000142 (payload/import/DllMain path) then rerun fixed single-page probe.
+
+## 231 - 2026-12-07 - Clean-log retry of fixed PAGE_GUARD probe still 0xC0000142
+
+- **Preflight:** HEAD ad979646, sandbox count 0. Lockstep confirmed: `wrp81.dll=50B5FDA3DE7103542F8C63B479E1BC94F5CA9AA980DAE6326D53254A421172F5`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Log rotation:** archived `sandbox\output` to `sandbox\output_archive_10ap`; backed up stale payload log to `payload_wrp81_before_10ap.log`; removed payload `wrp81.log` before run.
+- **Live Sandbox (ONE):** Summary SHA256 `E819DB5036E61C75D35A6DFBDEF55F089C0A057AF2A3A1100577C1C39AF0F242`: RUN_COMPLETE=1 LAUNCH_PID=4968 TARGET_EXITED=1 EXIT_CODE=0xC0000142, Winlogon 1002, WER_FILE_COUNT=0. Log SHA256 `29CBFD501DCDA19514D046D8603F04FBDFB6E416702781479B000B16EDE7CE30` (180 bytes, clean, pid 4968 only): attached/VEH installed/InitCommonControlsEx ok=1 err=183; no tls/iat/probe lines. Capture SHA256 `A410A72784DB0816DAB4B20A0250CF0753E613E7E7DD551749236843A438ECA2`.
+- **Result:** reproduced 10ao. No `twinui-loop-probe armed`, no `twinui-loop rcx=` records. DllMain returned TRUE; fixed DLL loads on host tests (48 PASS). Failure likely sandbox/environment/init flake or non-wrp81 DLL init failure, not the PAGE_GUARD change.
+- **Next:** no blind retry; do RED->GREEN isolation (minimal LoadLibrary/TLS/import sanity for 50B5FDA3 vs 8183A5E5, or diagnostic init tracing) before another sandbox pass.

@@ -14965,3 +14965,23 @@ STRICT_UTF8_ledger-wrp81.md=OK
 ### Interpretation
 - Pass did not reach twinui loop probe: target process exited early with `0xC0000142` (STATUS_DLL_INIT_FAILED) after wrp81 DLL init logged 3 lines. No probe evidence collected. Cause of init failure not determined from this run (log is sparse/interleaved with prior-run content).
 - Next: inspect why 0xC0000142 occurred (check sandbox DllMain/init path, confirm payload/imports), then rerun one sandbox pass with fixed single-page probe.
+
+## 10ap. Clean-log single-pass retry of fixed PAGE_GUARD probe (2026-12-07, Sandbox)
+
+### Goal / constraints
+- One Sandbox retry only with fixed single-page PAGE_GUARD build (`wrp81.dll=50B5FDA3DE7103542F8C63B479E1BC94F5CA9AA980DAE6326D53254A421172F5`, lockstep root/dist/sandbox\payload). No source edits. Clean/rotated payload log before run.
+
+### Preflight
+- HEAD `ad979646e8a9b919a6cdb5825c31d199eae3356d` (`main`), sandbox count 0. Lockstep confirmed: wrp81 `50B5FDA3...`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...` (root/dist/sandbox\payload identical).
+
+### Log rotation
+- Archived prior `sandbox\output` to `sandbox\output_archive_10ap` (preserving prior archives). Backed up stale `sandbox\payload\wrp81.log` as `sandbox\output_archive_10ap\payload_wrp81_before_10ap.log` and deleted payload log before launch.
+
+### Authorized Sandbox live pass (ONE)
+- Summary SHA256 `E819DB5036E61C75D35A6DFBDEF55F089C0A057AF2A3A1100577C1C39AF0F242` (3275 bytes): `RUN_AT=2026-12-07T19:53:23.6762811+00:00`, `RUN_COMPLETE=1`, `LAUNCH_PID=4968`, `TARGET_PARENT_PID=4388`, `TARGET_EXITED=1 EXIT_CODE=0xC0000142`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=180`. Winlogon 1002 "shell stopped unexpectedly and explorer.exe was restarted"; `EVENTLOG_COUNT=1`, `WER_FILE_COUNT=0`.
+- Log SHA256 `29CBFD501DCDA19514D046D8603F04FBDFB6E416702781479B000B16EDE7CE30` (180 bytes), clean (3 lines, only pid 4968): `wrp81: attached`, `wrp81: VEH installed handle=0000000001120880`, `wrp81: InitCommonControlsEx icc=0x0000C4FF ok=1 err=183`. No `tls:` line, no `iat:`/hook-install lines, no `twinui-loop-probe armed`, no `twinui-loop rcx=`.
+- Capture SHA256 `A410A72784DB0816DAB4B20A0250CF0753E613E7E7DD551749236843A438ECA2` (4705974 bytes).
+
+### Interpretation
+- Reproduced 10ao: same clean 3-line DllMain-only log and STATUS_DLL_INIT_FAILED (`0xC0000142`) before TLS/hook/probe path. wrp81 DllMain returned TRUE (logged 3 steps). The fixed 50B5FDA3 DLL loads on host (test harness LoadLibrary/exports PASS, 48/48). Failure is not attributable to the PAGE_GUARD code change (probe installs much later, on twinui.pcshell.dll load). Evidence is consistent with sandbox/environment/process-init flake or another DLL init failure; not enough data to blame wrp81.
+- Next: do NOT blindly retry again. Next step is a small RED->GREEN isolation before another sandbox pass: (1) verify 50B5FDA3 and 8183A5E5 both load via a minimal host LoadLibrary smoke that also exercises TLS-callback-observable behavior (or compare PE TLS/imports), and (2) if both clean, run ONE sandbox pass with clean log after rebuilding same source from clean tree / or instrumenting early TLS/DllMain sequencing only if reproduced with diagnostic build; otherwise treat as transient sandbox init flake and retry once with explicit fresh sandbox boot.
