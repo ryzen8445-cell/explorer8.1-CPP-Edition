@@ -4658,6 +4658,14 @@ extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldLogGuardTripwire(
     return TRUE;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldArmThreadSnapshot(
+    unsigned long currentTid,
+    unsigned long candidateTid) {
+    if (candidateTid == 0) return FALSE;
+    if (candidateTid == currentTid) return FALSE;
+    return TRUE;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiGuardTripwireHit(
     unsigned long long rip,
     unsigned int off,
@@ -4860,6 +4868,7 @@ static uintptr_t g_twinuiLoopProbeTarget = 0; // base+0x3BBCC anchor (also used 
 static uintptr_t g_twinuiLoopProbePageBase = 0;
 static LONG g_twinuiLoopProbeNeedRearmGuard = 0;
 extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept;
+static int Wrp81ArmTwinuiLoopProbeAllThreads(uintptr_t target) noexcept;
 
 static void Wrp81TwinuiLoopProbeLog(_EXCEPTION_POINTERS* info, unsigned int ripOff) noexcept {
     if (info == nullptr || info->ContextRecord == nullptr) return;
@@ -4964,12 +4973,14 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                             Wrp81LogMessage(outLine);
                         }
                     }
-                    // Arm DR0 on this (new) thread, single-step once, then re-arm guard.
+                    // Arm DR0 on this (faulting) thread, single-step once, then re-arm guard.
                     // Out-of-range hits still re-arm silently to reach the crash range.
                     info->ContextRecord->Dr0 = static_cast<DWORD64>(target);
                     info->ContextRecord->Dr7 = Wrp81Dr7EnableLocalDr0(info->ContextRecord->Dr7);
                     info->ContextRecord->Dr6 = 0;
                     info->ContextRecord->EFlags |= 0x100u; // TF: one-step then rearm guard
+                    // Also arm DR0 on all other threads to close the guard-clear window/race.
+                    Wrp81ArmTwinuiLoopProbeAllThreads(target);
                     InterlockedExchange(&g_twinuiLoopProbeNeedRearmGuard, 1);
                     return EXCEPTION_CONTINUE_EXECUTION;
                 }
@@ -4984,6 +4995,42 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
 static LONG WINAPI Wrp81CrashUef(_EXCEPTION_POINTERS* info) noexcept {
     Wrp81LogCrashExceptionPointers("uef", info);
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static int Wrp81ArmTwinuiLoopProbeAllThreads(uintptr_t target) noexcept {
+    const DWORD pid = GetCurrentProcessId();
+    const DWORD selfTid = GetCurrentThreadId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    int armed = 0;
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    THREADENTRY32 te = {};
+    te.dwSize = sizeof(te);
+    if (Thread32First(snap, &te)) {
+        do {
+            if (te.th32OwnerProcessID != pid) continue;
+            if (Wrp81TwinuiLoopProbeShouldArmThreadSnapshot(static_cast<unsigned long>(selfTid),
+                    static_cast<unsigned long>(te.th32ThreadID)) != TRUE) continue;
+            HANDLE th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION,
+                FALSE, te.th32ThreadID);
+            if (th == nullptr) continue;
+            if (SuspendThread(th) != (DWORD)-1) {
+                CONTEXT ctx = {};
+                ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+                if (GetThreadContext(th, &ctx)) {
+                    ctx.Dr0 = static_cast<DWORD64>(target);
+                    ctx.Dr7 = Wrp81Dr7EnableLocalDr0(ctx.Dr7);
+                    ctx.Dr6 = 0;
+                    if (SetThreadContext(th, &ctx)) {
+                        armed++;
+                    }
+                }
+                ResumeThread(th);
+            }
+            CloseHandle(th);
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    return armed;
 }
 
 extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept {
@@ -5011,37 +5058,7 @@ extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept {
     g_twinuiLoopProbePageBase = target & ~(static_cast<uintptr_t>(0xFFF));
 
     // Arm DR0 on existing threads (best-effort). Skip current thread (armed below).
-    const DWORD pid = GetCurrentProcessId();
-    const DWORD selfTid = GetCurrentThreadId();
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    int armed = 0;
-    if (snap != INVALID_HANDLE_VALUE) {
-        THREADENTRY32 te = {};
-        te.dwSize = sizeof(te);
-        if (Thread32First(snap, &te)) {
-            do {
-                if (te.th32OwnerProcessID != pid) continue;
-                if (te.th32ThreadID == selfTid) continue;
-                HANDLE th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
-                if (th == nullptr) continue;
-                if (SuspendThread(th) != (DWORD)-1) {
-                    CONTEXT ctx = {};
-                    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
-                    if (GetThreadContext(th, &ctx)) {
-                        ctx.Dr0 = static_cast<DWORD64>(target);
-                        ctx.Dr7 = Wrp81Dr7EnableLocalDr0(ctx.Dr7);
-                        ctx.Dr6 = 0;
-                        if (SetThreadContext(th, &ctx)) {
-                            armed++;
-                        }
-                    }
-                    ResumeThread(th);
-                }
-                CloseHandle(th);
-            } while (Thread32Next(snap, &te));
-        }
-        CloseHandle(snap);
-    }
+    const int armed = Wrp81ArmTwinuiLoopProbeAllThreads(target);
 
     // Arm current thread.
     bool selfArmed = false;

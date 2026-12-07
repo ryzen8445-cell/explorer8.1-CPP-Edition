@@ -114,6 +114,7 @@ EXPORTS
     Wrp81TwinuiLoopProbeShouldRearmGuard
     Wrp81TwinuiLoopProbeShouldLogTripwire
     Wrp81TwinuiLoopProbeShouldLogGuardTripwire
+    Wrp81TwinuiLoopProbeShouldArmThreadSnapshot
     Wrp81FormatTwinuiGuardTripwireHit
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

@@ -15214,3 +15214,33 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Next
 - On any target-page guard hit, arm DR0 on all threads (not just faulting thread) before continuing/rearming; keep in-range-only main log budget. This closes the new-thread/window gap for the DR0 path. One sandbox pass.
+
+## 10ay. All-thread DR0 snapshot on guard hit (2026-12-07, Sandbox - no crash observed)
+
+### Goal / constraints
+- RED->GREEN: arm DR0 across all threads via thread snapshot on target-page STATUS_GUARD_PAGE_VIOLATION hit (skip current thread via helper), while keeping in-range-only main log budget (cap 8) and out-of-range sample cap (<=4). One Sandbox pass.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81TwinuiLoopProbeShouldArmThreadSnapshot(currentTid,candidateTid)` tests (arm other, skip current, skip zero). `FAIL guard-arm-thread-symbol hr=0x8007007F`, 105 PASS, `RESULT failures=1`.
+- GREEN: implemented/exported helper; added `Wrp81ArmTwinuiLoopProbeAllThreads()` used by install and by guard-hit VEH path (arms all other threads on every target-page guard hit before TF+rearm). `RESULT failures=0` (108 PASS focused).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10ay`; stale payload log cleared.
+- Summary SHA256 `E54D9BED3D68229E9014102EE5EF50F7A6C02870472CE8BA7D75EDF8E382A594` (9639 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4948`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=148572`.
+- Log SHA256 `DBB1059523D9345E470212851117959CD83BB7D3319E2A025C590A34F900E137` (148572 bytes, 541 lines, pid 4948 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Captured target-page guard hits
+- `[pid=4948 tid=5012] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`
+- 4/4 out-of-range sample logs only (cap respected), all inRange=0:
+  - `rip=0x00007FFFDBF3B514 off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFDC5505E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFDBF8FA00 r13=0x0000000000000001 r14d=0xDBF00000`
+  - `rip=0x00007FFFDBF3B51B off=0x0003B51B inRange=0 logs=1 rcx=0x00007FFFDC5505E0 rax=0x00007FFFDC5521F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFDBF8FA00 r13=0x0000000000000001 r14d=0xDBF00000`
+  - `rip=0x00007FFFDBF3B514 off=0x0003B514 inRange=0 logs=2 rcx=0x00007FFFDC444170 rax=0x00007FFFDBF8F630 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFDBF8FA00 r13=0x0000000000000001 r14d=0xDBF00000`
+  - `rip=0x00007FFFDBF3B51B off=0x0003B51B inRange=0 logs=3 rcx=0x00007FFFDC444170 rax=0x00007FFFDC5521F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFDBF8FA00 r13=0x0000000000000001 r14d=0xDBF00000`
+- `INRANGE_COUNT=0`. No `twinui-loop off=` DR0 record. No `wrp81: veh code=` crash-context line.
+
+### Interpretation
+- No crash observed in this pass (`TARGET_EXITED=0`, `WER_FILE_COUNT=0`), so no in-range capture expected. Probe armed and out-of-range sampling behaved as designed. The all-thread DR0 snapshot-on-guard-hit change is unproven by this run (no crash). Needs a rerun to confirm it catches the +0x3BBCF crashing thread.

@@ -73,6 +73,7 @@ using RearmGuardFn = BOOL (WINAPI *)(int isDr0Hit, long logs, long maxLogs);
 using TripwireLogFn = BOOL (WINAPI *)(int inRange, long logs, long maxLogs);
 using GuardTripwirePolicyFn = BOOL (WINAPI *)(int inRange, long inRangeLogs, long inRangeMax,
     long outSampleLogs, long outSampleMax);
+using ArmThreadSnapshotFn = BOOL (WINAPI *)(unsigned long currentTid, unsigned long candidateTid);
 using GuardTripwireFmtFn = int (WINAPI *)(unsigned long long rip, unsigned int off, int inRange,
     long logs, unsigned long long rcxReg, unsigned long long raxReg, unsigned long long vptr,
     int vptrReadable, unsigned long long rsiReg, unsigned long long r12Reg,
@@ -242,6 +243,11 @@ int main() {
     GuardTripwirePolicyFn guardPolicy = nullptr;
     std::memcpy(&guardPolicy, &rawGuardPolicy, sizeof(guardPolicy));
     Check(guardPolicy != nullptr, "guard-tripwire-policy-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawArmThread = GetProcAddress(dll, "Wrp81TwinuiLoopProbeShouldArmThreadSnapshot");
+    ArmThreadSnapshotFn armThread = nullptr;
+    std::memcpy(&armThread, &rawArmThread, sizeof(armThread));
+    Check(armThread != nullptr, "guard-arm-thread-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawGuardFmt = GetProcAddress(dll, "Wrp81FormatTwinuiGuardTripwireHit");
     GuardTripwireFmtFn guardFmt = nullptr;
@@ -537,6 +543,12 @@ int main() {
         Check(guardPolicy(0, 0, 8, 4, 4) == FALSE, "guard-policy-outrange-sample-over-cap");
         Check(guardPolicy(0, 99, 8, 0, 4) == TRUE, "guard-policy-outrange-ignores-main-budget");
         Check(guardPolicy(0, 0, 8, 0, 0) == FALSE, "guard-policy-outrange-zero-sample-cap");
+    }
+
+    if (armThread != nullptr) {
+        Check(armThread(100, 200) == TRUE, "guard-arm-thread-other");
+        Check(armThread(100, 100) == FALSE, "guard-arm-thread-skip-current");
+        Check(armThread(100, 0) == FALSE, "guard-arm-thread-skip-zero");
     }
 
     if (guardFmt != nullptr) {
