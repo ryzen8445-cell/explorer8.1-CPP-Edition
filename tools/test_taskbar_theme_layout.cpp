@@ -55,6 +55,10 @@ using VehFormatExFn = int (WINAPI *)(unsigned long code, const char* moduleName,
     const unsigned long long* stackWords, unsigned int stackWordCount,
     char* out, unsigned int outCap);
 using SehPolicyFn = int (WINAPI *)(unsigned long code, unsigned int seenCount, unsigned int maxCount);
+using TwinuiLoopFmtFn = int (WINAPI *)(unsigned long long rcxReg, unsigned long long vptr,
+    int vptrReadable, unsigned long long rsiReg, unsigned long long r12Reg,
+    unsigned long long r13Reg, unsigned int r14d, char* out, unsigned int outCap);
+using TwinuiLoopBytesFn = BOOL (WINAPI *)(const unsigned char* bytes, unsigned int len);
 
 } // namespace
 
@@ -164,6 +168,18 @@ int main() {
     SehPolicyFn sehPolicy = nullptr;
     std::memcpy(&sehPolicy, &rawSehPolicy, sizeof(sehPolicy));
     Check(sehPolicy != nullptr, "seh-crash-disposition-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawLoopFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopProbe");
+    TwinuiLoopFmtFn loopFmt = nullptr;
+    std::memcpy(&loopFmt, &rawLoopFmt, sizeof(loopFmt));
+    Check(loopFmt != nullptr, "twinui-loop-probe-format-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
+    TwinuiLoopBytesFn loopBytes = nullptr;
+    std::memcpy(&loopBytes, &rawLoopBytes, sizeof(loopBytes));
+    Check(loopBytes != nullptr, "twinui-loop-probe-bytes-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
 
     // Formatter content checks (pure; no hooked calls required).
@@ -354,6 +370,31 @@ int main() {
         Check(sehPolicy(0xC0000005ul, 0, 4) == 0, "seh-policy-av-continue-search");
         Check(sehPolicy(0xC0000409ul, 4, 4) == 0, "seh-policy-over-budget-continue-search");
         Check(sehPolicy(0x80000003ul, 0, 4) == 0, "seh-policy-other-continue-search");
+    }
+
+    if (loopFmt != nullptr) {
+        char buf[512] = {};
+        const int n = loopFmt(0x0000000001111111ull, 0x00007FFFD69D0000ull, 1,
+            0x0000000003333333ull, 0x0000000004444444ull, 0x0000000005555555ull,
+            0x26u, buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: twinui-loop rcx=0x0000000001111111 vptr=0x00007FFFD69D0000 vptrReadable=1 "
+            "rsi=0x0000000003333333 r12=0x0000000004444444 r13=0x0000000005555555 r14d=0x00000026";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-probe-format-content");
+    }
+
+    if (loopBytes != nullptr) {
+        // Expected bytes at twinui.pcshell.dll+0x3bbc0:
+        // 49 3B F4 0F 84 0E 01 00 00 48 8B 0E 48 8B 01
+        const unsigned char good[] = {
+            0x49,0x3B,0xF4, 0x0F,0x84,0x0E,0x01,0x00,0x00, 0x48,0x8B,0x0E, 0x48,0x8B,0x01
+        };
+        Check(loopBytes(good, (unsigned)sizeof(good)) == TRUE, "twinui-loop-probe-bytes-match");
+        unsigned char bad[sizeof(good)];
+        std::memcpy(bad, good, sizeof(good));
+        bad[0] = 0x90;
+        Check(loopBytes(bad, (unsigned)sizeof(bad)) == FALSE, "twinui-loop-probe-bytes-reject");
+        Check(loopBytes(good, 4u) == FALSE, "twinui-loop-probe-bytes-short");
     }
 
     std::printf("RESULT failures=%d\n", g_failures);

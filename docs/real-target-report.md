@@ -14916,3 +14916,34 @@ STRICT_UTF8_ledger-wrp81.md=OK
 
 ### Next
 - Highest-signal next RED->GREEN: proactive in-process instrumentation of `twinui.pcshell.dll+0x3ba70` (or narrow hook at `+0x3bbc0..+0x3bbea`) via wrp81 import/IAT-independent patch to log `rcx`(object), vptr (`[rcx]`), `rsi`/`r12`/`r13`/`r14d` before dereferencing slot +0x120; correlate logged object/vptr to `sp-probe` records. This captures state before fail-fast.
+
+## 10an. Proactive twinui loop probe (PAGE_GUARD) (2026-12-07, Sandbox)
+
+### Goal / constraints
+- TDD RED->GREEN for proactive twinui.pcshell.dll+0x3bbc0/+0x3bbcc loop probe formatter + expected-bytes validator + bounded log-only instrumentation. One Sandbox pass only. No Windows/registry writes.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81FormatTwinuiLoopProbe` + `Wrp81TwinuiLoopProbeExpectedBytes` symbol/content tests in `tools/test_taskbar_theme_layout.cpp`. Old DLL (`C5013689...`): `FAIL twinui-loop-probe-format-symbol hr=0x8007007F`, `FAIL twinui-loop-probe-bytes-symbol hr=0x8007007F`, `RESULT failures=2` (43 existing PASS).
+- GREEN: implemented formatter (rcx/vptr/vptrReadable/rsi/r12/r13/r14d) and bytes validator (expected 15-byte sequence at +0x3BBC0). Implemented `Wrp81InstallTwinuiLoopProbe` (verifies bytes/module bounds, arms PAGE_GUARD on target page, logs up to 8 hits, no code-byte patch) and VEH handling for guard-page/single-step. `RESULT failures=0` (48 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync before sandbox.
+- Sandbox-run build SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=8183A5E5213A1697D90ABCFE89ADBB5416CDC4FBBE2F5F7E7E4633DA0364FA4C`; `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+- Post-sandbox bugfix (no extra sandbox pass): fixed PAGE_GUARD to protect 0x1000 (single page) instead of full VirtualQuery region; rebuilt/synced fixed DLL hash `50B5FDA3DE7103542F8C63B479E1BC94F5CA9AA980DAE6326D53254A421172F5` (root/dist/sandbox\payload).
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10an`.
+- Summary SHA256 `76580D93B70BC995D219AA6A3B4C36D853F373C94E7EDD13B4E88F1C83DBA694`: `RUN_COMPLETE=1`, `LAUNCH_PID=4940`, `TARGET_EXITED=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=1569824`. WER: APPCRASH `explorer.exe` faulting `twinui.pcshell.dll` 10.0.19041.7844, exception `0x80000001` (STATUS_GUARD_PAGE_VIOLATION), fault offset `0x000000000008fa00`.
+- Log SHA256 `D66DD8378CEA424B7DC4384221448FFC8DDF3DCE638960B62E1F014D11DE35D0` (1569824 bytes). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Evidence
+- `[pid=4940 tid=4944] wrp81: veh twinui-crash installed`
+- `[pid=4940 tid=4944] wrp81: uef crash-capture installed`
+- `[pid=4940 tid=5008] wrp81: twinui-loop-probe armed (page-guard)`
+- No `twinui-loop rcx=` probe lines captured (`PROBE_COUNT=0`).
+
+### Interpretation
+- Probe armed (bytes matched) but caused APPCRASH before target hit: PAGE_GUARD was applied to the whole VirtualQuery region (`mbi.RegionSize`) instead of one 4KB page, so unrelated twinui code at +0x8fa00 hit STATUS_GUARD_PAGE_VIOLATION on a guarded page our VEH did not continue (fell through to continue-search). Fix applied in source post-run (single-page protect); no second sandbox pass run.
+
+### Next
+- Highest-signal next RED->GREEN: rerun one sandbox pass with fixed single-page PAGE_GUARD build (`50B5FDA3...`) to capture `twinui-loop rcx=/vptr=` lines and correlate with `sp-probe` vtable/component records; if page-wide single-step overhead is too high, switch to hardware breakpoint (DR0) on target thread(s).

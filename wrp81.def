@@ -103,6 +103,9 @@ EXPORTS
     Wrp81FormatCrashVehContextEx
     Wrp81VehShouldCaptureCrash
     Wrp81SehCrashDisposition
+    Wrp81FormatTwinuiLoopProbe
+    Wrp81TwinuiLoopProbeExpectedBytes
+    Wrp81InstallTwinuiLoopProbe
     Wrp81InstallTwinuiCrashVeh
     Wrp81TaskBand2Part13ShimSize
     Wrp81TaskBand2Part13ShimMargins

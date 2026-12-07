@@ -2633,6 +2633,7 @@ extern "C" BOOL Wrp81InstallOrdinal2567Hook(HMODULE module) noexcept;
 extern "C" BOOL WINAPI Wrp81InstallTwinui9C670SubcallProbe(
     HMODULE module) noexcept;
 
+extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept;
 static void NTAPI Wrp81DllNotification(ULONG reason,
     Wrp81DllNotificationData* data, PVOID) noexcept {
     if (reason != 1 || data == nullptr) {
@@ -2660,6 +2661,7 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
         Wrp81InstallOrdinal2564LogHook(module);
         Wrp81InstallOrdinal2567Hook(module);
         Wrp81InstallTwinui9C670SubcallProbe(module);
+        Wrp81InstallTwinuiLoopProbe(module);
     } else if (twinuiSystem) {
         Wrp81InstallTwinuiVtable38Probe(module);
         Wrp81InstallTwinui9C670BranchProbe(module);
@@ -4539,6 +4541,41 @@ extern "C" int WINAPI Wrp81SehCrashDisposition(
     return 0; // EXCEPTION_CONTINUE_SEARCH
 }
 
+extern "C" int WINAPI Wrp81FormatTwinuiLoopProbe(
+    unsigned long long rcxReg,
+    unsigned long long vptr,
+    int vptrReadable,
+    unsigned long long rsiReg,
+    unsigned long long r12Reg,
+    unsigned long long r13Reg,
+    unsigned int r14d,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-loop rcx=0x%016llX vptr=0x%016llX vptrReadable=%d "
+        "rsi=0x%016llX r12=0x%016llX r13=0x%016llX r14d=0x%08X",
+        rcxReg, vptr, vptrReadable ? 1 : 0, rsiReg, r12Reg, r13Reg, r14d);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
+extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeExpectedBytes(
+    const unsigned char* bytes, unsigned int len) {
+    static const unsigned char kExpected[] = {
+        0x49,0x3B,0xF4,             // cmp %r12,%rsi
+        0x0F,0x84,0x0E,0x01,0x00,0x00, // je 0x...bcd7
+        0x48,0x8B,0x0E,             // mov (%rsi),%rcx
+        0x48,0x8B,0x01              // mov (%rcx),%rax
+    };
+    if (bytes == nullptr || len < sizeof(kExpected)) return FALSE;
+    return std::memcmp(bytes, kExpected, sizeof(kExpected)) == 0 ? TRUE : FALSE;
+}
+
 extern "C" int WINAPI Wrp81FormatCrashVehContextEx(
     unsigned long code,
     const char* moduleName,
@@ -4667,7 +4704,73 @@ static void Wrp81LogCrashExceptionPointers(const char* source, _EXCEPTION_POINTE
     }
 }
 
+static LONG g_twinuiLoopProbeLogs = 0;
+static uintptr_t g_twinuiLoopProbeTarget = 0;
+static uintptr_t g_twinuiLoopProbePage = 0;
+static DWORD g_twinuiLoopProbePageProt = 0;
+extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept;
+
+static void Wrp81TwinuiLoopProbeLog(_EXCEPTION_POINTERS* info) noexcept {
+    if (info == nullptr || info->ContextRecord == nullptr) return;
+    const LONG n = InterlockedIncrement(&g_twinuiLoopProbeLogs) - 1;
+    if (n >= 8) return;
+    const unsigned long long rcxReg = static_cast<unsigned long long>(info->ContextRecord->Rcx);
+    unsigned long long vptr = 0;
+    int readable = 0;
+    if (rcxReg != 0) {
+        SIZE_T got = 0;
+        if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(rcxReg)),
+                &vptr, sizeof(vptr), &got) && got == sizeof(vptr)) {
+            readable = 1;
+        }
+    }
+    char line[320] = {};
+    const int m = Wrp81FormatTwinuiLoopProbe(
+        rcxReg, vptr, readable,
+        static_cast<unsigned long long>(info->ContextRecord->Rsi),
+        static_cast<unsigned long long>(info->ContextRecord->R12),
+        static_cast<unsigned long long>(info->ContextRecord->R13),
+        static_cast<unsigned int>(info->ContextRecord->R14),
+        line, static_cast<unsigned int>(sizeof(line)));
+    if (m > 0) {
+        char outLine[360] = {};
+        std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+        Wrp81LogMessage(outLine);
+    }
+}
+
 static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
+    // Proactive loop probe (PAGE_GUARD + single-step), no code-byte patching.
+    if (info != nullptr && info->ExceptionRecord != nullptr && info->ContextRecord != nullptr) {
+        const DWORD code = info->ExceptionRecord->ExceptionCode;
+        const uintptr_t rip = static_cast<uintptr_t>(info->ContextRecord->Rip);
+        const uintptr_t target = g_twinuiLoopProbeTarget;
+        const uintptr_t page = g_twinuiLoopProbePage;
+        if (target != 0 && page != 0) {
+            if (code == STATUS_GUARD_PAGE_VIOLATION) {
+                const uintptr_t faultPage = rip & ~(static_cast<uintptr_t>(0xFFF));
+                if (faultPage == page) {
+                    if (rip == target && g_twinuiLoopProbeLogs < 8) {
+                        Wrp81TwinuiLoopProbeLog(info);
+                    }
+                    // single-step next instruction, then re-arm guard in SINGLE_STEP handler
+                    info->ContextRecord->EFlags |= 0x100u; // TF
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+            } else if (code == STATUS_SINGLE_STEP) {
+                // re-arm guard for the target page only (bounded; disarm after 8 logs)
+                if (g_twinuiLoopProbeLogs < 8 && page != 0) {
+                    DWORD oldProt = 0;
+                    VirtualProtect(reinterpret_cast<LPVOID>(page), 0x1000, (g_twinuiLoopProbePageProt & 0xFFu) | PAGE_GUARD, &oldProt);
+                } else {
+                    g_twinuiLoopProbeTarget = 0; // disarm
+                    g_twinuiLoopProbePage = 0;
+                }
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+        }
+    }
+
     Wrp81LogCrashExceptionPointers("veh", info);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -4675,6 +4778,52 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
 static LONG WINAPI Wrp81CrashUef(_EXCEPTION_POINTERS* info) noexcept {
     Wrp81LogCrashExceptionPointers("uef", info);
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept {
+    static LONG state = 0; // 0 untried, 1 installed, 2 in progress, 3 failed
+    const LONG prior = InterlockedCompareExchange(&state, 2, 0);
+    if (prior != 0) {
+        return prior == 1;
+    }
+    if (module == nullptr) module = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (module == nullptr) { InterlockedExchange(&state, 0); return FALSE; }
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+    const uintptr_t verifyAt = base + 0x3BBC0u; // cmp/je/mov sequence
+    const uintptr_t target = base + 0x3BBCCu;   // mov (%rcx),%rax - rcx already loaded from [rsi]
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(verifyAt);
+
+    // Verify bytes before arming.
+    if (!Wrp81TwinuiLoopProbeExpectedBytes(bytes, 15u)) {
+        Wrp81LogMessage("wrp81: twinui-loop-probe NOT installed (byte mismatch)\r\n");
+        InterlockedExchange(&state, 3);
+        return FALSE;
+    }
+
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(target), &mbi, sizeof(mbi)) != sizeof(mbi)) {
+        Wrp81LogMessage("wrp81: twinui-loop-probe NOT installed (VirtualQuery failed)\r\n");
+        InterlockedExchange(&state, 3);
+        return FALSE;
+    }
+
+    g_twinuiLoopProbeTarget = target;
+    g_twinuiLoopProbePage = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    g_twinuiLoopProbePageProt = mbi.Protect & 0xFFu;
+
+    DWORD oldProt = 0;
+    if (!VirtualProtect(mbi.BaseAddress, 0x1000, (mbi.Protect & 0xFFu) | PAGE_GUARD, &oldProt)) {
+        Wrp81LogMessage("wrp81: twinui-loop-probe NOT installed (VirtualProtect failed)\r\n");
+        g_twinuiLoopProbeTarget = 0;
+        g_twinuiLoopProbePage = 0;
+        InterlockedExchange(&state, 3);
+        return FALSE;
+    }
+
+    Wrp81LogMessage("wrp81: twinui-loop-probe armed (page-guard)\r\n");
+    InterlockedExchange(&state, 1);
+    return TRUE;
 }
 
 extern "C" BOOL WINAPI Wrp81InstallTwinuiCrashVeh() noexcept {
@@ -4835,6 +4984,7 @@ extern "C" BOOL InstallWrp81Hooks() {
         Wrp81InstallTwinuiCreateWindowInBandShim(existingTwinui);
         Wrp81InstallSiteProbe(existingTwinui);
         Wrp81InstallTwinui9C670SubcallProbe(existingTwinui);
+        Wrp81InstallTwinuiLoopProbe(existingTwinui);
     }
     HMODULE existingSystemTwinui = GetModuleHandleW(L"twinui.dll");
     if (existingSystemTwinui != nullptr) {
