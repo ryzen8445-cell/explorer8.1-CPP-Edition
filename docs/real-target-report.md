@@ -15382,3 +15382,29 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 
 ### Interpretation
 - 5th consecutive no-crash run on `ECFF8274...`. This run reached tray/start progression (Shell_TrayWnd + 0x0428/0xC028 + ApplicationManager_DesktopShellWindow) but still did not hit the failing twinui list state; crash remains intermittent.
+
+## 10be. Sandbox rerun on 1a0bd6c (ECFF8274) - no crash, tray progression present (2026-12-07, Sandbox)
+
+### Goal / constraints
+- One authorized Sandbox pass on unchanged `1a0bd6c` (`wrp81.dll=ECFF8274...`). No source/test/def edits.
+
+### Preflight
+- `main` @ `1a0bd6c389cc8a58a81abc065a38b4f31fba31d4`. Lockstep verified (root/dist/sandbox\payload identical): `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10be`; stale payload log cleared.
+- Summary SHA256 `C0C275C0CEA696CAF48BF44422248C9FD0BE86388BE24C7B749C245CD331614D` (9888 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4940`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=152625`.
+- Log SHA256 `A58555CA97C2690DCB701BBF50B7EA80BAA387906A0C694E029F0015A500745A` (152625 bytes, 546 lines, pid 4940 only). Capture SHA256 `E6B2EFB0CC06C8379EC56204ECC184605A294F8863023176C76F19FF6D9F3ED2` (4705974 bytes).
+
+### Progression / probe evidence
+- Shell progression: reached `Shell_TrayWnd` register/create/show and `ApplicationManager_DesktopShellWindow` create; tray/start message markers present (`msg=0x0428` count 13, `msg=0xC028` count 5). Still `TARGET_EXITED=0` / no WER.
+- `[pid=4940 tid=5004] wrp81: twinui-loop-probe armed (dr0+guard) threads=14 self=1 guard=1`
+- 4/4 out-of-range sample logs only (cap respected), all inRange=0:
+  - `rip=0x00007FFFD64DB514 off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD6AF05E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD652FA00 r13=0x0000000000000001 r14d=0xD64A0000`
+  - `rip=0x00007FFFD64DB51B off=0x0003B51B inRange=0 logs=1 rcx=0x00007FFFD6AF05E0 rax=0x00007FFFD6AF21F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD652FA00 r13=0x0000000000000001 r14d=0xD64A0000`
+  - `rip=0x00007FFFD64DB514 off=0x0003B514 inRange=0 logs=2 rcx=0x00007FFFD69E4170 rax=0x00007FFFD652F630 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD652FA00 r13=0x0000000000000001 r14d=0xD64A0000`
+  - `rip=0x00007FFFD64DB51B off=0x0003B51B inRange=0 logs=3 rcx=0x00007FFFD69E4170 rax=0x00007FFFD6AF21F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD652FA00 r13=0x0000000000000001 r14d=0xD64A0000`
+- `INRANGE_COUNT=0`. No `twinui-loop off=` DR0 record. No `wrp81: veh code=` crash-context line. No `sp-probe` correlation.
+
+### Interpretation
+- 6th consecutive no-crash run on `ECFF8274...`. Tray/start progression observed (Shell_TrayWnd + 0x0428/0xC028 + ApplicationManager_DesktopShellWindow) but the `twinui.pcshell+0x3BBCF` bad-vptr/list-state condition did not reproduce; in-range capture remains blocked on reproduction.
