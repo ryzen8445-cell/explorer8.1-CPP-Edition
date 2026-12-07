@@ -15447,3 +15447,32 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 
 ### Interpretation
 - New telemetry works and is bounded; rearm counter increments after actual guard rearm (0 then 1..3). r13 array unreadable in sampled out-of-range context (`r13=0x1`), so elems=-1/arrayReadable=0 as designed. No crash reproduced (TARGET_EXITED=0/WER 0); inRange capture still blocked on reproduction.
+
+## 10bg. Runner/wsb timing audit + sandbox rerun on b303c3e (B0DE3B23) - no crash (2026-12-07, Sandbox)
+
+### Preflight
+- `main` @ `b303c3e9bcc36914a6056c748c545ca73c85717f`. Lockstep verified (root/dist/sandbox\payload identical): `wrp81.dll=B0DE3B2369F38A9178BDA7F062B45B1E73DC84ECD0B2B44B3513F6A695A71E33`, `explorer=28423A417...`, `settingsyncpolicy.dll=03C6D5D5...`. Sandbox count 0. No source/test/def edits.
+
+### Runner/wsb audit (read-only)
+- `sandbox\wrp81_sandbox.wsb`: maps host `sandbox\payload` -> `C:\wrp81_test` and `sandbox\output` -> `C:\wrp81_out` (ReadOnly=false), logon runs `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\wrp81_test\run_wrp81_sandbox.ps1`.
+- `sandbox\run_wrp81_sandbox.ps1`: verifies WDAGUtilityAccount; kills preexisting sandbox explorer; launches `C:\wrp81_test\explorer.exe`; kills other explorer PIDs; fixed `Start-Sleep -Seconds 8` observation window; records exit/WER/eventlog/window enum/screenshot; copies `wrp81.log`; stops target if still running; writes `RUN_COMPLETE=1`; requests sandbox shutdown. No run-to-run timing/trigger difference in script.
+- Comparison: crash runs (10av/10aw/10ax) exited within window (`EXIT_CODE=0x000005BB`, WER=2, 703-765 log lines, heavier tray/start burst). No-crash runs (10ay-10bf/this) stayed alive to 8s (`TARGET_EXITED=0`, WER 0, 541-548 lines), some with tray/start progression present; runner stopped target. Crash is intermittent startup-state/data timing, not runner difference.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10bg`; stale payload log cleared.
+- Summary SHA256 `A0B11A447095421970F05F1E6311C73A6B2578C6205FAD863B8E584360062325` (9639 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4984`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=151473`.
+- Log SHA256 `852C876FB94F2A59EAE7ACC213E13CB41A3D90CF0EAEC6CF0E98302AEC89E938` (151473 bytes, 548 lines, pid 4984 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Progression / probe / telemetry
+- Shell progression: `Shell_TrayWnd` register/create/show + `ApplicationManager_DesktopShellWindow` present; `msg=0x0428` count 13, `msg=0xC028` count 5.
+- Armed: `[pid=4984 tid=5052] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`
+- Guard/summary (4/4 out-of-range samples, bounded; INRANGE_COUNT=0):
+  - `guard-tripwire ... off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD6AA05E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD64DFA00 r13=0x0000000000000001 r14d=0xD6450000`
+  - `twinui-loop-summary guardHits=1 outOfRange=1 rearms=0 inRangeLogs=0 r13=0x0000000000000001 begin=0x0000000000000000 end=0x0000000000000000 elems=-1 arrayReadable=0`
+  - `... off=0x0003B51B logs=1 ... summary guardHits=2 outOfRange=2 rearms=1 ...`
+  - `... off=0x0003B514 logs=2 ... summary guardHits=3 outOfRange=3 rearms=2 ...`
+  - `... off=0x0003B51B logs=3 ... summary guardHits=4 outOfRange=4 rearms=3 ...`
+- No `twinui-loop off=` inRange record. No `wrp81: veh code=` crash-context. No `sp-probe` correlation.
+
+### Interpretation
+- Runner timing is fixed (8s) and not the crash/no-crash discriminator. This pass: no crash, telemetry confirms bounded guard/rearm counting and safe unreadable-array reporting; inRange capture still blocked on intermittent reproduction.
