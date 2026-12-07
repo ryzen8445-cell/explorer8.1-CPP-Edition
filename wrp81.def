@@ -107,6 +107,9 @@ EXPORTS
     Wrp81FormatTwinuiLoopProbe
     Wrp81FormatTwinuiLoopProbeEx
     Wrp81TwinuiLoopProbeOffsetInRange
+    Wrp81Dr7EnableLocalDr0
+    Wrp81Dr7DisableLocalDr0
+    Wrp81Dr6IsDr0Hit
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe
     Wrp81InstallTwinuiCrashVeh

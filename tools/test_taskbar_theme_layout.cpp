@@ -64,6 +64,9 @@ using TwinuiLoopFmtExFn = int (WINAPI *)(unsigned int ripOff, unsigned long long
     unsigned int r14d, char* out, unsigned int outCap);
 using TwinuiLoopRangeFn = BOOL (WINAPI *)(unsigned int ripOff);
 using TwinuiLoopBytesFn = BOOL (WINAPI *)(const unsigned char* bytes, unsigned int len);
+using Dr7EnableFn = unsigned long long (WINAPI *)(unsigned long long dr7);
+using Dr7DisableFn = unsigned long long (WINAPI *)(unsigned long long dr7);
+using Dr6HitFn = BOOL (WINAPI *)(unsigned long long dr6);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -194,6 +197,21 @@ int main() {
     std::memcpy(&loopRange, &rawLoopRange, sizeof(loopRange));
     Check(loopRange != nullptr, "twinui-loop-probe-range-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawDr7Enable = GetProcAddress(dll, "Wrp81Dr7EnableLocalDr0");
+    Dr7EnableFn dr7Enable = nullptr;
+    std::memcpy(&dr7Enable, &rawDr7Enable, sizeof(dr7Enable));
+    Check(dr7Enable != nullptr, "dr7-enable-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawDr7Disable = GetProcAddress(dll, "Wrp81Dr7DisableLocalDr0");
+    Dr7DisableFn dr7Disable = nullptr;
+    std::memcpy(&dr7Disable, &rawDr7Disable, sizeof(dr7Disable));
+    Check(dr7Disable != nullptr, "dr7-disable-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawDr6Hit = GetProcAddress(dll, "Wrp81Dr6IsDr0Hit");
+    Dr6HitFn dr6Hit = nullptr;
+    std::memcpy(&dr6Hit, &rawDr6Hit, sizeof(dr6Hit));
+    Check(dr6Hit != nullptr, "dr6-dr0-hit-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
     TwinuiLoopBytesFn loopBytes = nullptr;
@@ -427,6 +445,23 @@ int main() {
         Check(loopRange(0x3BBD6u) == TRUE, "twinui-loop-range-end-inclusive");
         Check(loopRange(0x3BBBFu) == FALSE, "twinui-loop-range-before");
         Check(loopRange(0x3BBD7u) == FALSE, "twinui-loop-range-after");
+    }
+
+    if (dr7Enable != nullptr && dr7Disable != nullptr) {
+        const unsigned long long enabled = dr7Enable(0);
+        Check((enabled & 0x1ull) == 0x1ull, "dr7-enable-l0");
+        Check((enabled & 0x2ull) == 0, "dr7-enable-g0-clear");
+        Check((enabled & (0x3ull << 16)) == 0, "dr7-enable-rw00-exec");
+        Check((enabled & (0x3ull << 18)) == 0, "dr7-enable-len00-1byte");
+        const unsigned long long disabled = dr7Disable(enabled);
+        Check((disabled & 0x1ull) == 0, "dr7-disable-l0");
+        Check((disabled & (0x3ull << 16)) == 0, "dr7-disable-preserve-rw");
+    }
+
+    if (dr6Hit != nullptr) {
+        Check(dr6Hit(0x1ull) == TRUE, "dr6-dr0-hit");
+        Check(dr6Hit(0x0ull) == FALSE, "dr6-dr0-nohit");
+        Check(dr6Hit(0xEull) == FALSE, "dr6-dr0-other-bits");
     }
 
     if (loopBytes != nullptr) {

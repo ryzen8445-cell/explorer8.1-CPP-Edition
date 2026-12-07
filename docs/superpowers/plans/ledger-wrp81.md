@@ -489,3 +489,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10ar`; payload log cleared. Summary SHA256 `0E37DD25548FE21082993B5DBBC54C8345C356503467AA3A643544F931C48D23`: RUN_COMPLETE=1 LAUNCH_PID=4956 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `4100470CD08917F6DE42F1F887DFCE81220DE3409553B7F4C38EE571E7998D16` (702 lines, pid 4956 only). Capture SHA256 `D7567A495D4E62ABA5FC84181A1DA82FE9241DA1F0C178DF58242129C5310918`.
 - **Evidence:** sequencing OK; `twinui-loop-probe armed (page-guard)` present; `twinui-loop` records PROBE_COUNT=0; no veh crash capture.
 - **Next:** switch to DR0 hardware breakpoint at +0x3BBCF/+0x3BBCC (thread-context install) to capture registers/vptr before fast-fail.
+
+## 234 - 2026-12-07 - DR0 hw breakpoint probe armed but missed (new thread)
+
+- **TDD RED:** DR7 enable/disable + DR6 hit helper tests. `FAIL dr7-enable-symbol hr=0x8007007F`, `FAIL dr7-disable-symbol hr=0x8007007F`, `FAIL dr6-dr0-hit-symbol hr=0x8007007F`, `RESULT failures=3` (57 PASS).
+- **GREEN:** implemented `Wrp81Dr7EnableLocalDr0/DisableLocalDr0/Dr6IsDr0Hit`; replaced PAGE_GUARD with DR0 arming at twinui load (Toolhelp snapshot suspend/set/resume + current thread) and VEH SINGLE_STEP DR0 handler (log off/rcx/rax/vptr/rsi/r12/r13/r14d, clear L0, set RF, bounded 8). `RESULT failures=0` (69 PASS).
+- **Build/lockstep:** `make -B tests && make -B all && tools\pe_patch.exe ... && make dist` + payload sync. SHA-256: `wrp81.dll=D7042E910408C3204A435B0618215E3D6857A74ECB802181D26EDF2C1AE1CB79`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10as`; payload log cleared. Summary SHA256 `D5AFE8C843E43F2245DB6CA3F2E36980D23D05099546D31562E437848D297A5B`: RUN_COMPLETE=1 LAUNCH_PID=4928 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `FF8049C29D72E062A1C409717BC0D71BF9FBE205E8CA1A65A9070418469C4283` (702 lines, pid 4928 only). Capture SHA256 `BDCDE2FCBCBE49FB61449DCFE70CAF2B0169BF6BF46A9B03C355BC849AE1BC15`.
+- **Evidence:** sequencing OK; `twinui-loop-probe armed (dr0) threads=13 self=1`; PROBE_COUNT=0; no veh crash capture.
+- **Interpretation:** DR0 is per-thread; crashing thread likely created after arm time. Need hybrid PAGE_GUARD tripwire to arm new threads then switch to DR0.
+- **Next:** hybrid guard->DR0 arming on first page touch (one-shot per thread, no noisy whole-page stepping loop).

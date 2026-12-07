@@ -15061,3 +15061,33 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Next
 - Highest-signal next: switch from PAGE_GUARD page-wide trapping to a DR0 hardware breakpoint on `base+0x3BBCF` (or +0x3BBCC) installed on relevant thread(s), logging rcx/rax/[rcx] vptr/rsi/r12/r13/r14d in the VEH on EXCEPTION_SINGLE_STEP/DR0 hit; avoids whole-page single-step noise. Keep as RED->GREEN unit-tested formatter/range helper.
+
+## 10as. DR0 hardware breakpoint loop probe (2026-12-07, Sandbox)
+
+### Goal / constraints
+- RED->GREEN switch from PAGE_GUARD to DR0 execution breakpoint for twinui.pcshell.dll loop probe (+0x3BBCC target, range +0x3BBC0..+0x3BBD6). One Sandbox pass.
+
+### TDD (RED -> GREEN)
+- RED: added DR7/DR6 helper tests (`Wrp81Dr7EnableLocalDr0`, `Wrp81Dr7DisableLocalDr0`, `Wrp81Dr6IsDr0Hit`). `FAIL dr7-enable-symbol hr=0x8007007F`, `FAIL dr7-disable-symbol hr=0x8007007F`, `FAIL dr6-dr0-hit-symbol hr=0x8007007F`, 57 PASS, `RESULT failures=3`.
+- GREEN: implemented DR7 enable/disable/DR6 hit helpers; replaced PAGE_GUARD probe with DR0 arming (thread snapshot suspend/get/set/resume + current thread) and VEH SINGLE_STEP handler that logs on DR0 hit/in-range RIP, disables DR0 (L0 clear) + sets RF, bounded to 8 logs. `RESULT failures=0` (69 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=D7042E910408C3204A435B0618215E3D6857A74ECB802181D26EDF2C1AE1CB79`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10as`; stale payload log cleared.
+- Summary SHA256 `D5AFE8C843E43F2245DB6CA3F2E36980D23D05099546D31562E437848D297A5B` (26392 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4928`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=184395`. WER: BEX64 `explorer.exe` / `twinui.pcshell.dll` 10.0.19041.7844, exception `0xc0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `FF8049C29D72E062A1C409717BC0D71BF9FBE205E8CA1A65A9070418469C4283` (184395 bytes, 702 lines, pid 4928 only). Capture SHA256 `BDCDE2FCBCBE49FB61449DCFE70CAF2B0169BF6BF46A9B03C355BC849AE1BC15` (4705974 bytes).
+
+### Evidence
+- Sequencing OK (tls_attach begin/atom_ok -> hooks_install begin/end -> tls_attach end -> dllmain_attach begin/veh_ready/end).
+- `[pid=4928 tid=5000] wrp81: twinui-loop-probe armed (dr0) threads=13 self=1`.
+- `twinui-loop` probe records (off/rcx/rax/vptr/rsi/r12/r13/r14d): `PROBE_COUNT=0`.
+- No `wrp81: veh code=` / no crash-context capture.
+
+### Interpretation
+- DR0 armed on 13 existing threads + current thread at twinui load, but no hit captured before same 0xc0000409 crash at +0x3BBCF. Likely the faulting thread was created after arming (DR0 is per-thread context), so it never had the breakpoint. PAGE_GUARD tripwire would arm new threads on first page touch but was removed in this revision.
+
+### Next
+- Highest-signal next: hybrid tripwire - keep DR0 on existing threads, and also set one-page PAGE_GUARD as a one-shot per-thread arming trap: on guard hit set DR0 in context + RF/continue (do not re-arm guard globally in the old noisy way; or re-arm guard only until DR0 is set for that thread) so new threads get DR0 before executing the target. Alternatively hook thread creation / use loader notification + periodic scan (risky). RED->GREEN the arming helper.
