@@ -14835,3 +14835,29 @@ STRICT_UTF8_ledger-wrp81.md=OK
 - **Milestone 1 reached:** Start width is no longer 0px at `explorer.exe+0x1740E`; it is 54px after the APVisual slot+0x38 width fallback.
 - The old 9/10 probe failure was caused by missing `OpenThemeDataEx` name import (confirmed 10ah/10ai) and is now handled as optional-missing.
 - Shell still crashes with the same twinui.pcshell.dll BEX64/c0000409/0x3bbbcf (`0x000005BB`) before a stable post-fix desktop can be claimed; no further loops run after milestone 1.
+
+## 10ak. VEH twinui crash-context diagnostic (2026-12-07, Sandbox)
+
+### Goal / constraints
+- TDD RED->GREEN for a VEH crash-context formatter + idempotent logged Vectored Exception Handler for `0xc0000409` / `0xC0000005` when RIP is inside `twinui.pcshell.dll` near `+0x3bbbcf`. One Sandbox pass only. No Windows/registry writes.
+
+### TDD (RED -> GREEN)
+- RED: `tools/test_taskbar_theme_layout.cpp` added checks for `Wrp81FormatTwinuiCrashVehContext` symbol + formatted content + truncation. Against old DLL (`c5960cec...`) got `FAIL veh-crash-context-format-symbol hr=0x8007007F`, `RESULT failures=1` (31 existing checks passed).
+- GREEN: added `Wrp81FormatTwinuiCrashVehContext(...)` formatter and idempotent `Wrp81InstallTwinuiCrashVeh()` / `Wrp81TwinuiCrashVeh` (logs context, returns `EXCEPTION_CONTINUE_SEARCH`) in `src/dllmain.cpp`; exported in `wrp81.def`; installed from `InstallWrp81Hooks()`. Test: `RESULT failures=0` (33 PASS).
+
+### Build / lockstep
+- Commands: `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync (`wrp81.dll`, `explorer_wrp.exe`->`sandbox\payload\explorer.exe`, `settingsyncpolicy.dll`, `sandbox\run_wrp81_sandbox.ps1`, `dist\wrp81.dll`).
+- SHA-256 lockstep (root/dist/sandbox\payload identical): `wrp81.dll=E29C44752FC759C31AEDB5A46126CE78715E0AEA8BD81916EAEFB75BD689B470`; `explorer_wrp.exe`/`dist+payload explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10ak`. Launched `sandbox\wrp81_sandbox.wsb` via `Start-Process C:\Windows\System32\WindowsSandbox.exe`, waited for `RUN_COMPLETE=1`.
+- Summary SHA256 `06739C3102CBBB6F5872E26F28D343273953B3745D9030AB8CCA1D7ED94AD5F8`: `RUN_COMPLETE=1`, `LAUNCH_PID=5016`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=890073`. WER: BEX64 `explorer.exe` / faulting `twinui.pcshell.dll` 10.0.19041.7844, exception `c0000409`, fault offset `0x00000000003bbbcf` (same as 10ai/10aj).
+- Log SHA256 `3448C4DF962598C23B42235886298C14B5D64773E0ADD04086766BA1A9E2EC21` (890073 bytes). Capture `desktop_capture.bmp` SHA256 `F50C1AFE5530805175E856F18E9D95AB66A0135DAD30B18DFD59528DBCD21CA8` (4705974 bytes).
+
+### Evidence
+- VEH installed: `[pid=5016 tid=5020] wrp81: veh twinui-crash installed`.
+- No `wrp81: veh twinui.pcshell.dll+...` crash-context line captured in `wrp81.log` despite the same BEX64/c0000409/0x3bbbcf crash.
+- Interpretation: VEH formatter/install works (symbol+log install present), but the handler filter (`RIP inside twinui.pcshell.dll` near `+0x3BB80..+0x3BC40`) did not match. Likely because `0xc0000409` fast-fail is raised from ntdll/kernelbase (`RtlFailFast2`) so VEH sees RIP in ntdll, not twinui.pcshell.dll; WER's "fault offset" is module-reported, not the VEH exception RIP. No object/register correlation available from this pass.
+
+### Next
+- Highest-signal next RED->GREEN: broaden VEH to log any `0xc0000409`/`0xC0000005` (first N occurrences, all modules) including RIP module+offset and key registers/stack-return snapshot, so fast-fail raised from ntdll still captures context; then correlate captured return/module data to twinui.pcshell+0x3bbbcf.

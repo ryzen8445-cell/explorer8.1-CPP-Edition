@@ -42,6 +42,11 @@ using ShimMarginsFn = BOOL (WINAPI *)(const wchar_t*, int, long, int*, int*, int
 using ApVisualWidthShimFn = BOOL (WINAPI *)(long, int, int*);
 using OptionalMissingFn = BOOL (WINAPI *)(const char*, const char*);
 
+using VehFormatFn = int (WINAPI *)(unsigned long code, unsigned long long rip,
+    unsigned long long moduleOffset, unsigned long long rcxReg, unsigned long long raxReg,
+    unsigned long long rsiReg, unsigned long long r12Reg, unsigned long long r13Reg,
+    unsigned int r14d, char* out, unsigned int outCap);
+
 } // namespace
 
 int main() {
@@ -126,6 +131,12 @@ int main() {
     OptionalMissingFn optionalMissing = nullptr;
     std::memcpy(&optionalMissing, &rawOptionalMissing, sizeof(optionalMissing));
     Check(optionalMissing != nullptr, "theme-layout-optional-import-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawVehFmt = GetProcAddress(dll, "Wrp81FormatTwinuiCrashVehContext");
+    VehFormatFn vehFmt = nullptr;
+    std::memcpy(&vehFmt, &rawVehFmt, sizeof(vehFmt));
+    Check(vehFmt != nullptr, "veh-crash-context-format-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
 
     // Formatter content checks (pure; no hooked calls required).
@@ -266,6 +277,22 @@ int main() {
             "openthemedata-import-required");
         Check(optionalMissing("user32.dll", "SetWindowPos") == FALSE,
             "setwindowpos-import-required");
+    }
+
+    if (vehFmt != nullptr) {
+        char buf[512] = {};
+        const int n = vehFmt(0xC0000409ul, 0x00007FFFD687BBCFull, 0x3BBCFull,
+            0x0000000001111111ull, 0x0000000002222222ull, 0x0000000003333333ull,
+            0x0000000004444444ull, 0x0000000005555555ull, 0x26u, buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: veh twinui.pcshell.dll+0x3BBCF code=0xC0000409 rip=0x00007FFFD687BBCF "
+            "rcx=0x0000000001111111 rax=0x0000000002222222 rsi=0x0000000003333333 "
+            "r12=0x0000000004444444 r13=0x0000000005555555 r14d=0x00000026";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "veh-crash-context-format-content");
+        char small[32] = {};
+        const int n2 = vehFmt(0xC0000005ul, 0x1ull, 0x2ull, 3ull, 4ull, 5ull, 6ull, 7ull, 8u,
+            small, (unsigned)sizeof(small));
+        Check(n2 == -1, "veh-crash-context-format-truncates");
     }
 
     std::printf("RESULT failures=%d\n", g_failures);

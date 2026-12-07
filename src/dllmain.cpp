@@ -4485,6 +4485,101 @@ extern "C" size_t WINAPI Wrp81FormatMoveWindowDiagnostic(
         ? static_cast<size_t>(used) : outSize - 1;
 }
 
+extern "C" int WINAPI Wrp81FormatTwinuiCrashVehContext(
+    unsigned long code,
+    unsigned long long rip,
+    unsigned long long moduleOffset,
+    unsigned long long rcxReg,
+    unsigned long long raxReg,
+    unsigned long long rsiReg,
+    unsigned long long r12Reg,
+    unsigned long long r13Reg,
+    unsigned int r14d,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) {
+        return -1;
+    }
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: veh twinui.pcshell.dll+0x%llX code=0x%08lX rip=0x%016llX "
+        "rcx=0x%016llX rax=0x%016llX rsi=0x%016llX r12=0x%016llX r13=0x%016llX r14d=0x%08X",
+        static_cast<unsigned long long>(moduleOffset),
+        static_cast<unsigned long>(code),
+        static_cast<unsigned long long>(rip),
+        static_cast<unsigned long long>(rcxReg),
+        static_cast<unsigned long long>(raxReg),
+        static_cast<unsigned long long>(rsiReg),
+        static_cast<unsigned long long>(r12Reg),
+        static_cast<unsigned long long>(r13Reg),
+        static_cast<unsigned int>(r14d));
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
+static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
+    if (info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    if (code != 0xC0000409u && code != 0xC0000005u) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    HMODULE mod = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (mod == nullptr) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const auto base = reinterpret_cast<unsigned long long>(mod);
+    const unsigned long long rip = static_cast<unsigned long long>(info->ContextRecord->Rip);
+    if (rip < base) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const unsigned long long off = rip - base;
+    // 10aj/10ai fault: twinui.pcshell.dll+0x3bbbcf in function 0x3ba70..0x3bd20.
+    if (off < 0x3BB80ull || off > 0x3BC40ull) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    char line[512] = {};
+    const int n = Wrp81FormatTwinuiCrashVehContext(
+        static_cast<unsigned long>(code),
+        rip,
+        off,
+        static_cast<unsigned long long>(info->ContextRecord->Rcx),
+        static_cast<unsigned long long>(info->ContextRecord->Rax),
+        static_cast<unsigned long long>(info->ContextRecord->Rsi),
+        static_cast<unsigned long long>(info->ContextRecord->R12),
+        static_cast<unsigned long long>(info->ContextRecord->R13),
+        static_cast<unsigned int>(info->ContextRecord->R14),
+        line,
+        static_cast<unsigned int>(sizeof(line)));
+    if (n > 0) {
+        char outLine[520] = {};
+        std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+        Wrp81LogMessage(outLine);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+extern "C" BOOL WINAPI Wrp81InstallTwinuiCrashVeh() noexcept {
+    static LONG state = 0; // 0 untried, 1 installed, 2 in progress, 3 failed
+    const LONG prior = InterlockedCompareExchange(&state, 2, 0);
+    if (prior != 0) {
+        return prior == 1;
+    }
+    void* handle = AddVectoredExceptionHandler(1, &Wrp81TwinuiCrashVeh);
+    if (handle == nullptr) {
+        Wrp81LogMessage("wrp81: veh twinui-crash install FAILED\r\n");
+        InterlockedExchange(&state, 3);
+        return FALSE;
+    }
+    Wrp81LogMessage("wrp81: veh twinui-crash installed\r\n");
+    InterlockedExchange(&state, 1);
+    return TRUE;
+}
+
 extern "C" BOOL WINAPI Wrp81ThemeLayoutProbeImportOptional(
     const char* dll, const char* name) {
     if (dll == nullptr || name == nullptr) return FALSE;
@@ -4606,6 +4701,8 @@ extern "C" BOOL InstallWrp81Hooks() {
             reinterpret_cast<void*>(host));
         Wrp81LogMessage(line);
     }
+
+    Wrp81InstallTwinuiCrashVeh();
 
     // twinui.pcshell.dll is loaded after the wrapped explorer starts. Register
     // loader notification for it and also handle the already-loaded case.
