@@ -15151,3 +15151,33 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Next
 - RED->GREEN: log any target-page STATUS_GUARD_PAGE_VIOLATION tripwire hit (even out-of-range) with raw RIP/off/count before arming DR0+TF, so we can prove delivery and see actual RIP. Then rerun one sandbox pass.
+
+## 10aw. Guard-tripwire logs any target-page hit; budget consumed by page-walk (2026-12-07, Sandbox)
+
+### Goal / constraints
+- RED->GREEN: log any bounded target-page STATUS_GUARD_PAGE_VIOLATION hit (rip/off/inRange/logs + rcx/rax/vptr/rsi/r12/r13/r14d) before DR0+TF, including out-of-range RIPs; separate guard-tripwire budget from DR0 probe budget. One Sandbox pass.
+
+### TDD (RED -> GREEN)
+- RED: changed `Wrp81TwinuiLoopProbeShouldLogTripwire` expectations to allow out-of-range under bounded cap (and added out-of-range formatter case). `FAIL tripwire-log-out-of-range-under-budget hr=0x00000000`, `FAIL tripwire-log-out-of-range-last-slot hr=0x00000000`, 90 PASS, `RESULT failures=2`.
+- GREEN: policy returns TRUE for any hit under cap (inRange reported, not a gate); guard-tripwire uses separate counter `g_twinuiGuardTripwireLogs` with cap 64 (DR0 probe logs remain separate cap 8). `RESULT failures=0` (93 PASS in focused test; full suite built clean).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=D8C727CE1ACC946F54FF4E2119B5CBB13F48DD22BFE9D3A0C705BD69E7319168`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10aw`; stale payload log cleared.
+- Summary SHA256 `3CB24BDD72E69144A758D6A93C01BA448B2CB2CF5BE1AD22950395B1E96DE64D` (26393 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=5004`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=202152`. WER: BEX64 `explorer.exe` / `twinui.pcshell.dll` 10.0.19041.7844, exception `0xc0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `692B1FD03A183EBC9D0552D7CCA284D349178CABDF90374C37D5E8E558717FCF` (202152 bytes, 765 lines, pid 5004 only). Capture SHA256 `08ECFD732DF6ADB310990BCBF69EAB4D66FF1289BD68F0EBD59759A67A6F21FF` (4705974 bytes).
+
+### Captured target-page guard hits (64/64 guard budget consumed, all out-of-range)
+- `[pid=5004 tid=5072] twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`
+- 64 `twinui-guard-tripwire` records, all `inRange=0`, logs 0..63. Offsets walked page execution: 0x3B514/0x3B51B (alternating, early), then 0x3B380..0x3B3B3, 0x3B530..0x3B5EF (sequential instruction-by-instruction walk). No in-range (`+0x3BBC0..+0x3BBD6`) hit captured (`INRANGE_COUNT=0`).
+- Sample registers (walk region): rcx varied (0x...A805E0/0x...974170 then 0x80070057 then object pointers 0x0000000006DBF448/0x7FFE0380), vptr=[rcx] readable sometimes 1 but value 0 in sampled hits; rsi/r12/r13/r14d varied by sub-region. Not the crash-site register state.
+- No `twinui-loop off=` DR0-probe record; no `wrp81: veh code=` crash-context line.
+
+### Interpretation
+- Guard-tripwire delivery + DR0+TF rearm mechanism confirmed working: it single-stepped/rearmed across the guarded page and progressed through offsets. Budget (64) was exhausted by the page-walk before reaching target range (+0x3BBC0..+0x3BBD6, ~0x5D0 bytes past last captured 0x3B5EF). Out-of-range logging proves delivery but starves the in-range capture.
+
+### Next
+- RED->GREEN: reserve logging for in-range hits (or only log in-range) while still re-arming/continuing for out-of-range hits without consuming budget; keep bounded in-range capture. Rerun one sandbox pass to capture +0x3BBCF register state.

@@ -518,3 +518,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10au`; payload log cleared. Summary SHA256 `D08537A3EAB9556B6307C7EE4CE8B7F0BBA72D1A29707401E7745D4D43C4662D`: RUN_COMPLETE=1 LAUNCH_PID=4964 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `64A310361856CB731AF0DC3B9BAC9012E0DE6F5EDEF1BC8FF3C59B0D54476321` (701 lines, pid 4964 only). Capture SHA256 `4B6D8A2F910FFD65F8B60F0EA957FC37C2B92EB0BEC8E6652FABC0D232C3ED52`.
 - **Evidence:** armed (dr0+guard, guard=1); PROBE_COUNT=0; no veh crash capture.
 - **Next:** log any target-page guard hit unconditionally (raw RIP/off) to prove delivery; then rerun one sandbox pass.
+
+## 238 - 2026-12-07 - Guard page-walk confirmed; 64-hit budget exhausted before in-range target
+
+- **TDD RED:** `Wrp81TwinuiLoopProbeShouldLogTripwire` out-of-range-under-budget cases. `FAIL tripwire-log-out-of-range-under-budget`, `FAIL tripwire-log-out-of-range-last-slot`, `RESULT failures=2` (90 PASS).
+- **GREEN:** policy logs any target-page guard hit under bounded cap (inRange reported only); separate `g_twinuiGuardTripwireLogs` counter (cap 64) from DR0 probe logs (cap 8). `RESULT failures=0` (93 PASS focused).
+- **Build/lockstep:** `make -B tests && make -B all && tools\pe_patch.exe ... && make dist` + payload sync. SHA-256: `wrp81.dll=D8C727CE1ACC946F54FF4E2119B5CBB13F48DD22BFE9D3A0C705BD69E7319168`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10aw`; payload log cleared. Summary SHA256 `3CB24BDD72E69144A758D6A93C01BA448B2CB2CF5BE1AD22950395B1E96DE64D`: RUN_COMPLETE=1 LAUNCH_PID=5004 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `692B1FD03A183EBC9D0552D7CCA284D349178CABDF90374C37D5E8E558717FCF` (765 lines, pid 5004 only). Capture SHA256 `08ECFD732DF6ADB310990BCBF69EAB4D66FF1289BD68F0EBD59759A67A6F21FF`.
+- **Evidence:** guard-tripwire armed (dr0+guard threads=13 self=1 guard=1). 64/64 guard logs consumed, all inRange=0 (offsets 0x3B514/0x3B51B then 0x3B380..0x3B5EF walk). INRANGE_COUNT=0. No DR0-probe record, no veh crash capture.
+- **Interpretation:** tripwire+rearm walks the page instruction-by-instruction; out-of-range logging burns budget before reaching +0x3BBC0..+0x3BBD6.
+- **Next:** log only in-range hits (keep re-arm for all out-of-range without logging/budget consume); rerun one sandbox pass.

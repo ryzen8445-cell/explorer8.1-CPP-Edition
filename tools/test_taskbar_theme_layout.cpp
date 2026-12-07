@@ -71,6 +71,10 @@ using GuardTripwireFn = BOOL (WINAPI *)(unsigned long code, unsigned long long r
     unsigned long long pageBase, unsigned long long pageSize);
 using RearmGuardFn = BOOL (WINAPI *)(int isDr0Hit, long logs, long maxLogs);
 using TripwireLogFn = BOOL (WINAPI *)(int inRange, long logs, long maxLogs);
+using GuardTripwireFmtFn = int (WINAPI *)(unsigned long long rip, unsigned int off, int inRange,
+    long logs, unsigned long long rcxReg, unsigned long long raxReg, unsigned long long vptr,
+    int vptrReadable, unsigned long long rsiReg, unsigned long long r12Reg,
+    unsigned long long r13Reg, unsigned int r14d, char* out, unsigned int outCap);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -231,6 +235,11 @@ int main() {
     TripwireLogFn tripwireLog = nullptr;
     std::memcpy(&tripwireLog, &rawTripwireLog, sizeof(tripwireLog));
     Check(tripwireLog != nullptr, "tripwire-log-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawGuardFmt = GetProcAddress(dll, "Wrp81FormatTwinuiGuardTripwireHit");
+    GuardTripwireFmtFn guardFmt = nullptr;
+    std::memcpy(&guardFmt, &rawGuardFmt, sizeof(guardFmt));
+    Check(guardFmt != nullptr, "guard-tripwire-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
     TwinuiLoopBytesFn loopBytes = nullptr;
@@ -502,10 +511,36 @@ int main() {
     }
 
     if (tripwireLog != nullptr) {
-        Check(tripwireLog(1, 0, 8) == TRUE, "tripwire-log-in-range-under-budget");
-        Check(tripwireLog(1, 7, 8) == TRUE, "tripwire-log-last-slot");
-        Check(tripwireLog(1, 8, 8) == FALSE, "tripwire-log-over-budget");
-        Check(tripwireLog(0, 0, 8) == FALSE, "tripwire-log-out-of-range");
+        Check(tripwireLog(1, 0, 64) == TRUE, "tripwire-log-in-range-under-budget");
+        Check(tripwireLog(1, 63, 64) == TRUE, "tripwire-log-last-slot");
+        Check(tripwireLog(1, 64, 64) == FALSE, "tripwire-log-over-budget");
+        Check(tripwireLog(0, 0, 64) == TRUE, "tripwire-log-out-of-range-under-budget");
+        Check(tripwireLog(0, 63, 64) == TRUE, "tripwire-log-out-of-range-last-slot");
+        Check(tripwireLog(0, 64, 64) == FALSE, "tripwire-log-out-of-range-over-budget");
+    }
+
+    if (guardFmt != nullptr) {
+        char buf[640] = {};
+        const int n = guardFmt(0x00007FFD1234BBCF, 0x3BBCFu, 1, 2,
+            0x1111111111111111ull, 0x2222222222222222ull, 0x3333333333333333ull, 1,
+            0x4444444444444444ull, 0x5555555555555555ull, 0x6666666666666666ull, 0x26u,
+            buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: twinui-guard-tripwire rip=0x00007FFD1234BBCF off=0x0003BBCF inRange=1 logs=2 "
+            "rcx=0x1111111111111111 rax=0x2222222222222222 vptr=0x3333333333333333 vptrReadable=1 "
+            "rsi=0x4444444444444444 r12=0x5555555555555555 r13=0x6666666666666666 r14d=0x00000026";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "guard-tripwire-format-content");
+
+        char buf2[640] = {};
+        const int n2 = guardFmt(0x00007FFFD647B514ull, 0x3B514u, 0, 7,
+            0xAAAAAAAAAAAAAAAAull, 0xBBBBBBBBBBBBBBBBull, 0x0ull, 1,
+            0xCCCCCCCCCCCCCCCCull, 0xDDDDDDDDDDDDDDDDull, 0xEEEEEEEEEEEEEEEEull, 0x11u,
+            buf2, (unsigned)sizeof(buf2));
+        const char* expected2 =
+            "wrp81: twinui-guard-tripwire rip=0x00007FFFD647B514 off=0x0003B514 inRange=0 logs=7 "
+            "rcx=0xAAAAAAAAAAAAAAAA rax=0xBBBBBBBBBBBBBBBB vptr=0x0000000000000000 vptrReadable=1 "
+            "rsi=0xCCCCCCCCCCCCCCCC r12=0xDDDDDDDDDDDDDDDD r13=0xEEEEEEEEEEEEEEEE r14d=0x00000011";
+        Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "guard-tripwire-format-out-of-range-content");
     }
 
     if (loopBytes != nullptr) {

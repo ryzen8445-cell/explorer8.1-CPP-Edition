@@ -4639,9 +4639,39 @@ extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldRearmGuard(int isDr0Hit, long l
 }
 
 extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldLogTripwire(int inRange, long logs, long maxLogs) {
-    if (!inRange) return FALSE;
+    (void)inRange; // log any target-page guard hit (in or out of range) under bounded cap
     if (logs >= maxLogs) return FALSE;
     return TRUE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiGuardTripwireHit(
+    unsigned long long rip,
+    unsigned int off,
+    int inRange,
+    long logs,
+    unsigned long long rcxReg,
+    unsigned long long raxReg,
+    unsigned long long vptr,
+    int vptrReadable,
+    unsigned long long rsiReg,
+    unsigned long long r12Reg,
+    unsigned long long r13Reg,
+    unsigned int r14d,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-guard-tripwire rip=0x%016llX off=0x%08X inRange=%d logs=%ld "
+        "rcx=0x%016llX rax=0x%016llX vptr=0x%016llX vptrReadable=%d "
+        "rsi=0x%016llX r12=0x%016llX r13=0x%016llX r14d=0x%08X",
+        rip, off, inRange ? 1 : 0, logs,
+        rcxReg, raxReg, vptr, vptrReadable ? 1 : 0, rsiReg, r12Reg, r13Reg, r14d);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
 }
 
 extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeEx(
@@ -4811,6 +4841,7 @@ static void Wrp81LogCrashExceptionPointers(const char* source, _EXCEPTION_POINTE
 }
 
 static LONG g_twinuiLoopProbeLogs = 0;
+static LONG g_twinuiGuardTripwireLogs = 0;
 static uintptr_t g_twinuiLoopProbeTarget = 0; // base+0x3BBCC anchor (also used to compute base)
 static uintptr_t g_twinuiLoopProbePageBase = 0;
 static LONG g_twinuiLoopProbeNeedRearmGuard = 0;
@@ -4888,8 +4919,34 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                     const uintptr_t base = target - 0x3BBCCu;
                     const unsigned int off = (rip >= base) ? static_cast<unsigned int>(rip - base) : 0xFFFFFFFFu;
                     const BOOL inRange = Wrp81TwinuiLoopProbeOffsetInRange(off);
-                    if (Wrp81TwinuiLoopProbeShouldLogTripwire(inRange ? 1 : 0, g_twinuiLoopProbeLogs, 8) == TRUE) {
-                        Wrp81TwinuiLoopProbeLog(info, off);
+                    const LONG logIndex = g_twinuiGuardTripwireLogs;
+                    if (Wrp81TwinuiLoopProbeShouldLogTripwire(inRange ? 1 : 0, logIndex, 64) == TRUE) {
+                        InterlockedIncrement(&g_twinuiGuardTripwireLogs);
+                        const unsigned long long rcxReg = static_cast<unsigned long long>(info->ContextRecord->Rcx);
+                        unsigned long long vptr = 0;
+                        int readable = 0;
+                        if (rcxReg != 0) {
+                            SIZE_T got = 0;
+                            if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(rcxReg)),
+                                    &vptr, sizeof(vptr), &got) && got == sizeof(vptr)) {
+                                readable = 1;
+                            }
+                        }
+                        char line[480] = {};
+                        const int m = Wrp81FormatTwinuiGuardTripwireHit(
+                            static_cast<unsigned long long>(rip), off, inRange ? 1 : 0, static_cast<long>(logIndex),
+                            rcxReg, static_cast<unsigned long long>(info->ContextRecord->Rax),
+                            vptr, readable,
+                            static_cast<unsigned long long>(info->ContextRecord->Rsi),
+                            static_cast<unsigned long long>(info->ContextRecord->R12),
+                            static_cast<unsigned long long>(info->ContextRecord->R13),
+                            static_cast<unsigned int>(info->ContextRecord->R14),
+                            line, static_cast<unsigned int>(sizeof(line)));
+                        if (m > 0) {
+                            char outLine[520] = {};
+                            std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+                            Wrp81LogMessage(outLine);
+                        }
                     }
                     // Arm DR0 on this (new) thread, single-step once, then re-arm guard.
                     info->ContextRecord->Dr0 = static_cast<DWORD64>(target);
