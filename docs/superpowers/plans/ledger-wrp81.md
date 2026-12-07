@@ -554,3 +554,10 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10az`; payload log cleared. Summary SHA256 `B49AF42A1EEFE1C8A0D24B76CB499784EB1CF6AD2602F06027235346977B290F`: RUN_COMPLETE=1 LAUNCH_PID=5068 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=151696. Log SHA256 `FCE2AED4433DCD574B72410D3D2439532ABAE6E80553A353CCD3F896A391C0C1` (541 lines, pid 5068 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
 - **Evidence:** armed (dr0+guard threads=14 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. No crash, no DR0-probe, no veh crash capture.
 - **Interpretation:** inconclusive for +0x3BBCF capture (crash did not reproduce this pass).
+
+## 242 - 2026-12-07 - Disassembly + crash/no-crash comparison (read-only)
+
+- **Preflight:** `main` @ `a7b7369...`; lockstep ECFF8274 / 28423A41 / 03C6D5D5. No source/test/def edits.
+- **Disassembly (system32 twinui.pcshell.dll 10.0.19041.7844, objdump):** loop at +0x3BBC0 iterates r13+0x120..+0x128; per element: `mov (%rsi),%rcx` / `mov (%rcx),%rax` (vptr) / `mov 0x120(%rax),%rax` (slot 0x24, WER fault offset +0x3BBCF) / CFG icall / cmp eax,r14d. Crash means vptr [rcx] invalid for +0x120 read.
+- **Comparison:** crashed 10av/10aw/10ax (EXIT 0x5BB, WER=2, logs 703-765, probes 8/64/4 inRange=0). No-crash 10ay/10az (TARGET_EXITED=0, WER=0, logs 541, probes 4 inRange=0). Same 0x3B514/0x3B51B guard hits; no-crash runs smaller logs => likely data/timing-dependent bad element, not missing code path.
+- **Recommendation:** one more Sandbox pass on current ECFF8274 build (no code change) to catch intermittent crash with all-thread DR0+inRange capture.

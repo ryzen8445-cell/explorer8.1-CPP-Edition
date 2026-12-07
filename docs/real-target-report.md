@@ -15270,3 +15270,33 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Interpretation
 - No twinui crash observed (`TARGET_EXITED=0`, `WER_FILE_COUNT=0`), so all-thread DR0 snapshot capture could not be exercised for +0x3BBCF. Probe armed and sample-cap behaved as intended. Result inconclusive for the crash-capture hypothesis (same as 10ay).
+
+## 10ba. Disassembly of twinui.pcshell.dll +0x3BBA0..+0x3BBF5 and crash/no-crash comparison (2026-12-07, read-only)
+
+### Preflight (read-only)
+- `main` @ `a7b7369239fd811918fe4efaf08a30ecba63f5e5`. Lockstep verified: `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, `explorer=28423A417...`, `settingsyncpolicy.dll=03C6D5D5...` (root/dist/sandbox\payload). Sandbox count 0. No source/test/def edits.
+
+### Disassembly (local C:\Windows\System32\twinui.pcshell.dll, 10.0.19041.7844, objdump)
+- `+0x3BBAF: mov 0x120(%r13),%rsi`  ; begin iterator
+- `+0x3BBB6: mov 0x128(%r13),%r12`  ; end iterator
+- `+0x3BBC0: cmp %r12,%rsi` / `je 0x18003bcd7` ; loop end
+- `+0x3BBC9: mov (%rsi),%rcx`        ; rcx = *rsi (element/object pointer)
+- `+0x3BBCC: mov (%rcx),%rax`        ; rax = vptr
+- `+0x3BBCF: mov 0x120(%rax),%rax`   ; rax = vtable slot +0x120 (method 0x24)  **<-- WER fault offset**
+- `+0x3BBD6: call *0x508424(%rip)`   ; CFG indirect call (__guard_dispatch_icall_fptr)
+- `+0x3BBDC: nop` / `cmp %r14d,%eax` / `je 0x18003bcb6` / `add $0x8,%rsi` / `jmp 0x3BBC0`
+
+Interpretation: loop over array at [r13+0x120, r13+0x128) of 8-byte pointers; for each object calls vtable slot +0x120 and compares result to r14d. Crash at +0x3BBCF means rax (vptr loaded from [rcx]) was invalid for a +0x120 read. Root signal needed: rcx (object ptr) and [rcx] (vptr) at that iteration. WER reported 0xc0000409 P9=7 (FAST_FAIL_FATAL_APP_EXIT) at offset 0x3BBCF - unusual for a plain mov (would normally be AV); offset still identifies this instruction/site.
+
+### Crash vs no-crash comparison (actual runs)
+- 10av (crash): LAUNCH_PID=4984 EXIT=0x000005BB WER=2 LOG_COPY_BYTES=186476 log_lines=709 probes=8 inrange=0. Armed dr0+guard threads=14.
+- 10aw (crash): LAUNCH_PID=5004 EXIT=0x000005BB WER=2 LOG_COPY_BYTES=202152 log_lines=765 probes=64 inrange=0 (page-walk reached 0x3B5FC, still before target). Armed threads=13.
+- 10ax (crash): LAUNCH_PID=4952 EXIT=0x000005BB WER=2 LOG_COPY_BYTES=185355 log_lines=703 probes=4 inrange=0. Armed threads=14.
+- 10ay (no-crash): LAUNCH_PID=4948 TARGET_EXITED=0 WER=0 LOG_COPY_BYTES=148572 log_lines=541 probes=4 inrange=0. Armed threads=13.
+- 10az (no-crash): LAUNCH_PID=5068 TARGET_EXITED=0 WER=0 LOG_COPY_BYTES=151696 log_lines=541 probes=4 inrange=0. Armed threads=14.
+
+Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code path touched). Differences: no-crash runs have smaller logs (541 vs 703-765) and no WER/exit - suggests the bad-element/list-state condition was not present that run (data/timing dependent), not that the loop never executed.
+
+### Recommendation
+- Do **one more Sandbox pass on current `12a5627` / `ECFF8274...`** (no code change). Probe now arms DR0 on all threads at guard hit and reserves main budget for inRange=1; this should capture rcx/rax/vptr/rsi/r12/r13/r14d if the +0x3BBCF in-range hit is reached. Two consecutive no-crash runs is plausible intermittent behavior; no probe/hook adjustment needed before retry.
+- If it crashes without inRange capture again, next adjustment: also log/handle the case where guard-hit DR0 arm races by re-arming guard on a short timer? (not possible here) or by arming DR0 on thread creation via loader notification - but keep it minimal.
