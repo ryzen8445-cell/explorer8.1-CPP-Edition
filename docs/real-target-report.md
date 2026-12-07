@@ -15244,3 +15244,29 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Interpretation
 - No crash observed in this pass (`TARGET_EXITED=0`, `WER_FILE_COUNT=0`), so no in-range capture expected. Probe armed and out-of-range sampling behaved as designed. The all-thread DR0 snapshot-on-guard-hit change is unproven by this run (no crash). Needs a rerun to confirm it catches the +0x3BBCF crashing thread.
+
+## 10az. Sandbox rerun on 12a5627 (all-thread DR0 snapshot) - no crash observed (2026-12-07, Sandbox)
+
+### Goal / constraints
+- One authorized Sandbox pass on unchanged `12a5627` (`wrp81.dll=ECFF8274...`) to reproduce twinui crash and test all-thread DR0 snapshot capture. No source/test/def edits.
+
+### Preflight
+- `main` @ `12a5627123bcba5910ee244a4e27ad0f4ae47319`.
+- Lockstep verified (root/dist/sandbox\payload identical): `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10az`; stale payload log cleared.
+- Summary SHA256 `B49AF42A1EEFE1C8A0D24B76CB499784EB1CF6AD2602F06027235346977B290F` (9639 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=5068`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=151696`.
+- Log SHA256 `FCE2AED4433DCD574B72410D3D2439532ABAE6E80553A353CCD3F896A391C0C1` (151696 bytes, 541 lines, pid 5068 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Captured target-page guard hits
+- `[pid=5068 tid=4116] wrp81: twinui-loop-probe armed (dr0+guard) threads=14 self=1 guard=1`
+- 4/4 out-of-range sample logs only (cap respected), all inRange=0:
+  - `rip=0x00007FFFD64CB514 off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD6AE05E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+  - `rip=0x00007FFFD64CB51B off=0x0003B51B inRange=0 logs=1 rcx=0x00007FFFD6AE05E0 rax=0x00007FFFD6AE21F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+  - `rip=0x00007FFFD64CB514 off=0x0003B514 inRange=0 logs=2 rcx=0x00007FFFD69D4170 rax=0x00007FFFD651F630 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+  - `rip=0x00007FFFD64CB51B off=0x0003B51B inRange=0 logs=3 rcx=0x00007FFFD69D4170 rax=0x00007FFFD6AE21F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+- `INRANGE_COUNT=0`. No `twinui-loop off=` DR0 record. No `wrp81: veh code=` crash-context line. No `sp-probe` correlation.
+
+### Interpretation
+- No twinui crash observed (`TARGET_EXITED=0`, `WER_FILE_COUNT=0`), so all-thread DR0 snapshot capture could not be exercised for +0x3BBCF. Probe armed and sample-cap behaved as intended. Result inconclusive for the crash-capture hypothesis (same as 10ay).

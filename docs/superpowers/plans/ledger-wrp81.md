@@ -547,3 +547,10 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10ay`; payload log cleared. Summary SHA256 `E54D9BED3D68229E9014102EE5EF50F7A6C02870472CE8BA7D75EDF8E382A594`: RUN_COMPLETE=1 LAUNCH_PID=4948 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=148572. Log SHA256 `DBB1059523D9345E470212851117959CD83BB7D3319E2A025C590A34F900E137` (541 lines, pid 4948 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
 - **Evidence:** armed (dr0+guard threads=13 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. No crash observed.
 - **Next:** rerun one sandbox pass (authorized) to see if all-thread DR0 arming captures in-range +0x3BBCF.
+
+## 241 - 2026-12-07 - 10az rerun on 12a5627; no crash observed
+
+- **Preflight:** `main` @ `12a5627123bcba5910ee244a4e27ad0f4ae47319`; lockstep `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`; Sandbox count 0. No code changes.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10az`; payload log cleared. Summary SHA256 `B49AF42A1EEFE1C8A0D24B76CB499784EB1CF6AD2602F06027235346977B290F`: RUN_COMPLETE=1 LAUNCH_PID=5068 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=151696. Log SHA256 `FCE2AED4433DCD574B72410D3D2439532ABAE6E80553A353CCD3F896A391C0C1` (541 lines, pid 5068 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
+- **Evidence:** armed (dr0+guard threads=14 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. No crash, no DR0-probe, no veh crash capture.
+- **Interpretation:** inconclusive for +0x3BBCF capture (crash did not reproduce this pass).
