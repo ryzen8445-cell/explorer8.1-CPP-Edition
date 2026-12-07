@@ -3804,6 +3804,713 @@ extern "C" long WINAPI Hooked_DCompositionOrdinal1017(void* device,
     return hr;
 }
 
+// ---- Taskbar theme/layout uxtheme + user32 log-and-forward probes ---------
+// Logs theme class, iPartId, iStateId, iPropId, HRESULT and returned SIZE /
+// COLORREF for explorer.exe's uxtheme calls, and class/window/rect/result for
+// its SetWindowPos / MoveWindow calls (Start button, SysPager and
+// TrayClockWClass among them). Every hook forwards to the real function and
+// returns its exact result; nothing is changed yet.
+
+using HTHEME = HANDLE;
+struct Wrp81Margins {
+    int cxLeftWidth;
+    int cxRightWidth;
+    int dyTopHeight;
+    int dyBottomHeight;
+};
+struct Wrp81Dtopts;
+
+static const int kWrp81ThemeClassMax = 32;
+struct Wrp81ThemeClassEntry {
+    HTHEME hTheme;
+    wchar_t className[128];
+};
+static Wrp81ThemeClassEntry g_wrp81ThemeClassMap[kWrp81ThemeClassMax] = {};
+static CRITICAL_SECTION g_wrp81ThemeClassLock = {};
+static LONG g_wrp81ThemeClassLockInit = 0;
+
+static void Wrp81ThemeClassLockInit() noexcept {
+    if (InterlockedCompareExchange(&g_wrp81ThemeClassLockInit, 1, 0) != 0) {
+        return;
+    }
+    InitializeCriticalSection(&g_wrp81ThemeClassLock);
+}
+
+static void Wrp81ThemeClassRecord(HTHEME hTheme, LPCWSTR classList) noexcept {
+    if (hTheme == nullptr || classList == nullptr) {
+        return;
+    }
+    Wrp81ThemeClassLockInit();
+    EnterCriticalSection(&g_wrp81ThemeClassLock);
+    int replace = -1;
+    for (int i = 0; i < kWrp81ThemeClassMax; ++i) {
+        if (g_wrp81ThemeClassMap[i].hTheme == hTheme) {
+            replace = i;
+            break;
+        }
+        if (g_wrp81ThemeClassMap[i].hTheme == nullptr && replace < 0) {
+            replace = i;
+        }
+    }
+    if (replace >= 0) {
+        g_wrp81ThemeClassMap[replace].hTheme = hTheme;
+        std::wcsncpy(g_wrp81ThemeClassMap[replace].className, classList, 127);
+        g_wrp81ThemeClassMap[replace].className[127] = L'\0';
+    }
+    LeaveCriticalSection(&g_wrp81ThemeClassLock);
+}
+
+static void Wrp81ThemeClassForget(HTHEME hTheme) noexcept {
+    if (hTheme == nullptr) {
+        return;
+    }
+    Wrp81ThemeClassLockInit();
+    EnterCriticalSection(&g_wrp81ThemeClassLock);
+    for (int i = 0; i < kWrp81ThemeClassMax; ++i) {
+        if (g_wrp81ThemeClassMap[i].hTheme == hTheme) {
+            g_wrp81ThemeClassMap[i].hTheme = nullptr;
+            g_wrp81ThemeClassMap[i].className[0] = L'\0';
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_wrp81ThemeClassLock);
+}
+
+static bool Wrp81ThemeClassLookup(HTHEME hTheme, wchar_t* out,
+    int outChars) noexcept {
+    out[0] = L'\0';
+    if (hTheme == nullptr || outChars <= 0) {
+        return false;
+    }
+    Wrp81ThemeClassLockInit();
+    EnterCriticalSection(&g_wrp81ThemeClassLock);
+    bool found = false;
+    for (int i = 0; i < kWrp81ThemeClassMax; ++i) {
+        if (g_wrp81ThemeClassMap[i].hTheme == hTheme &&
+            g_wrp81ThemeClassMap[i].className[0] != L'\0') {
+            std::wcsncpy(out, g_wrp81ThemeClassMap[i].className,
+                static_cast<size_t>(outChars - 1));
+            out[outChars - 1] = L'\0';
+            found = true;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_wrp81ThemeClassLock);
+    return found;
+}
+
+using OpenThemeDataFn = HTHEME (WINAPI *)(HWND, LPCWSTR);
+using OpenThemeDataExFn = HTHEME (WINAPI *)(HWND, LPCWSTR, DWORD);
+using GetThemePartSizeFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, LPCRECT,
+    int, SIZE*);
+using GetThemeMarginsFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, int,
+    LPCRECT, Wrp81Margins*);
+using GetThemeColorFn = COLORREF (WINAPI *)(HTHEME, int, int, int);
+using DrawThemeTextFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, LPCWSTR,
+    int, DWORD, DWORD, LPCRECT);
+using DrawThemeTextExFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, LPCWSTR,
+    int, DWORD, LPRECT, const Wrp81Dtopts*);
+using CloseThemeDataFn = VOID (WINAPI *)(HTHEME);
+using SetWindowPosFn = BOOL (WINAPI *)(HWND, HWND, int, int, int, int, UINT);
+using MoveWindowFn = BOOL (WINAPI *)(HWND, int, int, int, int, BOOL);
+
+static OpenThemeDataFn g_realOpenThemeData = nullptr;
+static OpenThemeDataExFn g_realOpenThemeDataEx = nullptr;
+static GetThemePartSizeFn g_realGetThemePartSize = nullptr;
+static GetThemeMarginsFn g_realGetThemeMargins = nullptr;
+static GetThemeColorFn g_realGetThemeColor = nullptr;
+static DrawThemeTextFn g_realDrawThemeText = nullptr;
+static DrawThemeTextExFn g_realDrawThemeTextEx = nullptr;
+static CloseThemeDataFn g_realCloseThemeData = nullptr;
+static SetWindowPosFn g_realSetWindowPos = nullptr;
+static MoveWindowFn g_realMoveWindow = nullptr;
+
+static HMODULE Wrp81UxthemeModule() noexcept {
+    HMODULE module = GetModuleHandleW(L"uxtheme.dll");
+    if (module == nullptr) {
+        module = LoadLibraryW(L"uxtheme.dll");
+    }
+    return module;
+}
+
+template<typename Fn>
+static Fn Wrp81ResolveUxtheme(Fn* slot, LPCSTR name) noexcept {
+    if (*slot != nullptr) {
+        return *slot;
+    }
+    HMODULE uxtheme = Wrp81UxthemeModule();
+    if (uxtheme == nullptr) {
+        return nullptr;
+    }
+    FARPROC proc = GetProcAddress(uxtheme, name);
+    if (proc != nullptr) {
+        Fn resolved = nullptr;
+        std::memcpy(&resolved, &proc, sizeof(resolved));
+        *slot = resolved;
+    }
+    return *slot;
+}
+
+static HTHEME WINAPI Hooked_OpenThemeData(HWND hwnd, LPCWSTR classList)
+    noexcept {
+    const DWORD entryError = GetLastError();
+    OpenThemeDataFn real = Wrp81ResolveUxtheme(&g_realOpenThemeData,
+        "OpenThemeData");
+    const HTHEME result = real != nullptr ? real(hwnd, classList) : nullptr;
+    const DWORD error = GetLastError();
+    Wrp81ThemeClassRecord(result, classList);
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    char narrowClass[256] = {0};
+    NarrowClassName(classList, narrowClass, sizeof(narrowClass));
+    char line[448] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme OpenThemeData class=%s hwnd=%p -> hTheme=%p caller=%s "
+        "err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hwnd),
+        reinterpret_cast<void*>(result), caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return result;
+}
+
+static HTHEME WINAPI Hooked_OpenThemeDataEx(HWND hwnd, LPCWSTR classList,
+    DWORD flags) noexcept {
+    const DWORD entryError = GetLastError();
+    OpenThemeDataExFn real = Wrp81ResolveUxtheme(&g_realOpenThemeDataEx,
+        "OpenThemeDataEx");
+    const HTHEME result = real != nullptr ? real(hwnd, classList, flags)
+        : nullptr;
+    const DWORD error = GetLastError();
+    Wrp81ThemeClassRecord(result, classList);
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    char narrowClass[256] = {0};
+    NarrowClassName(classList, narrowClass, sizeof(narrowClass));
+    char line[448] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme OpenThemeDataEx class=%s hwnd=%p flags=0x%08lX "
+        "-> hTheme=%p caller=%s err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hwnd),
+        static_cast<unsigned long>(flags),
+        reinterpret_cast<void*>(result), caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return result;
+}
+
+static HRESULT WINAPI Hooked_GetThemePartSize(HTHEME hTheme, HDC hdc,
+    int iPartId, int iStateId, LPCRECT prc, int eSize, SIZE* psz) noexcept {
+    const DWORD entryError = GetLastError();
+    GetThemePartSizeFn real = Wrp81ResolveUxtheme(&g_realGetThemePartSize,
+        "GetThemePartSize");
+    const HRESULT hr = real != nullptr
+        ? real(hTheme, hdc, iPartId, iStateId, prc, eSize, psz)
+        : E_FAIL;
+    const DWORD error = GetLastError();
+    wchar_t className[128] = {0};
+    if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
+        std::wcsncpy(className, L"(unknown)", 127);
+        className[127] = L'\0';
+    }
+    char narrowClass[256] = {0};
+    NarrowClassName(className, narrowClass, sizeof(narrowClass));
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    const int cx = psz != nullptr ? psz->cx : 0;
+    const int cy = psz != nullptr ? psz->cy : 0;
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemePartSize class=%s hTheme=%p hdc=%p iPartId=%d "
+        "iStateId=%d eSize=%d hr=0x%08lX size=(%d,%d) caller=%s err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hTheme),
+        reinterpret_cast<void*>(hdc), iPartId, iStateId, eSize,
+        static_cast<unsigned long>(hr), cx, cy, caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return hr;
+}
+
+static HRESULT WINAPI Hooked_GetThemeMargins(HTHEME hTheme, HDC hdc,
+    int iPartId, int iStateId, int iPropId, LPCRECT prc,
+    Wrp81Margins* margins) noexcept {
+    const DWORD entryError = GetLastError();
+    GetThemeMarginsFn real = Wrp81ResolveUxtheme(&g_realGetThemeMargins,
+        "GetThemeMargins");
+    const HRESULT hr = real != nullptr
+        ? real(hTheme, hdc, iPartId, iStateId, iPropId, prc, margins)
+        : E_FAIL;
+    const DWORD error = GetLastError();
+    wchar_t className[128] = {0};
+    if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
+        std::wcsncpy(className, L"(unknown)", 127);
+        className[127] = L'\0';
+    }
+    char narrowClass[256] = {0};
+    NarrowClassName(className, narrowClass, sizeof(narrowClass));
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    const int ml = margins != nullptr ? margins->cxLeftWidth : 0;
+    const int mr = margins != nullptr ? margins->cxRightWidth : 0;
+    const int mt = margins != nullptr ? margins->dyTopHeight : 0;
+    const int mb = margins != nullptr ? margins->dyBottomHeight : 0;
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemeMargins class=%s hTheme=%p hdc=%p iPartId=%d "
+        "iStateId=%d iPropId=%d hr=0x%08lX margins=(%d,%d,%d,%d) caller=%s "
+        "err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hTheme),
+        reinterpret_cast<void*>(hdc), iPartId, iStateId, iPropId,
+        static_cast<unsigned long>(hr), ml, mr, mt, mb, caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return hr;
+}
+
+static COLORREF WINAPI Hooked_GetThemeColor(HTHEME hTheme, int iPartId,
+    int iStateId, int iPropId) noexcept {
+    const DWORD entryError = GetLastError();
+    GetThemeColorFn real = Wrp81ResolveUxtheme(&g_realGetThemeColor,
+        "GetThemeColor");
+    const COLORREF color = real != nullptr
+        ? real(hTheme, iPartId, iStateId, iPropId) : CLR_INVALID;
+    const DWORD error = GetLastError();
+    wchar_t className[128] = {0};
+    if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
+        std::wcsncpy(className, L"(unknown)", 127);
+        className[127] = L'\0';
+    }
+    char narrowClass[256] = {0};
+    NarrowClassName(className, narrowClass, sizeof(narrowClass));
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme GetThemeColor class=%s hTheme=%p iPartId=%d iStateId=%d "
+        "iPropId=%d color=0x%08lX caller=%s err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hTheme), iPartId, iStateId,
+        iPropId, static_cast<unsigned long>(color), caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return color;
+}
+
+static HRESULT WINAPI Hooked_DrawThemeText(HTHEME hTheme, HDC hdc,
+    int iPartId, int iStateId, LPCWSTR text, int iCharCount, DWORD dwTextFlags,
+    DWORD dwTextFlags2, LPCRECT pRect) noexcept {
+    const DWORD entryError = GetLastError();
+    DrawThemeTextFn real = Wrp81ResolveUxtheme(&g_realDrawThemeText,
+        "DrawThemeText");
+    const HRESULT hr = real != nullptr
+        ? real(hTheme, hdc, iPartId, iStateId, text, iCharCount, dwTextFlags,
+            dwTextFlags2, pRect)
+        : E_FAIL;
+    const DWORD error = GetLastError();
+    wchar_t className[128] = {0};
+    if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
+        std::wcsncpy(className, L"(unknown)", 127);
+        className[127] = L'\0';
+    }
+    char narrowClass[256] = {0};
+    NarrowClassName(className, narrowClass, sizeof(narrowClass));
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    char narrowText[128] = {0};
+    if (text != nullptr && iCharCount > 0) {
+        const int copied = iCharCount < 127 ? iCharCount : 127;
+        WideCharToMultiByte(CP_UTF8, 0, text, copied, narrowText,
+            static_cast<int>(sizeof(narrowText)) - 1, nullptr, nullptr);
+        narrowText[sizeof(narrowText) - 1] = '\0';
+    }
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme DrawThemeText class=%s hTheme=%p hdc=%p iPartId=%d "
+        "iStateId=%d text=%.127s flags=0x%08lX hr=0x%08lX caller=%s "
+        "err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hTheme),
+        reinterpret_cast<void*>(hdc), iPartId, iStateId, narrowText,
+        static_cast<unsigned long>(dwTextFlags),
+        static_cast<unsigned long>(hr), caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return hr;
+}
+
+static HRESULT WINAPI Hooked_DrawThemeTextEx(HTHEME hTheme, HDC hdc,
+    int iPartId, int iStateId, LPCWSTR text, int iCharCount, DWORD dwFlags,
+    LPRECT pRect, const Wrp81Dtopts* pOptions) noexcept {
+    const DWORD entryError = GetLastError();
+    DrawThemeTextExFn real = Wrp81ResolveUxtheme(&g_realDrawThemeTextEx,
+        "DrawThemeTextEx");
+    const HRESULT hr = real != nullptr
+        ? real(hTheme, hdc, iPartId, iStateId, text, iCharCount, dwFlags,
+            pRect, pOptions)
+        : E_FAIL;
+    const DWORD error = GetLastError();
+    wchar_t className[128] = {0};
+    if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
+        std::wcsncpy(className, L"(unknown)", 127);
+        className[127] = L'\0';
+    }
+    char narrowClass[256] = {0};
+    NarrowClassName(className, narrowClass, sizeof(narrowClass));
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme DrawThemeTextEx class=%s hTheme=%p hdc=%p iPartId=%d "
+        "iStateId=%d flags=0x%08lX options=%p hr=0x%08lX caller=%s "
+        "err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hTheme),
+        reinterpret_cast<void*>(hdc), iPartId, iStateId,
+        static_cast<unsigned long>(dwFlags),
+        reinterpret_cast<const void*>(pOptions),
+        static_cast<unsigned long>(hr), caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return hr;
+}
+
+static VOID WINAPI Hooked_CloseThemeData(HTHEME hTheme) noexcept {
+    const DWORD entryError = GetLastError();
+    CloseThemeDataFn real = Wrp81ResolveUxtheme(&g_realCloseThemeData,
+        "CloseThemeData");
+    if (real != nullptr) {
+        real(hTheme);
+    }
+    const DWORD error = GetLastError();
+    Wrp81ThemeClassForget(hTheme);
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    char line[256] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme CloseThemeData hTheme=%p caller=%s err=%lu\r\n",
+        reinterpret_cast<void*>(hTheme), caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+}
+
+static BOOL WINAPI Hooked_SetWindowPos(HWND hWnd, HWND hWndInsertAfter,
+    int X, int Y, int cx, int cy, UINT uFlags) noexcept {
+    const DWORD entryError = GetLastError();
+    SetWindowPosFn real = g_realSetWindowPos;
+    const BOOL result = real != nullptr
+        ? real(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags) : FALSE;
+    const DWORD error = GetLastError();
+    wchar_t wideClass[128] = {0};
+    const bool tracked = TrackedClassName(hWnd, wideClass,
+        ARRAYSIZE(wideClass));
+    char caller[160] = {0};
+    if (tracked) {
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+    }
+    char narrowClass[256] = {0};
+    NarrowClassName(wideClass[0] != L'\0' ? wideClass : L"", narrowClass,
+        sizeof(narrowClass));
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme SetWindowPos class=%s hwnd=%p rect=(%d,%d)-(%d,%d) "
+        "flags=0x%08lX -> %d caller=%s err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hWnd), X, Y, X + cx, Y + cy,
+        static_cast<unsigned long>(uFlags),
+        static_cast<int>(result), caller,
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_MoveWindow(HWND hWnd, int X, int Y, int nWidth,
+    int nHeight, BOOL bRepaint) noexcept {
+    const DWORD entryError = GetLastError();
+    MoveWindowFn real = g_realMoveWindow;
+    const BOOL result = real != nullptr
+        ? real(hWnd, X, Y, nWidth, nHeight, bRepaint) : FALSE;
+    const DWORD error = GetLastError();
+    wchar_t wideClass[128] = {0};
+    const bool tracked = TrackedClassName(hWnd, wideClass,
+        ARRAYSIZE(wideClass));
+    char caller[160] = {0};
+    if (tracked) {
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+    }
+    char narrowClass[256] = {0};
+    NarrowClassName(wideClass[0] != L'\0' ? wideClass : L"", narrowClass,
+        sizeof(narrowClass));
+    char line[512] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme MoveWindow class=%s hwnd=%p rect=(%d,%d)-(%d,%d) "
+        "repaint=%d -> %d caller=%s err=%lu\r\n",
+        narrowClass, reinterpret_cast<void*>(hWnd), X, Y, X + nWidth,
+        Y + nHeight, static_cast<int>(bRepaint), static_cast<int>(result),
+        caller, static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return result;
+}
+
+extern "C" size_t WINAPI Wrp81FormatThemePartSizeDiagnostic(
+    const wchar_t* cls, void* hTheme, int iPartId, int iStateId, int eSize,
+    long hr, int cx, int cy, unsigned long error,
+    char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme GetThemePartSize class=%ls hTheme=%p iPartId=%d "
+        "iStateId=%d eSize=%d hr=0x%08lX size=(%d,%d) err=%lu\r\n",
+        cls, hTheme, iPartId, iStateId, eSize,
+        static_cast<unsigned long>(hr), cx, cy,
+        static_cast<unsigned long>(error));
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" size_t WINAPI Wrp81FormatThemeMarginsDiagnostic(
+    const wchar_t* cls, void* hTheme, int iPartId, int iStateId, int iPropId,
+    long hr, int ml, int mr, int mt, int mb, unsigned long error,
+    char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme GetThemeMargins class=%ls hTheme=%p iPartId=%d "
+        "iStateId=%d iPropId=%d hr=0x%08lX margins=(%d,%d,%d,%d) err=%lu\r\n",
+        cls, hTheme, iPartId, iStateId, iPropId,
+        static_cast<unsigned long>(hr), ml, mr, mt, mb,
+        static_cast<unsigned long>(error));
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" size_t WINAPI Wrp81FormatThemeColorDiagnostic(
+    const wchar_t* cls, void* hTheme, int iPartId, int iStateId, int iPropId,
+    unsigned long color, char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme GetThemeColor class=%ls hTheme=%p iPartId=%d "
+        "iStateId=%d iPropId=%d color=0x%08lX\r\n",
+        cls, hTheme, iPartId, iStateId, iPropId, color);
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" size_t WINAPI Wrp81FormatDrawThemeTextDiagnostic(
+    const wchar_t* cls, void* hTheme, int iPartId, int iStateId,
+    const wchar_t* text, unsigned long flags, long hr,
+    char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme DrawThemeText class=%ls hTheme=%p iPartId=%d "
+        "iStateId=%d text=%.64ls flags=0x%08lX hr=0x%08lX\r\n",
+        cls, hTheme, iPartId, iStateId, text, flags,
+        static_cast<unsigned long>(hr));
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" size_t WINAPI Wrp81FormatDrawThemeTextExDiagnostic(
+    const wchar_t* cls, void* hTheme, int iPartId, int iStateId,
+    unsigned long flags, void* options, long hr,
+    char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme DrawThemeTextEx class=%ls hTheme=%p iPartId=%d "
+        "iStateId=%d flags=0x%08lX options=%p hr=0x%08lX\r\n",
+        cls, hTheme, iPartId, iStateId, flags, options,
+        static_cast<unsigned long>(hr));
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" size_t WINAPI Wrp81FormatOpenThemeDataDiagnostic(
+    const wchar_t* cls, void* hwnd, void* hTheme, unsigned long error,
+    char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme OpenThemeData class=%ls hwnd=%p -> hTheme=%p err=%lu\r\n",
+        cls, hwnd, hTheme, error);
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" size_t WINAPI Wrp81FormatSetWindowPosDiagnostic(
+    const wchar_t* cls, void* hwnd, int x, int y, int cx, int cy,
+    unsigned long flags, int result, unsigned long error,
+    char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme SetWindowPos class=%ls hwnd=%p rect=(%d,%d)-(%d,%d) "
+        "flags=0x%08lX -> %d err=%lu\r\n",
+        cls, hwnd, x, y, x + cx, y + cy, flags, result, error);
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" size_t WINAPI Wrp81FormatMoveWindowDiagnostic(
+    const wchar_t* cls, void* hwnd, int x, int y, int w, int h,
+    int repaint, int result, unsigned long error,
+    char* out, size_t outSize) noexcept {
+    if (cls == nullptr || out == nullptr || outSize == 0) {
+        return 0;
+    }
+    const int used = std::snprintf(out, outSize,
+        "wrp81: theme MoveWindow class=%ls hwnd=%p rect=(%d,%d)-(%d,%d) "
+        "repaint=%d -> %d err=%lu\r\n",
+        cls, hwnd, x, y, x + w, y + h, repaint, result, error);
+    if (used <= 0) {
+        return 0;
+    }
+    return static_cast<size_t>(used) < outSize
+        ? static_cast<size_t>(used) : outSize - 1;
+}
+
+extern "C" BOOL WINAPI Wrp81InstallThemeLayoutProbe(HMODULE module) noexcept {
+    static LONG state = 0;
+    // 0 untried, 1 installed, 2 in progress, 3 terminal failure
+    const LONG prior = InterlockedCompareExchange(&state, 2, 0);
+    if (prior != 0) {
+        return prior == 1;
+    }
+    if (module == nullptr) {
+        Wrp81LogMessage(
+            "wrp81: theme-layout-probe install FAILED (null module)\r\n");
+        InterlockedExchange(&state, 3);
+        return FALSE;
+    }
+
+    int ok = 0;
+    int total = 0;
+    void* prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "OpenThemeData", 0, false,
+            reinterpret_cast<void*>(&Hooked_OpenThemeData), &prev) && prev) {
+        ++ok; std::memcpy(&g_realOpenThemeData, &prev, sizeof(g_realOpenThemeData));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "OpenThemeDataEx", 0, false,
+            reinterpret_cast<void*>(&Hooked_OpenThemeDataEx), &prev) && prev) {
+        ++ok; std::memcpy(&g_realOpenThemeDataEx, &prev, sizeof(g_realOpenThemeDataEx));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "GetThemePartSize", 0, false,
+            reinterpret_cast<void*>(&Hooked_GetThemePartSize), &prev) && prev) {
+        ++ok; std::memcpy(&g_realGetThemePartSize, &prev, sizeof(g_realGetThemePartSize));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "GetThemeMargins", 0, false,
+            reinterpret_cast<void*>(&Hooked_GetThemeMargins), &prev) && prev) {
+        ++ok; std::memcpy(&g_realGetThemeMargins, &prev, sizeof(g_realGetThemeMargins));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "GetThemeColor", 0, false,
+            reinterpret_cast<void*>(&Hooked_GetThemeColor), &prev) && prev) {
+        ++ok; std::memcpy(&g_realGetThemeColor, &prev, sizeof(g_realGetThemeColor));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "DrawThemeText", 0, false,
+            reinterpret_cast<void*>(&Hooked_DrawThemeText), &prev) && prev) {
+        ++ok; std::memcpy(&g_realDrawThemeText, &prev, sizeof(g_realDrawThemeText));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "DrawThemeTextEx", 0, false,
+            reinterpret_cast<void*>(&Hooked_DrawThemeTextEx), &prev) && prev) {
+        ++ok; std::memcpy(&g_realDrawThemeTextEx, &prev, sizeof(g_realDrawThemeTextEx));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "uxtheme.dll", "CloseThemeData", 0, false,
+            reinterpret_cast<void*>(&Hooked_CloseThemeData), &prev) && prev) {
+        ++ok; std::memcpy(&g_realCloseThemeData, &prev, sizeof(g_realCloseThemeData));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "user32.dll", "SetWindowPos", 0, false,
+            reinterpret_cast<void*>(&Hooked_SetWindowPos), &prev) && prev) {
+        ++ok; std::memcpy(&g_realSetWindowPos, &prev, sizeof(g_realSetWindowPos));
+    }
+    ++total;
+    prev = nullptr;
+    if (PatchImport(module, "user32.dll", "MoveWindow", 0, false,
+            reinterpret_cast<void*>(&Hooked_MoveWindow), &prev) && prev) {
+        ++ok; std::memcpy(&g_realMoveWindow, &prev, sizeof(g_realMoveWindow));
+    }
+    ++total;
+
+    char line[200] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme-layout-probe installed %d/%d\r\n", ok, total);
+    Wrp81LogMessage(line);
+    Wrp81FlushLog();
+    const bool allPatched = ok == total;
+    InterlockedExchange(&state, allPatched ? 1 : 3);
+    return allPatched ? TRUE : FALSE;
+}
+
 extern "C" BOOL InstallWrp81Hooks() {
     static BOOL installed = FALSE;
     if (installed) {
@@ -4148,6 +4855,13 @@ extern "C" BOOL InstallWrp81Hooks() {
         "iat: thread probes CreateThread=%d PostQuitMessage=%d ExitThread=%d\r\n",
         threadPatched ? 1 : 0, quitPatched ? 1 : 0, exitPatched ? 1 : 0);
     Wrp81LogMessage(threadLine);
+
+    const BOOL themeLayoutPatched = Wrp81InstallThemeLayoutProbe(host);
+    char themeLine[160] = {0};
+    std::snprintf(themeLine, sizeof(themeLine),
+        "iat: theme-layout-probe %s\r\n",
+        themeLayoutPatched ? "installed" : "install FAILED");
+    Wrp81LogMessage(themeLine);
 
     if (!coCreatePatched) {
         Wrp81LogMessage("iat: CoCreateInstance slot not found\r\n");

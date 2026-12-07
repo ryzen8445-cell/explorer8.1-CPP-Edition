@@ -13,9 +13,14 @@ EXPORTS
 
     ; UxTheme named imports present in explorer.exe
     OpenThemeData              = uxtheme.OpenThemeData
+    OpenThemeDataEx            = uxtheme.OpenThemeDataEx
     CloseThemeData             = uxtheme.CloseThemeData
     DrawThemeBackground        = uxtheme.DrawThemeBackground
     GetThemeColor              = uxtheme.GetThemeColor
+    GetThemePartSize           = uxtheme.GetThemePartSize
+    GetThemeMargins            = uxtheme.GetThemeMargins
+    DrawThemeText              = uxtheme.DrawThemeText
+    DrawThemeTextEx            = uxtheme.DrawThemeTextEx
     DrawThemeParentBackground  = uxtheme.DrawThemeParentBackground
     IsThemeActive              = uxtheme.IsThemeActive
     IsAppThemed                = uxtheme.IsAppThemed
@@ -91,3 +96,12 @@ EXPORTS
     Wrp81BuildTwinui9C670SubcallNearStub
     Wrp81GetTwinui9C670SubcallProbeState
     Wrp81InstallTwinui9C670SubcallProbe
+    Wrp81InstallThemeLayoutProbe
+    Wrp81FormatThemePartSizeDiagnostic
+    Wrp81FormatThemeMarginsDiagnostic
+    Wrp81FormatThemeColorDiagnostic
+    Wrp81FormatDrawThemeTextDiagnostic
+    Wrp81FormatDrawThemeTextExDiagnostic
+    Wrp81FormatOpenThemeDataDiagnostic
+    Wrp81FormatSetWindowPosDiagnostic
+    Wrp81FormatMoveWindowDiagnostic

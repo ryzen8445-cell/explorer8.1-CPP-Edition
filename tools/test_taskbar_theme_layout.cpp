@@ -1,0 +1,191 @@
+#include <windows.h>
+
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+const wchar_t kDllPath[] =
+    L"C:\\Users\\Ryzen\\Desktop\\WIN81SHELL CPP EDITION\\wrp81.dll";
+
+int g_failures = 0;
+
+void Check(bool condition, const char* name, HRESULT hr = S_OK) {
+    if (condition) {
+        std::printf("PASS %s\n", name);
+        return;
+    }
+    std::printf("FAIL %s hr=0x%08lX\n", name, static_cast<unsigned long>(hr));
+    ++g_failures;
+}
+
+using ThemeInstallFn = BOOL (WINAPI *)(HMODULE);
+using FmtPartSize = size_t (WINAPI *)(const wchar_t*, void*, int, int, int,
+    long, int, int, unsigned long, char*, size_t);
+using FmtMargins = size_t (WINAPI *)(const wchar_t*, void*, int, int, int,
+    long, int, int, int, int, unsigned long, char*, size_t);
+using FmtColor = size_t (WINAPI *)(const wchar_t*, void*, int, int, int,
+    unsigned long, char*, size_t);
+using FmtDrawThemeText = size_t (WINAPI *)(const wchar_t*, void*, int, int,
+    const wchar_t*, unsigned long, long, char*, size_t);
+using FmtDrawThemeTextEx = size_t (WINAPI *)(const wchar_t*, void*, int, int,
+    unsigned long, void*, long, char*, size_t);
+using FmtOpenThemeData = size_t (WINAPI *)(const wchar_t*, void*, void*,
+    unsigned long, char*, size_t);
+using FmtSetWindowPos = size_t (WINAPI *)(const wchar_t*, void*, int, int,
+    int, int, unsigned long, int, unsigned long, char*, size_t);
+using FmtMoveWindow = size_t (WINAPI *)(const wchar_t*, void*, int, int, int,
+    int, int, int, unsigned long, char*, size_t);
+
+} // namespace
+
+int main() {
+    HMODULE dll = LoadLibraryW(kDllPath);
+    Check(dll != nullptr, "load-dll", HRESULT_FROM_WIN32(GetLastError()));
+    if (dll == nullptr) {
+        std::printf("RESULT failures=%d\n", g_failures);
+        return 1;
+    }
+
+    FARPROC rawThemeInstall = GetProcAddress(dll, "Wrp81InstallThemeLayoutProbe");
+    ThemeInstallFn themeInstall = nullptr;
+    std::memcpy(&themeInstall, &rawThemeInstall, sizeof(themeInstall));
+    Check(themeInstall != nullptr, "theme-layout-install-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtPartSize = GetProcAddress(dll, "Wrp81FormatThemePartSizeDiagnostic");
+    FmtPartSize fmtPartSize = nullptr;
+    std::memcpy(&fmtPartSize, &rawFmtPartSize, sizeof(fmtPartSize));
+    Check(fmtPartSize != nullptr, "fmt-part-size-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtMargins = GetProcAddress(dll, "Wrp81FormatThemeMarginsDiagnostic");
+    FmtMargins fmtMargins = nullptr;
+    std::memcpy(&fmtMargins, &rawFmtMargins, sizeof(fmtMargins));
+    Check(fmtMargins != nullptr, "fmt-margins-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtColor = GetProcAddress(dll, "Wrp81FormatThemeColorDiagnostic");
+    FmtColor fmtColor = nullptr;
+    std::memcpy(&fmtColor, &rawFmtColor, sizeof(fmtColor));
+    Check(fmtColor != nullptr, "fmt-color-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtDrawText = GetProcAddress(dll, "Wrp81FormatDrawThemeTextDiagnostic");
+    FmtDrawThemeText fmtDrawText = nullptr;
+    std::memcpy(&fmtDrawText, &rawFmtDrawText, sizeof(fmtDrawText));
+    Check(fmtDrawText != nullptr, "fmt-draw-theme-text-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtDrawTextEx = GetProcAddress(dll, "Wrp81FormatDrawThemeTextExDiagnostic");
+    FmtDrawThemeTextEx fmtDrawTextEx = nullptr;
+    std::memcpy(&fmtDrawTextEx, &rawFmtDrawTextEx, sizeof(fmtDrawTextEx));
+    Check(fmtDrawTextEx != nullptr, "fmt-draw-theme-text-ex-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtOpen = GetProcAddress(dll, "Wrp81FormatOpenThemeDataDiagnostic");
+    FmtOpenThemeData fmtOpen = nullptr;
+    std::memcpy(&fmtOpen, &rawFmtOpen, sizeof(fmtOpen));
+    Check(fmtOpen != nullptr, "fmt-open-theme-data-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtSetPos = GetProcAddress(dll, "Wrp81FormatSetWindowPosDiagnostic");
+    FmtSetWindowPos fmtSetPos = nullptr;
+    std::memcpy(&fmtSetPos, &rawFmtSetPos, sizeof(fmtSetPos));
+    Check(fmtSetPos != nullptr, "fmt-set-window-pos-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawFmtMove = GetProcAddress(dll, "Wrp81FormatMoveWindowDiagnostic");
+    FmtMoveWindow fmtMove = nullptr;
+    std::memcpy(&fmtMove, &rawFmtMove, sizeof(fmtMove));
+    Check(fmtMove != nullptr, "fmt-move-window-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    // Formatter content checks (pure; no hooked calls required).
+    char fmtBuf[512] = {0};
+    if (fmtPartSize != nullptr) {
+        const size_t used = fmtPartSize(L"TestClass", nullptr, 7, 3, 0,
+            0, 123, 456, 0, fmtBuf, sizeof(fmtBuf));
+        Check(used != 0 && std::strstr(fmtBuf, "class=TestClass") != nullptr &&
+                  std::strstr(fmtBuf, "iPartId=7") != nullptr &&
+                  std::strstr(fmtBuf, "iStateId=3") != nullptr &&
+                  std::strstr(fmtBuf, "hr=0x00000000") != nullptr &&
+                  std::strstr(fmtBuf, "size=(123,456)") != nullptr,
+            "fmt-part-size-content");
+    }
+    fmtBuf[0] = '\0';
+    if (fmtMargins != nullptr) {
+        const size_t used = fmtMargins(L"TestClass", nullptr, 4, 2, 42,
+            1, 1, 2, 3, 4, 0, fmtBuf, sizeof(fmtBuf));
+        Check(used != 0 && std::strstr(fmtBuf, "class=TestClass") != nullptr &&
+                  std::strstr(fmtBuf, "iPropId=42") != nullptr &&
+                  std::strstr(fmtBuf, "hr=0x00000001") != nullptr &&
+                  std::strstr(fmtBuf, "margins=(1,2,3,4)") != nullptr,
+            "fmt-margins-content");
+    }
+    fmtBuf[0] = '\0';
+    if (fmtColor != nullptr) {
+        const size_t used = fmtColor(L"TestClass", nullptr, 9, 1, 7,
+            0xFF0000UL, fmtBuf, sizeof(fmtBuf));
+        const bool ok = used != 0 && std::strstr(fmtBuf, "class=TestClass") != nullptr &&
+                  std::strstr(fmtBuf, "iPartId=9") != nullptr &&
+                  std::strstr(fmtBuf, "iPropId=7") != nullptr &&
+                  std::strstr(fmtBuf, "color=0x00FF0000") != nullptr;
+        if (!ok) std::printf("DBG color: %s\n", fmtBuf);
+        Check(ok, "fmt-color-content");
+    }
+    fmtBuf[0] = '\0';
+    if (fmtDrawText != nullptr) {
+        const size_t used = fmtDrawText(L"TestClass", nullptr, 2, 1,
+            L"Hello theme", 0x203UL, 0x80004005L, fmtBuf, sizeof(fmtBuf));
+        Check(used != 0 && std::strstr(fmtBuf, "class=TestClass") != nullptr &&
+                  std::strstr(fmtBuf, "iPartId=2") != nullptr &&
+                  std::strstr(fmtBuf, "iStateId=1") != nullptr &&
+                  std::strstr(fmtBuf, "text=Hello theme") != nullptr &&
+                  std::strstr(fmtBuf, "hr=0x80004005") != nullptr,
+            "fmt-draw-theme-text-content");
+    }
+    fmtBuf[0] = '\0';
+    if (fmtDrawTextEx != nullptr) {
+        const size_t used = fmtDrawTextEx(L"TestClass", nullptr, 3, 0,
+            0x8C24UL, nullptr, 0, fmtBuf, sizeof(fmtBuf));
+        Check(used != 0 && std::strstr(fmtBuf, "class=TestClass") != nullptr &&
+                  std::strstr(fmtBuf, "iPartId=3") != nullptr &&
+                  std::strstr(fmtBuf, "flags=0x00008C24") != nullptr &&
+                  std::strstr(fmtBuf, "hr=0x00000000") != nullptr,
+            "fmt-draw-theme-text-ex-content");
+    }
+    fmtBuf[0] = '\0';
+    if (fmtOpen != nullptr) {
+        const size_t used = fmtOpen(L"Button", reinterpret_cast<void*>(0x11),
+            reinterpret_cast<void*>(0x22), 5, fmtBuf, sizeof(fmtBuf));
+        Check(used != 0 && std::strstr(fmtBuf, "class=Button") != nullptr &&
+                  std::strstr(fmtBuf, "hTheme=0000000000000022") != nullptr &&
+                  std::strstr(fmtBuf, "err=5") != nullptr,
+            "fmt-open-theme-data-content");
+    }
+    fmtBuf[0] = '\0';
+    if (fmtSetPos != nullptr) {
+        const size_t used = fmtSetPos(L"SysPager", reinterpret_cast<void*>(0x31),
+            0, 0, 100, 50, 0x00000001UL, 1, 0, fmtBuf, sizeof(fmtBuf));
+        Check(used != 0 && std::strstr(fmtBuf, "class=SysPager") != nullptr &&
+                  std::strstr(fmtBuf, "rect=(0,0)-(100,50)") != nullptr &&
+                  std::strstr(fmtBuf, "flags=0x00000001") != nullptr &&
+                  std::strstr(fmtBuf, "-> 1") != nullptr,
+            "fmt-set-window-pos-content");
+    }
+    fmtBuf[0] = '\0';
+    if (fmtMove != nullptr) {
+        const size_t used = fmtMove(L"TrayClockWClass", reinterpret_cast<void*>(0x41),
+            1441, 735, 70, 38, 0, 1, 183, fmtBuf, sizeof(fmtBuf));
+        Check(used != 0 && std::strstr(fmtBuf, "class=TrayClockWClass") != nullptr &&
+                  std::strstr(fmtBuf, "rect=(1441,735)-(1511,773)") != nullptr &&
+                  std::strstr(fmtBuf, "repaint=0") != nullptr &&
+                  std::strstr(fmtBuf, "-> 1") != nullptr &&
+                  std::strstr(fmtBuf, "err=183") != nullptr,
+            "fmt-move-window-content");
+    }
+
+    std::printf("RESULT failures=%d\n", g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

@@ -14714,3 +14714,56 @@ DBG_SOURCE_COUNT=0
 STRICT_UTF8_real-target-report.md=OK
 STRICT_UTF8_ledger-wrp81.md=OK
 ```
+
+## 10ah. Uxtheme + taskbar-child layout diagnostics (2026-12-07, Sandbox)
+
+### Goal / constraints
+- Read-only static inspection of real 8.1 `explorer.exe` around `GetThemePartSize`/`GetThemeMargins`/`GetThemeColor`/`DrawThemeText*`, `Start`, `SysPager`, `TrayClockWClass`.
+- TDD RED->GREEN for log-and-forward probes only (no behavior change). No Windows/registry edits. One authorized Sandbox live pass.
+
+### Static inspection (exact commands / observed)
+- Command: `objdump -p explorer.exe | findstr /i "GetThemePartSize GetThemeMargins GetThemeColor DrawThemeText OpenThemeData CloseThemeData SetWindowPos MoveWindow"`
+  - Observed imports: `UxTheme.dll!OpenThemeData`, `GetThemeColor`, `GetThemeMargins`, `DrawThemeTextEx`, `DrawThemeText`, `GetThemePartSize`, `CloseThemeData`; `user32.dll!SetWindowPos`, `MoveWindow` (also `DeferWindowPos/BeginDeferWindowPos/EndDeferWindowPos`).
+- Command: `strings -t x explorer.exe | findstr /i "SysPager TrayClockWClass Shell_TrayWnd Button"`
+  - Observed `.rdata` strings: `SysPager` @ VA `0x140078208` (file `0x77608`), `TrayClockWClass` @ `0x140078410` (`0x77810`), `Shell_TrayWnd` @ `0x140075E18` (`0x75218`), `Button` @ `0x14007c820`.
+- Command: `objdump -d --start-address=0x14004b9d0 --stop-address=0x14004ba60 explorer.exe` (SysPager create site)
+  - Observed: `SysPager` class/name refs loaded at `0x14004ba01/0x14004ba08`, `CreateWindowExW` called at `0x14004ba2a` (style `0x56010001`, x/y/w/h=0 in setup path).
+- Command: `objdump -d --start-address=0x14004cdf0 --stop-address=0x14004ce70 explorer.exe` (TrayClockWClass create site)
+  - Observed: `TrayClockWClass` created at `0x14004ce25` with style `0x54000000`, x/y/w/h=0, parent `rsi`.
+- Command: `objdump -d --start-address=0x140039980 --stop-address=0x140039a40 explorer.exe` (clock/theme sizing FUN_140039980)
+  - Observed: opens `"Button"` theme (`OpenThemeData` @ `0x1400399ab`), calls `GetThemePartSize` @ `0x1400399ed` (part/state from call context; stores returned SIZE into object+`0x25c`), closes theme.
+- Command: `objdump -d --start-address=0x1400a6490 --stop-address=0x1400a6505 explorer.exe` (clock text draw)
+  - Observed: `DrawThemeTextEx` called at `0x1400a64d2` with draw flags `0x8C24`.
+
+### Code / TDD (log-and-forward only)
+- Added `tools/test_taskbar_theme_layout.cpp` (TDD): export-symbol + formatter-content checks for `Wrp81FormatTheme*` / `Wrp81FormatDrawThemeText*` / `Wrp81FormatOpenThemeDataDiagnostic` / `Wrp81FormatSetWindowPosDiagnostic` / `Wrp81FormatMoveWindowDiagnostic` and `Wrp81InstallThemeLayoutProbe` symbol. Initial version crashed silently (exit 1, no output) when calling install hooks in-process; rewritten to pure formatter/export-symbol checks (no hook install call). Final result: `RESULT failures=0` (18 PASS).
+- `src/dllmain.cpp`: added HTHEME->class-name map (critical-section guarded), log-and-forward hooks for `OpenThemeData`/`OpenThemeDataEx`/`CloseThemeData`/`GetThemePartSize`/`GetThemeMargins`/`GetThemeColor`/`DrawThemeText`/`DrawThemeTextEx` plus `SetWindowPos`/`MoveWindow` filtered to `Start`/`SysPager`/`TrayClockWClass`; `Wrp81InstallThemeLayoutProbe(HMODULE)` exported (idempotent) and also invoked from `InstallWrp81Hooks()` after thread probes (`iat: theme-layout-probe ...`).
+- `wrp81.def`: added missing uxtheme forwarders (`OpenThemeDataEx`, `GetThemePartSize`, `GetThemeMargins`, `DrawThemeText`, `DrawThemeTextEx`) and new probe/formatter exports.
+- `Makefile`: added `tools/test_taskbar_theme_layout.exe` to `tests`.
+
+### Build / patch / lockstep
+- Commands (w64devkit on PATH): `make -B tests` (pass, built targets incl. new test), `make -B all` (pass), `tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe` (`PATCH: ALL_OK`), `copy /Y wrp81.dll dist\wrp81.dll` + `copy /Y wrp81.dll sandbox\payload\wrp81.dll` + copies for `explorer_wrp.exe`/`settingsyncpolicy.dll` (manual copy after `make dist` succeeded; `make sandbox-payload` reported Error 1 copying `run_wrp81_sandbox.ps1` but payload binaries/script already present).
+- SHA-256 lockstep (root/dist/sandbox\payload identical): `wrp81.dll=746783436D8F447CE2E6CC1BF564A8238E96D632407444AD9C22FAA20084E42A`; `explorer_wrp.exe`/dist `explorer.exe`/sandbox `explorer.exe`=`28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- `sandbox\run_sandbox_with_cdb.ps1` not present; used `sandbox\wrp81_sandbox.wsb` (maps payload/output) which runs in-sandbox `run_wrp81_sandbox.ps1`. `.sandbox_run_once` was absent. Prior `sandbox\output` archived to `sandbox\output_archive_10t_manual` before run.
+- Command: PowerShell `Start-Process C:\Windows\System32\WindowsSandbox.exe -ArgumentList '"'$wsb'"'` (one launch), polled for `sandbox_summary.txt` `RUN_COMPLETE=1` (3 min timeout). Observed: `SANDBOX_COMPLETE=True`.
+- Summary (`sandbox_summary.txt`, SHA256=`D02DDB431A104A47E510392D9ADFA30A01F961BF9B1EC850A509D6718CF792EB`): `RUN_COMPLETE=1`, `LAUNCH_PID=4992`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `TRAY_OWNED_BY_TARGET=1` / `Shell_TrayWnd` found, WER BEX64 `twinui.pcshell.dll` `c0000409` (same class as 10s).
+- Log (`sandbox\output\wrp81.log`, SHA256=`E5146A4FB3B804D9398E64E61FA3BEF59FB54579840AA402FB42B94521F916EE`, 346106 bytes).
+
+### Probe evidence (from wrp81.log)
+- Install: `wrp81: theme-layout-probe installed 9/10` then `iat: theme-layout-probe install FAILED` (both logged; 9/10 IAT name patches succeeded, one failed). Observed logged kinds: OpenThemeData/GetThemePartSize/GetThemeMargins/SetWindowPos. Not observed in log: OpenThemeDataEx/DrawThemeText/DrawThemeTextEx/GetThemeColor/MoveWindow class-tagged lines.
+- `Start`: repeated `theme SetWindowPos class=Start ... rect=(0,0)-(0,40) flags=0x00000116 -> 1 caller= err=183` (width 0, height 40). No Start width>0 observed.
+- `SysPager`: only lifecycle/create evidence (`lifecycle CREATE class=SysPager ... style=0x56010001 ...`) and no `theme SetWindowPos/MoveWindow class=SysPager` line observed.
+- `TrayClockWClass`: register/show lifecycle evidence (`RegisterClassW class=TrayClockWClass`, `lifecycle SHOW class=TrayClockWClass ... visible=0`) and no `theme SetWindowPos/MoveWindow class=TrayClockWClass` line observed.
+- `Button` / clock sizing path: `OpenThemeData class=Button ... caller=explorer.exe+0x399B1` then `GetThemePartSize class=Button ... iPartId=1 iStateId=5 hr=0x00000000 size=(13,11)` / later `size=(16,16)` (non-zero). `OpenThemeData class=Clock` first returned `hTheme=0000000000000000 err=2147943568` then later succeeded.
+- `TaskBand2` margins: valid margins seen (e.g. part 1 margins=(3,3,0,0), part 5 margins=(10,10,4,4)); part 13 states 1-3 returned `hr=0x80070490` (E_ELEMENT_NOT_FOUND) with uninitialized margin values logged as-is (diagnostic evidence only).
+
+### Interpretation (evidence-limited)
+- Confirms `Start` is being positioned with width 0 (live SetWindowPos evidence), matching the reported symptom.
+- Does **not** show SysPager/TrayClockWClass being positioned via patched SetWindowPos/MoveWindow in this run; they appear created/shown but no layout move/pos probe line was captured. This is consistent with "missing layout pass / not measured" rather than a proven zero-size theme measurement, but absence of a probe line is not proof the API was never called (one IAT slot failed to patch; MoveWindow not observed at all).
+- Button/GetThemePartSize returned non-zero sizes in observed calls; no GetThemeColor/DrawThemeText/DrawThemeTextEx calls were observed in this run (may be due to crash timing or unpatched slot).
+- No fix claimed. Same twinui.pcshell.dll BEX64/c0000409 crash remains.
+
+### Files changed
+- `src/dllmain.cpp`, `wrp81.def`, `Makefile`, `tools/test_taskbar_theme_layout.cpp`, `docs/real-target-report.md`, `docs/superpowers/plans/ledger-wrp81.md`.
