@@ -15300,3 +15300,28 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 ### Recommendation
 - Do **one more Sandbox pass on current `12a5627` / `ECFF8274...`** (no code change). Probe now arms DR0 on all threads at guard hit and reserves main budget for inRange=1; this should capture rcx/rax/vptr/rsi/r12/r13/r14d if the +0x3BBCF in-range hit is reached. Two consecutive no-crash runs is plausible intermittent behavior; no probe/hook adjustment needed before retry.
 - If it crashes without inRange capture again, next adjustment: also log/handle the case where guard-hit DR0 arm races by re-arming guard on a short timer? (not possible here) or by arming DR0 on thread creation via loader notification - but keep it minimal.
+
+## 10bb. Sandbox rerun on 5a433ac (ECFF8274) - no crash observed (2026-12-07, Sandbox)
+
+### Goal / constraints
+- One authorized Sandbox pass on unchanged `5a433ac` (`wrp81.dll=ECFF8274...`) to capture inRange=1 / twinui-loop state. No source/test/def edits.
+
+### Preflight
+- `main` @ `5a433ac98704129b00f851790b3039d15ccdc330`. Lockstep verified (root/dist/sandbox\payload identical): `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10ba`; stale payload log cleared.
+- Summary SHA256 `321ABE3EF58AEDFD7BA27C79AF3DFDD8E0EF5BFCC59D1EC9F1ED669CE56913EA` (9638 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4972`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=148333`.
+- Log SHA256 `661BCC7269F87F14AEF7214F49D9773102245E934BB6DB722E377CC7CD338C96` (148333 bytes, 541 lines, pid 4972 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Captured target-page guard hits
+- `[pid=4972 tid=5044] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`
+- 4/4 out-of-range sample logs only (cap respected), all inRange=0:
+  - `rip=0x00007FFFD64CB514 off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD6AE05E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+  - `rip=0x00007FFFD64CB51B off=0x0003B51B inRange=0 logs=1 rcx=0x00007FFFD6AE05E0 rax=0x00007FFFD6AE21F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+  - `rip=0x00007FFFD64CB514 off=0x0003B514 inRange=0 logs=2 rcx=0x00007FFFD69D4170 rax=0x00007FFFD651F630 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+  - `rip=0x00007FFFD64CB51B off=0x0003B51B inRange=0 logs=3 rcx=0x00007FFFD69D4170 rax=0x00007FFFD6AE21F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD651FA00 r13=0x0000000000000001 r14d=0xD6490000`
+- `INRANGE_COUNT=0`. No `twinui-loop off=` DR0 record. No `wrp81: veh code=` crash-context line. No `sp-probe` correlation.
+
+### Interpretation
+- Third consecutive no-crash run (10ay/10az/10ba) after three crashes (10av/10aw/10ax). Crash remains intermittent/data-dependent; probe/cap behavior consistent. No in-range capture possible without crash reproduction.
