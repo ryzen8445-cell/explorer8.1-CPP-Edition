@@ -14861,3 +14861,29 @@ STRICT_UTF8_ledger-wrp81.md=OK
 
 ### Next
 - Highest-signal next RED->GREEN: broaden VEH to log any `0xc0000409`/`0xC0000005` (first N occurrences, all modules) including RIP module+offset and key registers/stack-return snapshot, so fast-fail raised from ntdll still captures context; then correlate captured return/module data to twinui.pcshell+0x3bbbcf.
+
+## 10al. Broadened VEH fast-fail capture (2026-12-07, Sandbox)
+
+### Goal / constraints
+- TDD RED->GREEN: broaden VEH capture to first N (4) `0xc0000409`/`0xC0000005` exceptions regardless of RIP module, logging RIP module+offset, rcx/rax/rsi/r12/r13/r14d/rsp and bounded stack words. One Sandbox pass only.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81VehShouldCaptureCrash` + `Wrp81FormatCrashVehContextEx` symbol/content tests in `tools/test_taskbar_theme_layout.cpp`. Against old DLL (`e29c4475...`): `FAIL veh-should-capture-symbol hr=0x8007007F`, `FAIL veh-format-ex-symbol hr=0x8007007F`, `RESULT failures=2` (33 existing PASS).
+- GREEN: implemented selector + generic formatter (module+offset/rsp/regs/stk[0..]) and updated `Wrp81TwinuiCrashVeh` to log first 4 matching exceptions regardless of RIP module (best-effort module resolve + ReadProcessMemory stack words), still `EXCEPTION_CONTINUE_SEARCH`. Exports added. Test: `RESULT failures=0` (38 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 lockstep (root/dist/sandbox\payload identical): `wrp81.dll=A9D50E6F03A4FD7A543E0D5EA8DDF124445A5057E8AE53786348DBB4A96EA07E`; `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10al`.
+- Summary SHA256 `85953DC666C364D2C577D8E0558C1C59FD7F823A16F0B21C4444989CF15FE9BA`: `RUN_COMPLETE=1`, `LAUNCH_PID=4952`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=1073515`. WER: BEX64 `explorer.exe` faulting `twinui.pcshell.dll` 10.0.19041.7844, exception `c0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `9FB4242D0E331AFFB49505900173926BAFAA44172A295EF21010554CE3EBD43E` (1073515 bytes). Capture SHA256 `23A69710F6485B85C438160BFC965544DFCA05BBF6762FCDDA81960D47EE63DF` (4705974 bytes).
+
+### Evidence
+- `[pid=4952 tid=4956] wrp81: veh twinui-crash installed` present.
+- No `wrp81: veh code=` crash-context line captured (log contains mixed old/new pid lines; searched all). Same 0xc0000409 BEX64 crash.
+- Interpretation: broadened selector/formatter is unit-tested but the 0xc0000409 fast-fail was not delivered to the VEH in this run (fast-fail may bypass user-mode VEH/continue path). No register/stack correlation captured.
+
+### Next
+- Highest-signal next RED->GREEN: capture fast-fail by hooking `KernelBase!RaiseFailFastException` / `NtRaiseHardError` path or by installing an unhandled-exception filter + WER-local dump capture hook (if feasible in sandbox) / or add a `RtlAddVectoredExceptionHandler`-independent probe via import patch on fail-fast entry; alternatively instrument the specific twinui function prologue (IAT/inline hook in twinui.pcshell.dll) to log rcx/rax/rsi/r12/r13/r14d before the +0x120 vtable call.

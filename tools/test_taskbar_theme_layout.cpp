@@ -47,6 +47,14 @@ using VehFormatFn = int (WINAPI *)(unsigned long code, unsigned long long rip,
     unsigned long long rsiReg, unsigned long long r12Reg, unsigned long long r13Reg,
     unsigned int r14d, char* out, unsigned int outCap);
 
+using VehShouldCaptureFn = BOOL (WINAPI *)(unsigned long code, unsigned int seenCount, unsigned int maxCount);
+using VehFormatExFn = int (WINAPI *)(unsigned long code, const char* moduleName,
+    unsigned long long moduleOffset, unsigned long long rip, unsigned long long rsp,
+    unsigned long long rcxReg, unsigned long long raxReg, unsigned long long rsiReg,
+    unsigned long long r12Reg, unsigned long long r13Reg, unsigned int r14d,
+    const unsigned long long* stackWords, unsigned int stackWordCount,
+    char* out, unsigned int outCap);
+
 } // namespace
 
 int main() {
@@ -137,6 +145,18 @@ int main() {
     VehFormatFn vehFmt = nullptr;
     std::memcpy(&vehFmt, &rawVehFmt, sizeof(vehFmt));
     Check(vehFmt != nullptr, "veh-crash-context-format-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawVehShould = GetProcAddress(dll, "Wrp81VehShouldCaptureCrash");
+    VehShouldCaptureFn vehShould = nullptr;
+    std::memcpy(&vehShould, &rawVehShould, sizeof(vehShould));
+    Check(vehShould != nullptr, "veh-should-capture-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawVehFmtEx = GetProcAddress(dll, "Wrp81FormatCrashVehContextEx");
+    VehFormatExFn vehFmtEx = nullptr;
+    std::memcpy(&vehFmtEx, &rawVehFmtEx, sizeof(vehFmtEx));
+    Check(vehFmtEx != nullptr, "veh-format-ex-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
 
     // Formatter content checks (pure; no hooked calls required).
@@ -293,6 +313,32 @@ int main() {
         const int n2 = vehFmt(0xC0000005ul, 0x1ull, 0x2ull, 3ull, 4ull, 5ull, 6ull, 7ull, 8u,
             small, (unsigned)sizeof(small));
         Check(n2 == -1, "veh-crash-context-format-truncates");
+    }
+
+    if (vehShould != nullptr) {
+        Check(vehShould(0xC0000409ul, 0, 4) == TRUE, "veh-should-capture-fastfail-first");
+        Check(vehShould(0xC0000005ul, 3, 4) == TRUE, "veh-should-capture-av-last-slot");
+        Check(vehShould(0xC0000005ul, 4, 4) == FALSE, "veh-should-capture-bounded");
+        Check(vehShould(0x80000003ul, 0, 4) == FALSE, "veh-should-capture-ignores-other-code");
+    }
+
+    if (vehFmtEx != nullptr) {
+        const unsigned long long stackWords[3] = {
+            0x00007FFFD687BBCFull, 0x00007FF612345678ull, 0x0000000000000001ull
+        };
+        char buf[1024] = {};
+        const int n = vehFmtEx(0xC0000409ul, "ntdll.dll", 0x1234ull,
+            0x00007FF900001234ull, 0x0000000000AA0000ull,
+            0x0000000001111111ull, 0x0000000002222222ull, 0x0000000003333333ull,
+            0x0000000004444444ull, 0x0000000005555555ull, 0x26u,
+            stackWords, 3u, buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: veh code=0xC0000409 mod=ntdll.dll+0x1234 rip=0x00007FF900001234 "
+            "rsp=0x0000000000AA0000 rcx=0x0000000001111111 rax=0x0000000002222222 "
+            "rsi=0x0000000003333333 r12=0x0000000004444444 r13=0x0000000005555555 "
+            "r14d=0x00000026 stk[0]=0x00007FFFD687BBCF stk[1]=0x00007FF612345678 "
+            "stk[2]=0x0000000000000001";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "veh-crash-context-format-ex-content");
     }
 
     std::printf("RESULT failures=%d\n", g_failures);

@@ -100,6 +100,8 @@ EXPORTS
     Wrp81ThemeLayoutProbeImportOptional
     Wrp81ApVisualSlot38ShouldShimStartWidth
     Wrp81FormatTwinuiCrashVehContext
+    Wrp81FormatCrashVehContextEx
+    Wrp81VehShouldCaptureCrash
     Wrp81InstallTwinuiCrashVeh
     Wrp81TaskBand2Part13ShimSize
     Wrp81TaskBand2Part13ShimMargins

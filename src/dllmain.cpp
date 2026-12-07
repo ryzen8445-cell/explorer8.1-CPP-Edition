@@ -4520,43 +4520,139 @@ extern "C" int WINAPI Wrp81FormatTwinuiCrashVehContext(
     return n;
 }
 
+extern "C" BOOL WINAPI Wrp81VehShouldCaptureCrash(
+    unsigned long code, unsigned int seenCount, unsigned int maxCount) {
+    if (seenCount >= maxCount) {
+        return FALSE;
+    }
+    return (code == 0xC0000409ul || code == 0xC0000005ul) ? TRUE : FALSE;
+}
+
+extern "C" int WINAPI Wrp81FormatCrashVehContextEx(
+    unsigned long code,
+    const char* moduleName,
+    unsigned long long moduleOffset,
+    unsigned long long rip,
+    unsigned long long rsp,
+    unsigned long long rcxReg,
+    unsigned long long raxReg,
+    unsigned long long rsiReg,
+    unsigned long long r12Reg,
+    unsigned long long r13Reg,
+    unsigned int r14d,
+    const unsigned long long* stackWords,
+    unsigned int stackWordCount,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) {
+        return -1;
+    }
+    out[0] = '\0';
+    if (moduleName == nullptr || moduleName[0] == '\0') {
+        moduleName = "<unknown>";
+    }
+    int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: veh code=0x%08lX mod=%s+0x%llX rip=0x%016llX rsp=0x%016llX "
+        "rcx=0x%016llX rax=0x%016llX rsi=0x%016llX r12=0x%016llX r13=0x%016llX r14d=0x%08X",
+        static_cast<unsigned long>(code),
+        moduleName,
+        static_cast<unsigned long long>(moduleOffset),
+        static_cast<unsigned long long>(rip),
+        static_cast<unsigned long long>(rsp),
+        static_cast<unsigned long long>(rcxReg),
+        static_cast<unsigned long long>(raxReg),
+        static_cast<unsigned long long>(rsiReg),
+        static_cast<unsigned long long>(r12Reg),
+        static_cast<unsigned long long>(r13Reg),
+        static_cast<unsigned int>(r14d));
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    const unsigned int maxWords = (stackWordCount > 6u) ? 6u : stackWordCount;
+    for (unsigned int i = 0; i < maxWords; ++i) {
+        const unsigned long long v = (stackWords != nullptr) ? stackWords[i] : 0ull;
+        const int m = std::snprintf(out + n, static_cast<size_t>(outCap - static_cast<unsigned int>(n)),
+            " stk[%u]=0x%016llX", i, v);
+        if (m < 0 || static_cast<unsigned int>(m) >= (outCap - static_cast<unsigned int>(n))) {
+            out[outCap - 1] = '\0';
+            return -1;
+        }
+        n += m;
+    }
+    return n;
+}
+
 static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
+    static LONG s_seen = 0;
     if (info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     const DWORD code = info->ExceptionRecord->ExceptionCode;
-    if (code != 0xC0000409u && code != 0xC0000005u) {
+    const LONG seen = InterlockedIncrement(&s_seen) - 1;
+    if (!Wrp81VehShouldCaptureCrash(static_cast<unsigned long>(code),
+            static_cast<unsigned int>(seen), 4u)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    HMODULE mod = GetModuleHandleW(L"twinui.pcshell.dll");
-    if (mod == nullptr) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    const auto base = reinterpret_cast<unsigned long long>(mod);
+
     const unsigned long long rip = static_cast<unsigned long long>(info->ContextRecord->Rip);
-    if (rip < base) {
-        return EXCEPTION_CONTINUE_SEARCH;
+    const unsigned long long rsp = static_cast<unsigned long long>(info->ContextRecord->Rsp);
+
+    // Resolve RIP module name/offset (best-effort).
+    char modName[128] = "<unknown>";
+    unsigned long long modOff = rip;
+    HMODULE mod = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(rip)), &mod) && mod != nullptr) {
+        char path[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameA(mod, path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            const char* base = path;
+            for (const char* p = path; *p; ++p) {
+                if (*p == '\\' || *p == '/') base = p + 1;
+            }
+            std::snprintf(modName, sizeof(modName), "%s", base);
+        }
+        const auto baseAddr = reinterpret_cast<unsigned long long>(mod);
+        if (rip >= baseAddr) modOff = rip - baseAddr;
     }
-    const unsigned long long off = rip - base;
-    // 10aj/10ai fault: twinui.pcshell.dll+0x3bbbcf in function 0x3ba70..0x3bd20.
-    if (off < 0x3BB80ull || off > 0x3BC40ull) {
-        return EXCEPTION_CONTINUE_SEARCH;
+
+    // Read bounded stack words (best-effort, safe via ReadProcessMemory).
+    unsigned long long stackWords[6] = {};
+    unsigned int stackCount = 0;
+    for (unsigned int i = 0; i < 6u; ++i) {
+        unsigned long long v = 0;
+        SIZE_T got = 0;
+        const auto addr = reinterpret_cast<LPCVOID>(
+            static_cast<uintptr_t>(rsp + (static_cast<unsigned long long>(i) * 8ull)));
+        if (ReadProcessMemory(GetCurrentProcess(), addr, &v, sizeof(v), &got) && got == sizeof(v)) {
+            stackWords[stackCount++] = v;
+        } else {
+            // stop on first unreadable word to keep it simple
+            break;
+        }
     }
-    char line[512] = {};
-    const int n = Wrp81FormatTwinuiCrashVehContext(
+
+    char line[1024] = {};
+    const int n = Wrp81FormatCrashVehContextEx(
         static_cast<unsigned long>(code),
+        modName,
+        modOff,
         rip,
-        off,
+        rsp,
         static_cast<unsigned long long>(info->ContextRecord->Rcx),
         static_cast<unsigned long long>(info->ContextRecord->Rax),
         static_cast<unsigned long long>(info->ContextRecord->Rsi),
         static_cast<unsigned long long>(info->ContextRecord->R12),
         static_cast<unsigned long long>(info->ContextRecord->R13),
         static_cast<unsigned int>(info->ContextRecord->R14),
+        stackWords,
+        stackCount,
         line,
         static_cast<unsigned int>(sizeof(line)));
     if (n > 0) {
-        char outLine[520] = {};
+        char outLine[1100] = {};
         std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
         Wrp81LogMessage(outLine);
     }
