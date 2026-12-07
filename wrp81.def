@@ -119,6 +119,7 @@ EXPORTS
     Wrp81TwinuiLoopArrayElementCount
     Wrp81FormatTwinuiLoopProbeSummary
     Wrp81TwinuiLoopArrayShouldSample
+    Wrp81TwinuiLoopArrayRangePlausible
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

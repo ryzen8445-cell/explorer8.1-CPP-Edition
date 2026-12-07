@@ -15536,3 +15536,36 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 
 ### Interpretation (evidence-bounded)
 - Crash site is inside a vtable-dispatched method (this=`r13`) scanning `this+0x120..+0x128` object-pointer vector and calling slot `+0x120`. The fault (`mov 0x120(%rax),%rax` with bad/unreadable vptr) means an element pointer or its vptr was invalid at crash time. Current telemetry shows sampled out-of-range guard hits with `r13=0x1`/unreadable bounds (not the in-range crash state); no in-range capture yet.
+
+## 10bj. Plausible [r13+0x120,+0x128) range predicate + vector/vptr inspection wiring (RED->GREEN) + sandbox pass (2026-12-07, Sandbox)
+
+### Preflight
+- Baseline `main` @ `dee8abb350e7cbb68fdcd52ae86fc0130895214d`. Lockstep before edits: `wrp81.dll=8E640C3DF97F748C7723D4CC1FFB016F4D15D4CC50B802B84DD6161DA955B766`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B` (root/dist/sandbox payload identical). Sandbox count 0.
+
+### RED -> GREEN
+- RED: added tests in `tools/test_taskbar_theme_layout.cpp` for `Wrp81TwinuiLoopArrayRangePlausible` (symbol + plausible readable/canonical/aligned/empty case, unreadable/misaligned/reversed/non-canonical/null-begin/too-large/null-out rejections). Targeted run: `FAIL twinui-loop-array-range-plausible-symbol hr=0x8007007F` (RESULT failures=1).
+- GREEN: implemented/exported `Wrp81TwinuiLoopArrayRangePlausible` in `src/dllmain.cpp`/`wrp81.def` (readable, canonical user-mode < 0x0000800000000000, non-null begin, 8-byte aligned begin/end, begin<=end, elems <= 4096). Wired `Wrp81LogTwinuiLoopArraySampleIfPopulated` to gate on plausible range + elems>0 before safe ReadProcessMemory element/vptr inspection (bounded cap 8, first 4 elems), preserving existing inRange capture (`off/rcx/rax/vptr/rsi/r12/r13/r14d`) and guard/rearm summaries.
+- Tests: targeted `tools/test_taskbar_theme_layout.exe` RESULT failures=0; `make -B tests` EXIT=0.
+
+### Build / lockstep
+- `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced payloads. Corrected a dist wrp81 copy mismatch and re-verified identical SHA-256:
+  - `wrp81.dll = 237E1BE7BC7A00BC638BDD2F359CA9E8B7F108AB65C73F83A1698D761D90E15A` (root/dist/sandbox\payload)
+  - `explorer_wrp.exe` / `dist\explorer.exe` / `sandbox\payload\explorer.exe` = `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10bi`; stale `sandbox\payload\wrp81.log` cleared.
+- Summary SHA256 `5512276DAFE0CCB5E7E370E2BF3874FCB3771B3646C61094410BBAD8685273DD` (9638 bytes): `RUN_AT=2026-12-07T22:33:41.3095384+00:00`, `RUN_COMPLETE=1`, `LAUNCH_PID=4968`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=151583`.
+- Log SHA256 `28480E0AEBD088FEE36E884399ACADB44ECB84612BF5A24E70749A72C52E986E` (151583 bytes, 545 lines, pid 4968 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Progression / probe / telemetry
+- Progression: `Shell_TrayWnd` + `ApplicationManager_DesktopShellWindow` present; `msg=0x0428` count 13, `msg=0xC028` count 5.
+- Armed: `[pid=4968 tid=5036] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`
+- Guard/summary (4 out-of-range samples; INRANGE_COUNT=0; ARRAY_COUNT=0):
+  - `guard-tripwire ... off=0x0003B514 inRange=0 logs=0 ... r13=0x0000000000000001 r14d=0xD64D0000`
+  - `twinui-loop-summary guardHits=1 outOfRange=1 rearms=0 inRangeLogs=0 r13=0x0000000000000001 begin=0x0000000000000000 end=0x0000000000000000 elems=-1 arrayReadable=0`
+  - (then logs=1/2/3 with rearms 1/2/3, same unreadable r13 array state)
+- No `twinui-loop off=` inRange record. No `twinui-loop-array` line (r13 not a readable/plausible populated vector in sampled context). No `wrp81: veh code=` crash-context. No `sp-probe` correlation.
+
+### Interpretation
+- New plausible-range predicate is in place and wired (GREEN). No crash reproduced; sampled hits remain the same out-of-range page neighbors (`0x3B514/0x3B51B`) with non-plausible r13 state, so inRange/plausible-populated-vector capture remains blocked on reproduction.

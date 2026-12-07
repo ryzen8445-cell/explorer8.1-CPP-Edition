@@ -92,6 +92,9 @@ using TwinuiLoopArraySampleFmtFn = int (WINAPI *)(unsigned long long r13,
     const unsigned long long* elemPtrs, const int* elemPtrReadable,
     const unsigned long long* vptrs, const int* vptrReadable,
     char* out, unsigned int outCap);
+
+using TwinuiLoopArrayRangePlausibleFn = BOOL (WINAPI *)(int beginReadable, int endReadable,
+    unsigned long long beginPtr, unsigned long long endPtr, long long* outElems);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -282,6 +285,11 @@ int main() {
     TwinuiLoopArrayShouldSampleFn arrayShouldSample = nullptr;
     std::memcpy(&arrayShouldSample, &rawArrayShouldSample, sizeof(arrayShouldSample));
     Check(arrayShouldSample != nullptr, "twinui-loop-array-should-sample-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawArrayRangePlausible = GetProcAddress(dll, "Wrp81TwinuiLoopArrayRangePlausible");
+    TwinuiLoopArrayRangePlausibleFn arrayRangePlausible = nullptr;
+    std::memcpy(&arrayRangePlausible, &rawArrayRangePlausible, sizeof(arrayRangePlausible));
+    Check(arrayRangePlausible != nullptr, "twinui-loop-array-range-plausible-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -673,6 +681,41 @@ int main() {
             "twinui-loop-array-should-sample-reversed");
         Check(arrayShouldSample(1, 1, 0x1000ull, 0x1018ull, nullptr) == FALSE,
             "twinui-loop-array-should-sample-null-out");
+    }
+
+    if (arrayRangePlausible != nullptr) {
+        long long elems = -99;
+        Check(arrayRangePlausible(1, 1, 0x0000020000001000ull, 0x0000020000001020ull, &elems) == TRUE && elems == 4,
+            "twinui-loop-array-range-plausible-basic");
+        elems = 77;
+        Check(arrayRangePlausible(1, 1, 0x0000020000001000ull, 0x0000020000001000ull, &elems) == TRUE && elems == 0,
+            "twinui-loop-array-range-plausible-empty");
+        elems = 77;
+        Check(arrayRangePlausible(0, 1, 0x1000ull, 0x1018ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-unreadable-begin");
+        elems = 77;
+        Check(arrayRangePlausible(1, 0, 0x1000ull, 0x1018ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-unreadable-end");
+        elems = 77;
+        Check(arrayRangePlausible(1, 1, 0x1001ull, 0x1018ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-misaligned-begin");
+        elems = 77;
+        Check(arrayRangePlausible(1, 1, 0x1000ull, 0x1019ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-misaligned-end");
+        elems = 77;
+        Check(arrayRangePlausible(1, 1, 0x1020ull, 0x1000ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-reversed");
+        elems = 77;
+        Check(arrayRangePlausible(1, 1, 0x0000800000000000ull, 0x0000800000000008ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-noncanonical");
+        elems = 77;
+        Check(arrayRangePlausible(1, 1, 0x0ull, 0x8ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-null-begin");
+        elems = 77;
+        Check(arrayRangePlausible(1, 1, 0x1000ull, 0x1000ull + (8ull * 5000ull), &elems) == FALSE && elems == -1,
+            "twinui-loop-array-range-plausible-too-large");
+        Check(arrayRangePlausible(1, 1, 0x1000ull, 0x1018ull, nullptr) == FALSE,
+            "twinui-loop-array-range-plausible-null-out");
     }
 
     if (arraySampleFmt != nullptr) {

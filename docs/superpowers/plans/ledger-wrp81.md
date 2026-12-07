@@ -627,3 +627,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Crash loop (0x3BBC0..0x3BBED):** iterates `[r13+0x120, r13+0x128)` pointers, loads vptr, calls slot +0x120 (CFG icall), compares eax to r14d; faulting instruction is `mov 0x120(%rax),%rax` at +0x3BBCF. Second similar loop at 0x3BDC0 calls slot +0x100 vs r15.
 - **Xrefs/callers:** no direct rel32 call/jmp into 0x3BA70..0x3BD60. VA64 ref at .data RVA 0xB6ADD8 inside vtable-like pointer table. RVA32 0x3BA70 appears in .data/.didat metadata tables (begin/end/unwind pairs incl. 0xCEED2C, 0xC1D45C, 0xC1D4E8) and RVA table at 0xB8B0C1.
 - **0x3B514/0x3B51B:** tiny RIP-relative pointer-return helper on same 4K page as target (explains out-of-range guard hits), not a caller.
+
+## 251 - 2026-12-07 - 10bj plausible [r13+0x120,+0x128) range predicate + sandbox (no crash)
+
+- **Baseline:** `main` @ `dee8abb...`; lockstep 8E640C3D / 28423A41 / 03C6D5D5; Sandbox count 0.
+- **RED:** tests for `Wrp81TwinuiLoopArrayRangePlausible` (plausible canonical/aligned/empty + rejection cases); targeted run on old DLL: FAIL symbol hr=0x8007007F.
+- **GREEN:** implemented/exported `Wrp81TwinuiLoopArrayRangePlausible` (readable, canonical user-mode < 0x800000000000, non-null begin, 8-byte aligned, begin<=end, elems<=4096). Wired `Wrp81LogTwinuiLoopArraySampleIfPopulated` to gate on plausible range + elems>0 before safe ReadProcessMemory elem/vptr inspection (cap 8, first 4). Existing inRange/guard/rearm capture preserved. Targeted failures=0; `make -B tests` EXIT=0.
+- **Build/lockstep:** `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` (PATCH ALL_OK); dist wrp81 copy corrected; hashes identical: `wrp81.dll=237E1BE7BC7A00BC638BDD2F359CA9E8B7F108AB65C73F83A1698D761D90E15A`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE, 10bj):** archived to `sandbox\output_archive_10bi`. Summary SHA256 `5512276DAFE0CCB5E7E370E2BF3874FCB3771B3646C61094410BBAD8685273DD` RUN_COMPLETE=1 LAUNCH_PID=4968 TARGET_EXITED=0 WER=0 LOG_COPY_BYTES=151583. Log SHA256 `28480E0AEBD088FEE36E884399ACADB44ECB84612BF5A24E70749A72C52E986E` (545 lines, pid 4968). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
+- **Evidence:** armed dr0+guard threads=13 self=1 guard=1. 4 out-of-range guard hits + 4 summaries (guardHits 1..4 outOfRange 1..4 rearms 0..3 inRangeLogs=0 r13=0x1 begin/end=0 elems=-1 arrayReadable=0). ARRAY_COUNT=0 INRANGE_COUNT=0. Tray/start progression present. No crash.
+- **Interpretation:** plausible-range gate active; sampled context non-plausible/unreadable, so no populated-vector line; inRange capture still blocked on intermittent reproduction.

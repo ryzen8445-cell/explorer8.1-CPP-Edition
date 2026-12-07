@@ -4742,6 +4742,22 @@ extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeSummary(
     return n;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopArrayRangePlausible(int beginReadable, int endReadable,
+    unsigned long long beginPtr, unsigned long long endPtr, long long* outElems) {
+    if (outElems) *outElems = -1;
+    if (outElems == nullptr) return FALSE;
+    if (beginReadable == 0 || endReadable == 0) { if (outElems) *outElems = -1; return FALSE; }
+    const unsigned long long userMax = 0x0000800000000000ull;
+    if (beginPtr == 0 || beginPtr >= userMax || endPtr >= userMax) return FALSE;
+    if ((beginPtr & 7ull) != 0 || (endPtr & 7ull) != 0) return FALSE;
+    if (endPtr < beginPtr) return FALSE;
+    const unsigned long long bytes = endPtr - beginPtr;
+    const long long elems = static_cast<long long>(bytes / 8ull);
+    if (elems < 0 || elems > 4096) return FALSE;
+    *outElems = elems;
+    return TRUE;
+}
+
 extern "C" BOOL WINAPI Wrp81TwinuiLoopArrayShouldSample(int beginReadable, int endReadable,
     unsigned long long beginPtr, unsigned long long endPtr, long long* outElems) {
     if (outElems) *outElems = -1;
@@ -4806,7 +4822,8 @@ static void Wrp81LogTwinuiLoopArraySampleIfPopulated(unsigned long long r13,
     unsigned long long beginPtr, unsigned long long endPtr, int beginReadable, int endReadable) noexcept {
     if (g_twinuiLoopArraySampleLogs >= 8) return;
     long long elems = -1;
-    if (Wrp81TwinuiLoopArrayShouldSample(beginReadable, endReadable, beginPtr, endPtr, &elems) != TRUE) return;
+    if (Wrp81TwinuiLoopArrayRangePlausible(beginReadable, endReadable, beginPtr, endPtr, &elems) != TRUE) return;
+    if (elems <= 0) return;
     const unsigned int want = (elems > 4) ? 4u : static_cast<unsigned int>(elems);
     unsigned long long elemPtrs[4] = {};
     int elemPtrReadableArr[4] = {};
