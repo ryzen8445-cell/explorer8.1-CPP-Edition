@@ -4742,6 +4742,106 @@ extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeSummary(
     return n;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopArrayShouldSample(int beginReadable, int endReadable,
+    unsigned long long beginPtr, unsigned long long endPtr, long long* outElems) {
+    if (outElems) *outElems = -1;
+    if (outElems == nullptr) return FALSE;
+    long long elems = -1;
+    const BOOL ok = Wrp81TwinuiLoopArrayElementCount(beginPtr, endPtr, beginReadable, endReadable, &elems);
+    *outElems = elems;
+    if (ok != TRUE) return FALSE;
+    if (elems <= 0) return FALSE;
+    return TRUE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiLoopArraySample(
+    unsigned long long r13,
+    unsigned long long beginPtr,
+    unsigned long long endPtr,
+    long long elems,
+    unsigned int sampleCount,
+    const unsigned long long* elemPtrs,
+    const int* elemPtrReadable,
+    const unsigned long long* vptrs,
+    const int* vptrReadable,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-loop-array r13=0x%016llX begin=0x%016llX end=0x%016llX elems=%lld n=%u",
+        r13, beginPtr, endPtr, static_cast<long long>(elems), static_cast<unsigned int>(sampleCount));
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    const unsigned int maxN = (sampleCount > 4u) ? 4u : sampleCount;
+    for (unsigned int i = 0; i < maxN; ++i) {
+        const int ptrOk = (elemPtrs != nullptr && elemPtrReadable != nullptr && elemPtrReadable[i] != 0);
+        const int vpOk = (vptrs != nullptr && vptrReadable != nullptr && vptrReadable[i] != 0);
+        char part[96] = {};
+        int m = 0;
+        if (!ptrOk) {
+            m = std::snprintf(part, sizeof(part), " [%u]=?:vptr=?", i);
+        } else if (!vpOk) {
+            m = std::snprintf(part, sizeof(part), " [%u]=0x%016llX:vptr=?", i, elemPtrs[i]);
+        } else {
+            m = std::snprintf(part, sizeof(part), " [%u]=0x%016llX:vptr=0x%016llX", i, elemPtrs[i], vptrs[i]);
+        }
+        if (m < 0) { out[outCap - 1] = '\0'; return -1; }
+        if (static_cast<unsigned int>(n) + static_cast<unsigned int>(m) >= outCap) {
+            out[outCap - 1] = '\0';
+            return -1;
+        }
+        std::memcpy(out + n, part, static_cast<size_t>(m));
+        n += m;
+        out[n] = '\0';
+    }
+    return n;
+}
+
+static LONG g_twinuiLoopArraySampleLogs = 0;
+
+static void Wrp81LogTwinuiLoopArraySampleIfPopulated(unsigned long long r13,
+    unsigned long long beginPtr, unsigned long long endPtr, int beginReadable, int endReadable) noexcept {
+    if (g_twinuiLoopArraySampleLogs >= 8) return;
+    long long elems = -1;
+    if (Wrp81TwinuiLoopArrayShouldSample(beginReadable, endReadable, beginPtr, endPtr, &elems) != TRUE) return;
+    const unsigned int want = (elems > 4) ? 4u : static_cast<unsigned int>(elems);
+    unsigned long long elemPtrs[4] = {};
+    int elemPtrReadableArr[4] = {};
+    unsigned long long vptrsArr[4] = {};
+    int vptrReadableArr[4] = {};
+    for (unsigned int i = 0; i < want; ++i) {
+        const unsigned long long slotAddr = beginPtr + (static_cast<unsigned long long>(i) * 8ull);
+        SIZE_T got = 0;
+        if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(slotAddr)),
+                &elemPtrs[i], sizeof(elemPtrs[i]), &got) && got == sizeof(elemPtrs[i])) {
+            elemPtrReadableArr[i] = 1;
+            unsigned long long vp = 0;
+            SIZE_T got2 = 0;
+            if (elemPtrs[i] != 0 && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(elemPtrs[i])),
+                    &vp, sizeof(vp), &got2) && got2 == sizeof(vp)) {
+                vptrsArr[i] = vp;
+                vptrReadableArr[i] = 1;
+            }
+        }
+    }
+    const LONG nlog = InterlockedIncrement(&g_twinuiLoopArraySampleLogs) - 1;
+    if (nlog >= 8) {
+        InterlockedDecrement(&g_twinuiLoopArraySampleLogs);
+        return;
+    }
+    char line[700] = {};
+    const int m = Wrp81FormatTwinuiLoopArraySample(r13, beginPtr, endPtr, elems, want,
+        elemPtrs, elemPtrReadableArr, vptrsArr, vptrReadableArr, line, static_cast<unsigned int>(sizeof(line)));
+    if (m > 0) {
+        char outLine[760] = {};
+        std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+        Wrp81LogMessage(outLine);
+    }
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeEx(
     unsigned int ripOff,
     unsigned long long rcxReg,
@@ -5001,6 +5101,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                             std::snprintf(sout, sizeof(sout), "%s\r\n", sline);
                             Wrp81LogMessage(sout);
                         }
+                        Wrp81LogTwinuiLoopArraySampleIfPopulated(r13, beginPtr, endPtr, beginReadable, endReadable);
                     }
                     // disarm DR0 for this thread to avoid infinite breakpoint loop
                     info->ContextRecord->Dr0 = 0;
@@ -5093,6 +5194,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                                 std::snprintf(sout, sizeof(sout), "%s\r\n", sline);
                                 Wrp81LogMessage(sout);
                             }
+                            Wrp81LogTwinuiLoopArraySampleIfPopulated(r13, beginPtr, endPtr, beginReadable, endReadable);
                         }
                     }
                     // Arm DR0 on this (faulting) thread, single-step once, then re-arm guard.

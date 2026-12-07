@@ -118,6 +118,8 @@ EXPORTS
     Wrp81FormatTwinuiGuardTripwireHit
     Wrp81TwinuiLoopArrayElementCount
     Wrp81FormatTwinuiLoopProbeSummary
+    Wrp81TwinuiLoopArrayShouldSample
+    Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe
     Wrp81InstallTwinuiCrashVeh

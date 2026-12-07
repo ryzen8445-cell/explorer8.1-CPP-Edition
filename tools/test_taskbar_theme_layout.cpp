@@ -83,6 +83,15 @@ using TwinuiLoopArrayCountFn = BOOL (WINAPI *)(unsigned long long beginPtr, unsi
 using TwinuiLoopSummaryFmtFn = int (WINAPI *)(long totalGuardHits, long totalOutOfRangeHits, long totalRearms,
     long inRangeLogs, unsigned long long r13, unsigned long long beginPtr, unsigned long long endPtr,
     int beginReadable, int endReadable, char* out, unsigned int outCap);
+
+using TwinuiLoopArrayShouldSampleFn = BOOL (WINAPI *)(int beginReadable, int endReadable,
+    unsigned long long beginPtr, unsigned long long endPtr, long long* outElems);
+using TwinuiLoopArraySampleFmtFn = int (WINAPI *)(unsigned long long r13,
+    unsigned long long beginPtr, unsigned long long endPtr, long long elems,
+    unsigned int sampleCount,
+    const unsigned long long* elemPtrs, const int* elemPtrReadable,
+    const unsigned long long* vptrs, const int* vptrReadable,
+    char* out, unsigned int outCap);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -268,6 +277,16 @@ int main() {
     TwinuiLoopSummaryFmtFn loopSummary = nullptr;
     std::memcpy(&loopSummary, &rawLoopSummary, sizeof(loopSummary));
     Check(loopSummary != nullptr, "twinui-loop-summary-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawArrayShouldSample = GetProcAddress(dll, "Wrp81TwinuiLoopArrayShouldSample");
+    TwinuiLoopArrayShouldSampleFn arrayShouldSample = nullptr;
+    std::memcpy(&arrayShouldSample, &rawArrayShouldSample, sizeof(arrayShouldSample));
+    Check(arrayShouldSample != nullptr, "twinui-loop-array-should-sample-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
+    TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
+    std::memcpy(&arraySampleFmt, &rawArraySampleFmt, sizeof(arraySampleFmt));
+    Check(arraySampleFmt != nullptr, "twinui-loop-array-sample-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawLoopBytes = GetProcAddress(dll, "Wrp81TwinuiLoopProbeExpectedBytes");
     TwinuiLoopBytesFn loopBytes = nullptr;
@@ -631,6 +650,48 @@ int main() {
             "wrp81: twinui-loop-summary guardHits=5 outOfRange=4 rearms=5 inRangeLogs=1 "
             "r13=0x00007FFFD651FA00 begin=0x0000000000000000 end=0x0000000000000000 elems=-1 arrayReadable=0";
         Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "twinui-loop-summary-format-unreadable");
+    }
+
+    if (arrayShouldSample != nullptr) {
+        long long elems = -99;
+        Check(arrayShouldSample(1, 1, 0x1000ull, 0x1018ull, &elems) == TRUE && elems == 3,
+            "twinui-loop-array-should-sample-basic");
+        elems = 77;
+        Check(arrayShouldSample(1, 1, 0x1000ull, 0x1000ull, &elems) == FALSE && elems == 0,
+            "twinui-loop-array-should-sample-empty");
+        elems = 77;
+        Check(arrayShouldSample(0, 1, 0x1000ull, 0x1018ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-should-sample-unreadable-begin");
+        elems = 77;
+        Check(arrayShouldSample(1, 0, 0x1000ull, 0x1018ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-should-sample-unreadable-end");
+        elems = 77;
+        Check(arrayShouldSample(1, 1, 0x1000ull, 0x1005ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-should-sample-misaligned");
+        elems = 77;
+        Check(arrayShouldSample(1, 1, 0x1020ull, 0x1000ull, &elems) == FALSE && elems == -1,
+            "twinui-loop-array-should-sample-reversed");
+        Check(arrayShouldSample(1, 1, 0x1000ull, 0x1018ull, nullptr) == FALSE,
+            "twinui-loop-array-should-sample-null-out");
+    }
+
+    if (arraySampleFmt != nullptr) {
+        const unsigned long long elemPtrs[3] = { 0x0000000000AA0001ull, 0x0000000000AA0002ull, 0x0000000000AA0003ull };
+        const int elemPtrReadable[3] = { 1, 0, 1 };
+        const unsigned long long vptrs[3] = { 0x00007FF712340000ull, 0x0ull, 0x00007FF712350000ull };
+        const int vptrReadable[3] = { 1, 0, 0 };
+        char buf[768] = {};
+        const int n = arraySampleFmt(0x00000000DEADBEEFull, 0x1000ull, 0x1018ull, 3,
+            3, elemPtrs, elemPtrReadable, vptrs, vptrReadable, buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: twinui-loop-array r13=0x00000000DEADBEEF begin=0x0000000000001000 end=0x0000000000001018 elems=3 n=3 "
+            "[0]=0x0000000000AA0001:vptr=0x00007FF712340000 "
+            "[1]=?:vptr=? "
+            "[2]=0x0000000000AA0003:vptr=?";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-array-sample-format-content");
+        char small[32] = {};
+        Check(arraySampleFmt(1,2,3,1,0,nullptr,nullptr,nullptr,nullptr,small,(unsigned)sizeof(small)) < 0,
+            "twinui-loop-array-sample-format-truncates");
     }
 
     if (loopBytes != nullptr) {

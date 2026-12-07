@@ -608,3 +608,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE, 10bg):** archived to `sandbox\output_archive_10bg`. Summary SHA256 `A0B11A447095421970F05F1E6311C73A6B2578C6205FAD863B8E584360062325`: RUN_COMPLETE=1 LAUNCH_PID=4984 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=151473. Log SHA256 `852C876FB94F2A59EAE7ACC213E13CB41A3D90CF0EAEC6CF0E98302AEC89E938` (548 lines, pid 4984). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
 - **Evidence:** armed dr0+guard threads=13 self=1 guard=1. 4 out-of-range guard hits + 4 summaries: guardHits 1..4 outOfRange 1..4 rearms 0..3 inRangeLogs=0 r13=0x1 begin/end=0 elems=-1 arrayReadable=0. Shell_TrayWnd + ApplicationManager_DesktopShellWindow; 0x0428=13 0xC028=5. No inRange/crash.
 - **Interpretation:** fixed runner window; crash intermittent. Telemetry working; inRange capture still blocked on reproduction.
+
+## 249 - 2026-12-07 - 10bh populated r13 array-sample telemetry RED->GREEN + sandbox (no crash)
+
+- **Baseline:** `main` @ `366d2bb...`; lockstep B0DE3B23 / 28423A41 / 03C6D5D5; Sandbox count 0.
+- **RED:** tests for `Wrp81TwinuiLoopArrayShouldSample` + `Wrp81FormatTwinuiLoopArraySample`; targeted run on old DLL: 2 symbol FAILs.
+- **GREEN:** implemented/exported both helpers + bounded array-sample logger (cap 8, reads first 4 elem ptrs/vptrs via ReadProcessMemory only when readable+elems>0). Wired into guard-hit and inRange/dr0 paths. `make -B tests` EXIT=0; targeted failures=0.
+- **Build/lockstep:** `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` (PATCH ALL_OK). Hashes identical: `wrp81.dll=8E640C3DF97F748C7723D4CC1FFB016F4D15D4CC50B802B84DD6161DA955B766`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE, 10bh):** archived to `sandbox\output_archive_10bh`. Summary SHA256 `D8BD68C7F027D9DD02811271FC32C1E426D040F1140FC39F7B7C5529A39B356F` RUN_COMPLETE=1 LAUNCH_PID=4980 TARGET_EXITED=0 WER=0 LOG_COPY_BYTES=149239. Log SHA256 `F4EFE6B58A6E9165469906B335454890F2D30B3448D7BAD45BE222E2CE312B9C` (545 lines, pid 4980). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
+- **Evidence:** armed dr0+guard threads=13 self=1 guard=1. 4 out-of-range guard hits + 4 summaries (guardHits 1..4 outOfRange 1..4 rearms 0..3 inRangeLogs=0 r13=0x1 elems=-1 arrayReadable=0). ARRAY_COUNT=0 INRANGE_COUNT=0. Tray/start progression present. No crash.
+- **Interpretation:** safe rejection on unreadable r13 array; no populated-array/inRange capture without crash reproduction.
