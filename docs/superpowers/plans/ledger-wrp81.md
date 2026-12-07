@@ -454,3 +454,10 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Evidence:** probe armed (`twinui-loop-probe armed (page-guard)`, pid 4940 tid 5008); no `twinui-loop rcx=` lines. Crash was self-inflicted: VirtualProtect used full region size, guarding unrelated twinui code pages; VEH fell through on non-target guarded page -> unhandled STATUS_GUARD_PAGE_VIOLATION.
 - **Post-sandbox fix (no rerun):** changed to 0x1000-byte single-page guard; rebuilt/synced fixed `wrp81.dll=50B5FDA3DE7103542F8C63B479E1BC94F5CA9AA980DAE6326D53254A421172F5`.
 - **Next:** one sandbox pass with fixed build to collect probe records; consider DR0 HWBP if page single-step is too slow.
+
+## 230 - 2026-12-07 - Fixed single-page PAGE_GUARD probe sandbox attempt (0xC0000142 init fail)
+
+- **Preflight:** HEAD c46d79b, sandbox count 0. Lockstep confirmed: `wrp81.dll=50B5FDA3DE7103542F8C63B479E1BC94F5CA9AA980DAE6326D53254A421172F5` (fixed single-page guard), explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10ao`. Summary SHA256 `9E3055C7BD07EC765741B68AA468E646D709C427289E1630D0571BFACACBEE94`: RUN_COMPLETE=1 LAUNCH_PID=4980 TARGET_EXITED=1 EXIT_CODE=0xC0000142, no WER. Log SHA256 `4894828E822310722786EEE4B8D85178A4AA2C2A646853F09E796C3607032BDD` shows only 3 pid=4980 lines (attached/VEH installed/InitCommonControlsEx ok=1) then no further output; log interleaved with old pid lines. Capture SHA256 `A410A72784DB0816DAB4B20A0250CF0753E613E7E7DD551749236843A438ECA2`.
+- **Result:** no probe armed, no twinui-loop records; early DLL/init failure (0xC0000142) before probe point.
+- **Next:** diagnose 0xC0000142 (payload/import/DllMain path) then rerun fixed single-page probe.

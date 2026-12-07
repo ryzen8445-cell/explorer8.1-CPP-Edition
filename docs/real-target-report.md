@@ -14947,3 +14947,21 @@ STRICT_UTF8_ledger-wrp81.md=OK
 
 ### Next
 - Highest-signal next RED->GREEN: rerun one sandbox pass with fixed single-page PAGE_GUARD build (`50B5FDA3...`) to capture `twinui-loop rcx=/vptr=` lines and correlate with `sp-probe` vtable/component records; if page-wide single-step overhead is too high, switch to hardware breakpoint (DR0) on target thread(s).
+
+## 10ao. Fixed single-page PAGE_GUARD probe sandbox attempt (2026-12-07, Sandbox)
+
+### Goal / constraints
+- One Sandbox pass only with fixed single-page PAGE_GUARD build (`wrp81.dll=50B5FDA3DE7103542F8C63B479E1BC94F5CA9AA980DAE6326D53254A421172F5`, lockstep with dist/sandbox\payload). No code changes.
+
+### Preflight
+- HEAD `c46d79b3e749e0f11203633af868976dff2dbcaf` (`main`), sandbox count 0. Lockstep confirmed: wrp81 `50B5FDA3...`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...` (root/dist/sandbox\payload identical).
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10ao`.
+- Summary SHA256 `9E3055C7BD07EC765741B68AA468E646D709C427289E1630D0571BFACACBEE94` (3280 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4980`, `TARGET_EXITED=1 EXIT_CODE=0xC0000142`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=1570004`. No WER BEX/APPCRASH lines in summary.
+- Log SHA256 `4894828E822310722786EEE4B8D85178A4AA2C2A646853F09E796C3607032BDD` (1570004 bytes): contains old pid lines (5016/4952/4972/4940) interleaved; only 3 pid=4980 lines (`attached`, `VEH installed handle=00000000010a0880`, `InitCommonControlsEx icc=0x0000C4FF ok=1 err=183`) then no further pid=4980 output. No `twinui-loop-probe armed` / no `twinui-loop rcx=` for pid 4980.
+- Capture SHA256 `A410A72784DB0816DAB4B20A0250CF0753E613E7E7DD551749236843A438ECA2` (4705974 bytes).
+
+### Interpretation
+- Pass did not reach twinui loop probe: target process exited early with `0xC0000142` (STATUS_DLL_INIT_FAILED) after wrp81 DLL init logged 3 lines. No probe evidence collected. Cause of init failure not determined from this run (log is sparse/interleaved with prior-run content).
+- Next: inspect why 0xC0000142 occurred (check sandbox DllMain/init path, confirm payload/imports), then rerun one sandbox pass with fixed single-page probe.
