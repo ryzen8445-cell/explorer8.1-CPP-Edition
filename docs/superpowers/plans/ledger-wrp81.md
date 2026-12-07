@@ -568,3 +568,11 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE):** archived to `sandbox\output_archive_10ba`; payload log cleared. Summary SHA256 `321ABE3EF58AEDFD7BA27C79AF3DFDD8E0EF5BFCC59D1EC9F1ED669CE56913EA`: RUN_COMPLETE=1 LAUNCH_PID=4972 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=148333. Log SHA256 `661BCC7269F87F14AEF7214F49D9773102245E934BB6DB722E377CC7CD338C96` (541 lines, pid 4972 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
 - **Evidence:** armed (dr0+guard threads=13 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. No crash, no DR0-probe, no veh crash capture.
 - **Interpretation:** 3rd consecutive no-crash run; intermittent. Needs crash reproduction for inRange capture.
+
+## 244 - 2026-12-07 - 10bc diff + sandbox rerun; no crash observed
+
+- **Preflight:** `main` @ `419e410...`; lockstep `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`; Sandbox count 0. No code changes.
+- **Diff (crash 10ax 703 lines vs no-crash 10az 541 lines):** same 0x3B514/0x3B51B guard hits; crash runs have more tray/start shell message traffic (apvisual/SendMessage 0x428/0x464/0x43A/0xC028, Shell_TrayWnd SetWindowPos) and end mid-flood; no-crash ends after twinui.dll load + ApplicationManager_DesktopShellWindow creation. Indicates startup-state/timing divergence.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10bb`; payload log cleared. Summary SHA256 `9AF179B1B64C855E6F5CEC9E39E595116C53F9A9FFAD8898343EE40B54280937`: RUN_COMPLETE=1 LAUNCH_PID=4972 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=148571. Log SHA256 `D696ECC3CF27D0617E471CBEC95AEB59C83DF134C1D521B0B37686BD068B084A` (541 lines, pid 4972 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
+- **Evidence:** armed (dr0+guard threads=13 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B), INRANGE_COUNT=0. No crash.
+- **Interpretation:** 4th consecutive no-crash run; intermittent/data-dependent.

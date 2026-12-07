@@ -15325,3 +15325,34 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 
 ### Interpretation
 - Third consecutive no-crash run (10ay/10az/10ba) after three crashes (10av/10aw/10ax). Crash remains intermittent/data-dependent; probe/cap behavior consistent. No in-range capture possible without crash reproduction.
+
+## 10bc. 541-line no-crash vs crash log diff + sandbox rerun (2026-12-07, Sandbox)
+
+### Goal / constraints
+- Diff 541-line no-crash logs vs ~700-line crash logs (sp-probe/shell init), then one authorized Sandbox pass on unchanged `419e410` (`ECFF8274...`). No source/test/def edits.
+
+### Preflight
+- `main` @ `419e4100edb4f860e4bd557c17da52d6b1961a3c`. Lockstep verified (root/dist/sandbox\payload identical): `wrp81.dll=ECFF827470A92E944DAEA4DFF8A36C17B99118474B9194BCDE068BC3959686A2`, `explorer=28423A417...`, `settingsyncpolicy.dll=03C6D5D5...`. Sandbox count 0.
+
+### Log diff (crash 10ax actual=archive_10ay, 703 lines vs no-crash 10az actual=archive_10ba, 541 lines)
+- Common: same probe arm and same 0x3B514/0x3B51B out-of-range guard hits (4 samples, inRange=0).
+- Crash-only/more: heavier tray/start shell traffic (extra apvisual QI/+0x38/+0x30, SetWindowPos Start/Clock/Button theme opens, SendMessageW 0x0428/0x0464/0x043A bursts, Shell_TrayWnd SetWindowPos, many DispatchMessageW 0xC028). Crash tail ends mid tray/start message flood.
+- No-crash tail differs: ends with twinui.dll loader notification + twinui vtable+0x38/9c670 probe install + `CreateWindowInBand ApplicationManager_DesktopShellWindow` (different progression/end state). No-crash logs are ~160 lines shorter overall.
+- Interpretation: runs diverge in shell startup progression/state; crash appears data/timing-dependent (bad element in r13+0x120 array at +0x3BBCF) rather than missing the probed code page.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10bb`; stale payload log cleared.
+- Summary SHA256 `9AF179B1B64C855E6F5CEC9E39E595116C53F9A9FFAD8898343EE40B54280937` (9760 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4972`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=148571`.
+- Log SHA256 `D696ECC3CF27D0617E471CBEC95AEB59C83DF134C1D521B0B37686BD068B084A` (148571 bytes, 541 lines, pid 4972 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Captured target-page guard hits
+- `[pid=4972 tid=5036] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`
+- 4/4 out-of-range sample logs only (cap respected), all inRange=0:
+  - `rip=0x00007FFFD651B514 off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD6B305E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD656FA00 r13=0x0000000000000001 r14d=0xD64E0000`
+  - `rip=0x00007FFFD651B51B off=0x0003B51B inRange=0 logs=1 rcx=0x00007FFFD6B305E0 rax=0x00007FFFD6B321F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD656FA00 r13=0x0000000000000001 r14d=0xD64E0000`
+  - `rip=0x00007FFFD651B514 off=0x0003B514 inRange=0 logs=2 rcx=0x00007FFFD6A24170 rax=0x00007FFFD656F630 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD656FA00 r13=0x0000000000000001 r14d=0xD64E0000`
+  - `rip=0x00007FFFD651B51B off=0x0003B51B inRange=0 logs=3 rcx=0x00007FFFD6A24170 rax=0x00007FFFD6B321F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD656FA00 r13=0x0000000000000001 r14d=0xD64E0000`
+- `INRANGE_COUNT=0`. No `twinui-loop off=` DR0 record. No `wrp81: veh code=` crash-context line. No `sp-probe` correlation.
+
+### Interpretation
+- 4th consecutive no-crash run (10ay/10az/10ba/10bc). Diff supports intermittent/data-dependent divergence in shell startup; probe remains armed but crash not reproduced.
