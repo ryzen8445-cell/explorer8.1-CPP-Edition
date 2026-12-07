@@ -618,3 +618,12 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Live Sandbox (ONE, 10bh):** archived to `sandbox\output_archive_10bh`. Summary SHA256 `D8BD68C7F027D9DD02811271FC32C1E426D040F1140FC39F7B7C5529A39B356F` RUN_COMPLETE=1 LAUNCH_PID=4980 TARGET_EXITED=0 WER=0 LOG_COPY_BYTES=149239. Log SHA256 `F4EFE6B58A6E9165469906B335454890F2D30B3448D7BAD45BE222E2CE312B9C` (545 lines, pid 4980). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
 - **Evidence:** armed dr0+guard threads=13 self=1 guard=1. 4 out-of-range guard hits + 4 summaries (guardHits 1..4 outOfRange 1..4 rearms 0..3 inRangeLogs=0 r13=0x1 elems=-1 arrayReadable=0). ARRAY_COUNT=0 INRANGE_COUNT=0. Tray/start progression present. No crash.
 - **Interpretation:** safe rejection on unreadable r13 array; no populated-array/inRange capture without crash reproduction.
+
+## 250 - 2026-12-07 - 10bi twinui+0x3BA70 bounds/r13 setup/xrefs (read-only)
+
+- **Preflight (no rebuild/sandbox):** `main` @ `eac58dc15a125b0d2f4a7190b17eb112662783bf`; dirty only with pre-existing unrelated deletions/untracked. Lockstep confirmed: `wrp81.dll=8E640C3DF97F748C7723D4CC1FFB016F4D15D4CC50B802B84DD6161DA955B766`, explorer `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, settingsyncpolicy `03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B` (root/dist/sandbox payload). Sandbox count 0.
+- **Target:** `C:\Windows\System32\twinui.pcshell.dll` (imagebase 0x180000000). objdump disassembly used for 0x3B4D0..0x3C020.
+- **Function bounds:** pdata begin `0x3BA70` end `0x3BFFC` unwind `0x5D7C3C` (size 0x58C). Prologue saves nonvolatiles, `r13=rcx(this)`, `r12=rdx(index)`, `r15=r8(arg3)`, `r14d=0` -> `[rsp+0xA8]`.
+- **Crash loop (0x3BBC0..0x3BBED):** iterates `[r13+0x120, r13+0x128)` pointers, loads vptr, calls slot +0x120 (CFG icall), compares eax to r14d; faulting instruction is `mov 0x120(%rax),%rax` at +0x3BBCF. Second similar loop at 0x3BDC0 calls slot +0x100 vs r15.
+- **Xrefs/callers:** no direct rel32 call/jmp into 0x3BA70..0x3BD60. VA64 ref at .data RVA 0xB6ADD8 inside vtable-like pointer table. RVA32 0x3BA70 appears in .data/.didat metadata tables (begin/end/unwind pairs incl. 0xCEED2C, 0xC1D45C, 0xC1D4E8) and RVA table at 0xB8B0C1.
+- **0x3B514/0x3B51B:** tiny RIP-relative pointer-return helper on same 4K page as target (explains out-of-range guard hits), not a caller.

@@ -15509,3 +15509,30 @@ Common: probe armed, same 0x3B514/0x3B51B out-of-range guard hits (same code pat
 
 ### Interpretation
 - New array-sample helper/formatter/export is in place (GREEN). No populated-array line emitted because sampled hits had unreadable/invalid r13 array bounds (`r13=0x1`, elems=-1) — expected safe rejection. No crash reproduced; inRange + populated-array capture remains blocked on reproduction.
+
+## 10bi. twinui.pcshell.dll+0x3BA70 function bounds / r13-r14d setup / xrefs (read-only, 2026-12-07)
+
+### Scope / preflight (no code/build/sandbox changes)
+- `main` @ `eac58dc15a125b0d2f4a7190b17eb112662783bf`, dirty only with pre-existing unrelated deletions/untracked files (no `src/`, `tools/`, `wrp81.def`, `sandbox/` changes).
+- Lockstep SHA-256 confirmed (root/dist/sandbox\payload identical): `wrp81.dll=8E640C3DF97F748C7723D4CC1FFB016F4D15D4CC50B802B84DD6161DA955B766`, `explorer_wrp.exe`/`dist\explorer.exe`/`sandbox\payload\explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+- Sandbox process count: `0` (no `WindowsSandbox/WindowsSandboxClient/vmwp`). No rebuild, no Sandbox launch.
+
+### Target binary
+- `C:\Windows\System32\twinui.pcshell.dll` (PE32+ x64, imagebase `0x180000000`, `.text` RVA `0x1000` size `0x4F7400`).
+- Disassembly command (w64devkit objdump): `objdump -d --start-address=0x18003ba70 --stop-address=0x18003c020 C:\Windows\System32\twinui.pcshell.dll` (and adjacent ranges for context).
+
+### Function containing crash loop RVA 0x3BBC0..0x3BBD6
+- **Pdata (.pdata) bounds:** begin `0x3BA70`, end `0x3BFFC`, unwind `0x5D7C3C` (one exact pdata entry; function size `0x58C`). Disassembly confirms prologue at `0x18003BA70` and int3 padding ending at `0x18003BFFF` / next function at `0x18003C010`.
+- **Prologue / arg setup (0x3BA70..):** saves `rbx,rsi,rdi,r12-r15`, `sub rsp,0x60`; `r15=r8 (arg3)`, `r12=rdx (arg2/index)`, `r13=rcx (arg1/this)`; `r14d=0` stored to `[rsp+0xA8]`; dispatches by `r12` (index/switch cases; jump-table data visible near `0x3BF9C..`).
+- **Crash-relevant loop (0x3BBC0..0x3BBED):** reloads `r14d=[rsp+0xA8]`; loads `rsi=[r13+0x120]` (cursor/begin), `r12=[r13+0x128]` (end) (overwriting saved arg2 in r12); loops while `rsi!=r12`: `rcx=[rsi]` (element), null-check, `rax=[rcx]` (vptr), `rax=[rax+0x120]` (**faulting load in 10be crash at +0x3BBCF**), CFG icall (`call *...#0x180544000`), compares `eax` to `r14d`; on match jumps to `0x18018AFD4`, else `rsi+=8` and continue. This is a linear scan of a pointer vector at `this+0x120..+0x128` calling vtable slot +0x120.
+- **Related second loop (0x3BDC0..0x3BE01):** same `[r13+0x120]/[r13+0x128]` range, calls slot `+0x100`, compares result to `r15` (arg3).
+- **Other `r13`/state uses:** lock object at `[r13+0x188]` (SRW/lock calls via IAT 0x542F28), compares `[r13+0x178]` to `r14d`, passes `[r13-0x50]` as `this` to helpers (`0x38FDC`, `0x26EE8`), reads `[r13+0x170]` etc. `r14d` is mutable state (initialized 0, stored at `rsp+0xA8`; loop reloads it).
+
+### Callers / xrefs / nearby tripwire context
+- **No direct rel32 `call`/`jmp` into RVA `0x3BA70..0x3BD60`** found by .text scan.
+- **.data vtable-like pointer table (va64):** `0x18003BA70` appears once at file off `0x523DD8` (RVA `0xB6ADD8`, `.data`) amid consecutive code pointers (`... 0x1800169A10, 0x18003BA70, 0x18001698C0 ...`), consistent with a vtable slot; no symbol name available.
+- **Metadata/data RVA refs (rva32 = 0x3BA70):** off `0x5440C1` (RVA `0xB8B0C1`, `.data`, table containing RVAs incl. 0x3BA70/0x3C010/...), off `0x5D645C` (RVA `0xC1D45C`, `.data`, contains begin/end pair `0003BFFC0003BA70` and unwind `0x5D7C3C` nearby), off `0x5D64E8` (RVA `0xC1D4E8`, `.data`, same begin/end pair), off `0x650D2C` (RVA `0xCEED2C`, `.didat`, begin/end pair `0003BFFC0003BA70` followed by `0x5D7C3C` / next entry `0x3C010...`).
+- **`+0x3B514`/`+0x3B51B` (logged guard tripwires):** not callers/helpers of 0x3BA70. RVA `0x3B514` is a tiny function `lea rax,[rip+0x616cdd] ; ret` (returns pointer to `.rdata` RVA `0x6521F8`); `0x3B51B` is its `ret`. Same 4K page (`0x3B000`) as target function, explaining the prior out-of-range guard hits.
+
+### Interpretation (evidence-bounded)
+- Crash site is inside a vtable-dispatched method (this=`r13`) scanning `this+0x120..+0x128` object-pointer vector and calling slot `+0x120`. The fault (`mov 0x120(%rax),%rax` with bad/unreadable vptr) means an element pointer or its vptr was invalid at crash time. Current telemetry shows sampled out-of-range guard hits with `r13=0x1`/unreadable bounds (not the in-range crash state); no in-range capture yet.
