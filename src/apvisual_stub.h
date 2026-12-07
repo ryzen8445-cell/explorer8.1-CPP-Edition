@@ -108,6 +108,24 @@ inline void ApVisualLog(const char* message) noexcept {
     }
 }
 
+// Start sizing path (FUN_140013ce4 -> vtable slot +0x38) passes an int* out
+// and expects a non-zero width. The real 8.1 metric is unavailable on this
+// host; when the stub would return S_OK with width 0, synthesize a bounded
+// Win8.1 Start-button width (54px) while leaving non-zero widths untouched.
+inline BOOL Wrp81ApVisualSlot38ShouldShimStartWidth(
+    HRESULT hr, int value, int* outWidth) noexcept {
+    if (outWidth != nullptr) {
+        *outWidth = value;
+    }
+    if (SUCCEEDED(hr) && value == 0) {
+        if (outWidth != nullptr) {
+            *outWidth = 54;
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
 class Wrp81ApVisualStub final : public IWrp81ApVisual {
 public:
     Wrp81ApVisualStub() noexcept = default;
@@ -190,19 +208,22 @@ public:
 
     HRESULT STDMETHODCALLTYPE Method07(ULONG_PTR a1, ULONG_PTR a2,
         ULONG_PTR a3) noexcept override {
-        char line[192] = {0};
+        int writtenWidth = 0;
+        int resolvedWidth = 0;
+        const BOOL shimmed = Wrp81ApVisualSlot38ShouldShimStartWidth(
+            S_OK, writtenWidth, &resolvedWidth);
+        if (a3 != 0) {
+            *reinterpret_cast<int*>(a3) = resolvedWidth;
+        }
+        char line[256] = {0};
         std::snprintf(line, sizeof(line),
-            "wrp81: apvisual +0x38 small=%u a2=0x%llX out=%p -> S_OK\r\n",
+            "wrp81: apvisual +0x38 small=%u a2=0x%llX out=%p cx=%d%s -> S_OK\r\n",
             static_cast<unsigned int>(a1 != 0),
             static_cast<unsigned long long>(a2),
-            reinterpret_cast<void*>(a3));
+            reinterpret_cast<void*>(a3),
+            resolvedWidth,
+            shimmed ? " shim=StartWidth54" : "");
         ApVisualLog(line);
-        // FUN_1400142dc consumes this output immediately; never leave it
-        // uninitialized. The real 8.1 metric is unavailable on this host, so
-        // write a bounded placeholder instead of guessing a pixel size.
-        if (a3 != 0) {
-            *reinterpret_cast<int*>(a3) = 0;
-        }
         return S_OK;
     }
 

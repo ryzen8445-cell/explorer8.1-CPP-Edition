@@ -1887,3 +1887,9 @@ HRESULT STDMETHODCALLTYPE Wrp81ClassFactory::CreateInstance(
 HRESULT STDMETHODCALLTYPE Wrp81ClassFactory::LockServer(BOOL) noexcept {
     return S_OK;
 }
+
+extern "C" BOOL WINAPI Wrp81ApVisualSlot38ShouldShimStartWidth(
+    long hr, int value, int* outWidth) {
+    return wrp81::Wrp81ApVisualSlot38ShouldShimStartWidth(
+        static_cast<HRESULT>(hr), value, outWidth);
+}

@@ -4485,6 +4485,17 @@ extern "C" size_t WINAPI Wrp81FormatMoveWindowDiagnostic(
         ? static_cast<size_t>(used) : outSize - 1;
 }
 
+extern "C" BOOL WINAPI Wrp81ThemeLayoutProbeImportOptional(
+    const char* dll, const char* name) {
+    if (dll == nullptr || name == nullptr) return FALSE;
+    // 8.1 explorer.exe imports OpenThemeData but not OpenThemeDataEx by name.
+    if (std::strcmp(dll, "uxtheme.dll") == 0 &&
+        std::strcmp(name, "OpenThemeDataEx") == 0) {
+        return TRUE;
+    }
+    return FALSE;
+}
+
 extern "C" BOOL WINAPI Wrp81InstallThemeLayoutProbe(HMODULE module) noexcept {
     static LONG state = 0;
     // 0 untried, 1 installed, 2 in progress, 3 terminal failure
@@ -4508,11 +4519,19 @@ extern "C" BOOL WINAPI Wrp81InstallThemeLayoutProbe(HMODULE module) noexcept {
     }
     ++total;
     prev = nullptr;
-    if (PatchImport(module, "uxtheme.dll", "OpenThemeDataEx", 0, false,
-            reinterpret_cast<void*>(&Hooked_OpenThemeDataEx), &prev) && prev) {
+    const bool openThemeDataExPatched =
+        PatchImport(module, "uxtheme.dll", "OpenThemeDataEx", 0, false,
+            reinterpret_cast<void*>(&Hooked_OpenThemeDataEx), &prev) && prev;
+    if (openThemeDataExPatched) {
         ++ok; std::memcpy(&g_realOpenThemeDataEx, &prev, sizeof(g_realOpenThemeDataEx));
+        ++total;
+    } else if (Wrp81ThemeLayoutProbeImportOptional("uxtheme.dll", "OpenThemeDataEx")) {
+        Wrp81LogMessage(
+            "wrp81: theme-layout-probe optional-missing uxtheme.dll!OpenThemeDataEx\r\n");
+        // not counted: 8.1 explorer.exe does not import it by name
+    } else {
+        ++total;
     }
-    ++total;
     prev = nullptr;
     if (PatchImport(module, "uxtheme.dll", "GetThemePartSize", 0, false,
             reinterpret_cast<void*>(&Hooked_GetThemePartSize), &prev) && prev) {

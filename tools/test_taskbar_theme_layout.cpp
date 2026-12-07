@@ -39,6 +39,8 @@ using FmtMoveWindow = size_t (WINAPI *)(const wchar_t*, void*, int, int, int,
 
 using ShimSizeFn = BOOL (WINAPI *)(const wchar_t*, int, long, int*, int*, long*);
 using ShimMarginsFn = BOOL (WINAPI *)(const wchar_t*, int, long, int*, int*, int*, int*, long*);
+using ApVisualWidthShimFn = BOOL (WINAPI *)(long, int, int*);
+using OptionalMissingFn = BOOL (WINAPI *)(const char*, const char*);
 
 } // namespace
 
@@ -113,6 +115,18 @@ int main() {
     ShimMarginsFn shimMargins = nullptr;
     std::memcpy(&shimMargins, &rawShimMargins, sizeof(shimMargins));
     Check(shimMargins != nullptr, "shim-margins-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawApVisualWidth = GetProcAddress(dll, "Wrp81ApVisualSlot38ShouldShimStartWidth");
+    ApVisualWidthShimFn apVisualWidthShim = nullptr;
+    std::memcpy(&apVisualWidthShim, &rawApVisualWidth, sizeof(apVisualWidthShim));
+    Check(apVisualWidthShim != nullptr, "apvisual-slot38-width-shim-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawOptionalMissing = GetProcAddress(dll, "Wrp81ThemeLayoutProbeImportOptional");
+    OptionalMissingFn optionalMissing = nullptr;
+    std::memcpy(&optionalMissing, &rawOptionalMissing, sizeof(optionalMissing));
+    Check(optionalMissing != nullptr, "theme-layout-optional-import-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
 
     // Formatter content checks (pure; no hooked calls required).
     char fmtBuf[512] = {0};
@@ -222,6 +236,36 @@ int main() {
         l=1;r=2;t=3;b=4; hr=0;
         Check(shimMargins(L"TaskBand2", 1, 0x80070490L, &l,&r,&t,&b,&hr) == FALSE && hr == 0x80070490L,
             "shim-margins-other-part-noop");
+    }
+
+    if (apVisualWidthShim != nullptr) {
+        int out = -1;
+        // S_OK + width==0 => shim to 54 (Start sizing path fallback).
+        Check(apVisualWidthShim(0 /*S_OK*/, 0, &out) == TRUE && out == 54,
+            "apvisual-slot38-shim-zero-width-to-54");
+        // Non-zero width must be preserved.
+        out = -1;
+        Check(apVisualWidthShim(0 /*S_OK*/, 80, &out) == FALSE && out == 80,
+            "apvisual-slot38-preserve-nonzero-width");
+        // Failed HRESULT must not shim.
+        out = -1;
+        Check(apVisualWidthShim(static_cast<long>(0x80004005L) /*E_FAIL*/, 0, &out) == FALSE && out == 0,
+            "apvisual-slot38-no-shim-on-failure");
+        // Negative/odd values should not be treated as the zero-width case.
+        out = -1;
+        Check(apVisualWidthShim(0 /*S_OK*/, -1, &out) == FALSE && out == -1,
+            "apvisual-slot38-preserve-negative-width");
+    }
+
+    if (optionalMissing != nullptr) {
+        // OpenThemeDataEx is not imported by 8.1 explorer.exe; missing it must not
+        // fail the probe when all present slots succeed.
+        Check(optionalMissing("uxtheme.dll", "OpenThemeDataEx") == TRUE,
+            "openthemedataex-import-optional");
+        Check(optionalMissing("uxtheme.dll", "OpenThemeData") == FALSE,
+            "openthemedata-import-required");
+        Check(optionalMissing("user32.dll", "SetWindowPos") == FALSE,
+            "setwindowpos-import-required");
     }
 
     std::printf("RESULT failures=%d\n", g_failures);

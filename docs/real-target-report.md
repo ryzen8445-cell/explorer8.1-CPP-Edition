@@ -14807,3 +14807,31 @@ STRICT_UTF8_ledger-wrp81.md=OK
 - Start width=0 is computed upstream of the observed SetWindowPos call (`explorer.exe+0x1740E`, SetWindowPos IAT call at `0x140017408` using cx/cy locals from `0x140017590`), so the next diagnostic should target the width computation inputs in/around `0x140017590`.
 - `MoveWindow` was not intercepted because it was not observed called (it is a normal IAT import, not delay-import); 9/10 patch status remains an open minor diagnostic gap.
 - No fix claimed; same twinui.pcshell.dll BEX64/c0000409 crash remains.
+
+## 10aj. APVisual slot +0x38 Start-width shim (milestone: START_WIDTH > 0) (2026-12-07, Sandbox)
+
+### Goal / constraints
+- TDD RED->GREEN for APVisual IID `22B3E85F-7280-49EE-BE04-99394C5DF367` slot +0x38 width fallback and for OpenThemeDataEx being optional in the theme-layout probe. No Windows/registry writes; live runs only in `sandbox\wrp81_sandbox.wsb`.
+
+### TDD (RED -> GREEN)
+- RED: `tools/test_taskbar_theme_layout.cpp` extended with `Wrp81ApVisualSlot38ShouldShimStartWidth` and `Wrp81ThemeLayoutProbeImportOptional` checks. Against old DLL (8d7df514...) the new symbols were missing: `FAIL apvisual-slot38-width-shim-symbol hr=0x8007007F`, `FAIL theme-layout-optional-import-symbol hr=0x8007007F`, `RESULT failures=2` (existing 24 checks passed).
+- GREEN: added `wrp81::Wrp81ApVisualSlot38ShouldShimStartWidth(hr,value,outWidth)` in `src/apvisual_stub.h`; `Method07` (+0x38) now logs `cx=<resolved>` and applies `shim=StartWidth54` when S_OK would yield width 0 (non-zero preserved; failed HRESULT not shimmed). Exported wrapper in `src/com_hooks.cpp` and def. Added `Wrp81ThemeLayoutProbeImportOptional` in `src/dllmain.cpp`; `Wrp81InstallThemeLayoutProbe` now treats missing `uxtheme.dll!OpenThemeDataEx` as optional (logged, not counted) so present slots can succeed. Final test: `RESULT failures=0` (31 PASS).
+
+### Build / patch / lockstep
+- Commands (w64devkit on PATH): `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`, then manual sync of `wrp81.dll`, `explorer_wrp.exe`/`explorer.exe`, `settingsyncpolicy.dll`, `sandbox\run_wrp81_sandbox.ps1` into `sandbox/payload/` (and `dist\wrp81.dll` corrected after a stale-copy miss).
+- SHA-256 lockstep (root/dist/sandbox\payload identical): `wrp81.dll=C5960CEC927B56BE4EA49ECCB343B7D8BB1F792A949FB229883361B07A6A3B73`; `explorer_wrp.exe`/dist `explorer.exe`/sandbox `explorer.exe`=`28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE, milestone reached)
+- Prior `sandbox\output` (10ai run) archived to `sandbox\output_archive_10aj`. Launched `sandbox\wrp81_sandbox.wsb` via `Start-Process C:\Windows\System32\WindowsSandbox.exe`, waited for `RUN_COMPLETE=1`.
+- Summary SHA256 `DDBC9896B756CDF31CF2DA7673D2E8C98F9703B85E0DF43E0AE2F662D07B910D`: `RUN_COMPLETE=1`, `LAUNCH_PID=5008`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp` (4705974 bytes), `LOG_COPY_BYTES=706632`. WER: BEX64 `explorer.exe` faulting module `twinui.pcshell.dll` 10.0.19041.7844, exception `c0000409`, offset `0x00000000003bbbcf`.
+- Log SHA256 `6F1D54E6121910FC7074C2274AC964EB41683569383340312C50CE93BDE9E5C3` (706632 bytes). Capture `desktop_capture.bmp` SHA256 `F5DD0DAD8D8A22BF20C66229E7B1F26D4AFE30A89ACD336250C93D72919D41EC` (4705974 bytes).
+
+### Evidence (pid=5008, new run)
+- Theme-layout probe: `wrp81: theme-layout-probe optional-missing uxtheme.dll!OpenThemeDataEx`, `wrp81: theme-layout-probe installed 9/9`, `iat: theme-layout-probe installed` (no install FAILED).
+- APVisual +0x38: `cx=54 shim=StartWidth54 -> S_OK` observed (25 lines for pid 5008).
+- Start sizing (milestone): `theme SetWindowPos class=Start hwnd=... rect=(0,0)-(54,40) flags=0x00000116 -> 1 caller=explorer.exe+0x1740E err=183` (9 lines, pid 5008). `Start-width-zero` diagnostic: 0 lines for pid 5008. No `(0,0)-(0,40)` Start SetWindowPos in pid 5008.
+
+### Interpretation
+- **Milestone 1 reached:** Start width is no longer 0px at `explorer.exe+0x1740E`; it is 54px after the APVisual slot+0x38 width fallback.
+- The old 9/10 probe failure was caused by missing `OpenThemeDataEx` name import (confirmed 10ah/10ai) and is now handled as optional-missing.
+- Shell still crashes with the same twinui.pcshell.dll BEX64/c0000409/0x3bbbcf (`0x000005BB`) before a stable post-fix desktop can be claimed; no further loops run after milestone 1.
