@@ -71,6 +71,8 @@ using GuardTripwireFn = BOOL (WINAPI *)(unsigned long code, unsigned long long r
     unsigned long long pageBase, unsigned long long pageSize);
 using RearmGuardFn = BOOL (WINAPI *)(int isDr0Hit, long logs, long maxLogs);
 using TripwireLogFn = BOOL (WINAPI *)(int inRange, long logs, long maxLogs);
+using GuardTripwirePolicyFn = BOOL (WINAPI *)(int inRange, long inRangeLogs, long inRangeMax,
+    long outSampleLogs, long outSampleMax);
 using GuardTripwireFmtFn = int (WINAPI *)(unsigned long long rip, unsigned int off, int inRange,
     long logs, unsigned long long rcxReg, unsigned long long raxReg, unsigned long long vptr,
     int vptrReadable, unsigned long long rsiReg, unsigned long long r12Reg,
@@ -235,6 +237,11 @@ int main() {
     TripwireLogFn tripwireLog = nullptr;
     std::memcpy(&tripwireLog, &rawTripwireLog, sizeof(tripwireLog));
     Check(tripwireLog != nullptr, "tripwire-log-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawGuardPolicy = GetProcAddress(dll, "Wrp81TwinuiLoopProbeShouldLogGuardTripwire");
+    GuardTripwirePolicyFn guardPolicy = nullptr;
+    std::memcpy(&guardPolicy, &rawGuardPolicy, sizeof(guardPolicy));
+    Check(guardPolicy != nullptr, "guard-tripwire-policy-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawGuardFmt = GetProcAddress(dll, "Wrp81FormatTwinuiGuardTripwireHit");
     GuardTripwireFmtFn guardFmt = nullptr;
@@ -517,6 +524,19 @@ int main() {
         Check(tripwireLog(0, 0, 64) == TRUE, "tripwire-log-out-of-range-under-budget");
         Check(tripwireLog(0, 63, 64) == TRUE, "tripwire-log-out-of-range-last-slot");
         Check(tripwireLog(0, 64, 64) == FALSE, "tripwire-log-out-of-range-over-budget");
+    }
+
+    if (guardPolicy != nullptr) {
+        // inRange=1 consumes main budget
+        Check(guardPolicy(1, 0, 8, 0, 4) == TRUE, "guard-policy-inrange-under-main-budget");
+        Check(guardPolicy(1, 7, 8, 0, 4) == TRUE, "guard-policy-inrange-last-slot");
+        Check(guardPolicy(1, 8, 8, 0, 4) == FALSE, "guard-policy-inrange-over-main-budget");
+        // inRange=0 does NOT consume main budget; only tiny out-of-range sample cap
+        Check(guardPolicy(0, 0, 8, 0, 4) == TRUE, "guard-policy-outrange-sample-under-cap");
+        Check(guardPolicy(0, 0, 8, 3, 4) == TRUE, "guard-policy-outrange-sample-last-slot");
+        Check(guardPolicy(0, 0, 8, 4, 4) == FALSE, "guard-policy-outrange-sample-over-cap");
+        Check(guardPolicy(0, 99, 8, 0, 4) == TRUE, "guard-policy-outrange-ignores-main-budget");
+        Check(guardPolicy(0, 0, 8, 0, 0) == FALSE, "guard-policy-outrange-zero-sample-cap");
     }
 
     if (guardFmt != nullptr) {

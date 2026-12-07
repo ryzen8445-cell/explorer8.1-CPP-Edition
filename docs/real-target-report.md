@@ -15181,3 +15181,36 @@ Ordering proves TLS callback ran before DllMain and completed hook install befor
 
 ### Next
 - RED->GREEN: reserve logging for in-range hits (or only log in-range) while still re-arming/continuing for out-of-range hits without consuming budget; keep bounded in-range capture. Rerun one sandbox pass to capture +0x3BBCF register state.
+
+## 10ax. Main budget reserved for inRange=1; out-of-range silent re-arm (2026-12-07, Sandbox)
+
+### Goal / constraints
+- RED->GREEN: reserve main guard/loop log budget for inRange=1 (+0x3BBC0..+0x3BBD6); out-of-range hits silently re-arm PAGE_GUARD+TF with tiny separate sample cap (<=4). One Sandbox pass.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81TwinuiLoopProbeShouldLogGuardTripwire(inRange,inRangeLogs,inRangeMax,outSampleLogs,outSampleMax)` tests (in-range consumes main budget; out-of-range uses only tiny sample cap, ignores main budget). `FAIL guard-tripwire-policy-symbol hr=0x8007007F`, 97 PASS, `RESULT failures=1`.
+- GREEN: implemented/exported policy helper; VEH uses main `g_twinuiLoopProbeLogs` (cap 8) for inRange=1 and `g_twinuiGuardTripwireSampleLogs` (cap 4) for out-of-range samples; out-of-range still arms DR0+TF and rearms guard silently. `RESULT failures=0` (105 PASS focused).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=18712EC7879C54E2DD5B05F004C3DAF179C7537636B1E3298FD2AA5C049FE348`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10ax`; stale payload log cleared.
+- Summary SHA256 `299B6D91B4485EDD7105FD7383794530BB94AC1F9EA43E2BF0B8A76A5F793DBD` (26393 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4952`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=185355`. WER: BEX64 `explorer.exe` / `twinui.pcshell.dll` 10.0.19041.7844, exception `0xc0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `EDED5B2E1C03AE2049DB9F284CE9E2C6D86EBA323DB5A790093415A63CAC6B76` (185355 bytes, 703 lines, pid 4952 only). Capture SHA256 `F308D9FEAD4F2382DF10D16E0C3C0782FFE3825D0EB2A21F9BB718540C147C16` (4705974 bytes).
+
+### Captured target-page guard hits
+- `[pid=4952 tid=5020] wrp81: twinui-loop-probe armed (dr0+guard) threads=14 self=1 guard=1`
+- 4/4 out-of-range sample logs only (cap respected), all inRange=0, then silent re-arm:
+  - `rip=0x00007FFFD64FB514 off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD6B105E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD654FA00 r13=0x0000000000000001 r14d=0xD64C0000`
+  - `rip=0x00007FFFD64FB51B off=0x0003B51B inRange=0 logs=1 rcx=0x00007FFFD6B105E0 rax=0x00007FFFD6B121F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD654FA00 r13=0x0000000000000001 r14d=0xD64C0000`
+  - `rip=0x00007FFFD64FB514 off=0x0003B514 inRange=0 logs=2 rcx=0x00007FFFD6A04170 rax=0x00007FFFD654F630 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD654FA00 r13=0x0000000000000001 r14d=0xD64C0000`
+  - `rip=0x00007FFFD64FB51B off=0x0003B51B inRange=0 logs=3 rcx=0x00007FFFD6A04170 rax=0x00007FFFD6B121F8 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD654FA00 r13=0x0000000000000001 r14d=0xD64C0000`
+- `INRANGE_COUNT=0`. No `twinui-loop off=` DR0 record. No `wrp81: veh code=` crash-context line.
+
+### Interpretation
+- Out-of-range budget no longer starved capture. Only 4 samples logged, then silent re-arm as intended. Still no in-range capture despite same crash at +0x3BBCF. Likely cause: PAGE_GUARD is one-shot/cleared by CPU on fault; we re-arm only on the faulting thread's single-step, leaving a window where other threads execute the unguarded page. The crashing thread can hit +0x3BBCF during that window (no guard, no DR0 on that thread) and fast-fail. Also the sampled thread was looping at 0x3B514/0x3B51B, so silent single-stepping may keep that thread busy while another thread crashes.
+
+### Next
+- On any target-page guard hit, arm DR0 on all threads (not just faulting thread) before continuing/rearming; keep in-range-only main log budget. This closes the new-thread/window gap for the DR0 path. One sandbox pass.

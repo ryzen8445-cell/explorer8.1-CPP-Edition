@@ -4644,6 +4644,20 @@ extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldLogTripwire(int inRange, long l
     return TRUE;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopProbeShouldLogGuardTripwire(
+    int inRange,
+    long inRangeLogs,
+    long inRangeMax,
+    long outSampleLogs,
+    long outSampleMax) {
+    if (inRange) {
+        if (inRangeLogs >= inRangeMax) return FALSE;
+        return TRUE;
+    }
+    if (outSampleLogs >= outSampleMax) return FALSE;
+    return TRUE;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiGuardTripwireHit(
     unsigned long long rip,
     unsigned int off,
@@ -4841,7 +4855,7 @@ static void Wrp81LogCrashExceptionPointers(const char* source, _EXCEPTION_POINTE
 }
 
 static LONG g_twinuiLoopProbeLogs = 0;
-static LONG g_twinuiGuardTripwireLogs = 0;
+static LONG g_twinuiGuardTripwireSampleLogs = 0;
 static uintptr_t g_twinuiLoopProbeTarget = 0; // base+0x3BBCC anchor (also used to compute base)
 static uintptr_t g_twinuiLoopProbePageBase = 0;
 static LONG g_twinuiLoopProbeNeedRearmGuard = 0;
@@ -4919,9 +4933,11 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                     const uintptr_t base = target - 0x3BBCCu;
                     const unsigned int off = (rip >= base) ? static_cast<unsigned int>(rip - base) : 0xFFFFFFFFu;
                     const BOOL inRange = Wrp81TwinuiLoopProbeOffsetInRange(off);
-                    const LONG logIndex = g_twinuiGuardTripwireLogs;
-                    if (Wrp81TwinuiLoopProbeShouldLogTripwire(inRange ? 1 : 0, logIndex, 64) == TRUE) {
-                        InterlockedIncrement(&g_twinuiGuardTripwireLogs);
+                    const LONG inRangeLogs = g_twinuiLoopProbeLogs;
+                    const LONG outSampleLogs = g_twinuiGuardTripwireSampleLogs;
+                    if (Wrp81TwinuiLoopProbeShouldLogGuardTripwire(inRange ? 1 : 0, inRangeLogs, 8, outSampleLogs, 4) == TRUE) {
+                        const LONG logIndex = inRange ? InterlockedIncrement(&g_twinuiLoopProbeLogs) - 1
+                                                      : InterlockedIncrement(&g_twinuiGuardTripwireSampleLogs) - 1;
                         const unsigned long long rcxReg = static_cast<unsigned long long>(info->ContextRecord->Rcx);
                         unsigned long long vptr = 0;
                         int readable = 0;
@@ -4949,6 +4965,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                         }
                     }
                     // Arm DR0 on this (new) thread, single-step once, then re-arm guard.
+                    // Out-of-range hits still re-arm silently to reach the crash range.
                     info->ContextRecord->Dr0 = static_cast<DWORD64>(target);
                     info->ContextRecord->Dr7 = Wrp81Dr7EnableLocalDr0(info->ContextRecord->Dr7);
                     info->ContextRecord->Dr6 = 0;

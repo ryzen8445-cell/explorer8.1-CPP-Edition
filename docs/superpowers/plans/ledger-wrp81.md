@@ -528,3 +528,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Evidence:** guard-tripwire armed (dr0+guard threads=13 self=1 guard=1). 64/64 guard logs consumed, all inRange=0 (offsets 0x3B514/0x3B51B then 0x3B380..0x3B5EF walk). INRANGE_COUNT=0. No DR0-probe record, no veh crash capture.
 - **Interpretation:** tripwire+rearm walks the page instruction-by-instruction; out-of-range logging burns budget before reaching +0x3BBC0..+0x3BBD6.
 - **Next:** log only in-range hits (keep re-arm for all out-of-range without logging/budget consume); rerun one sandbox pass.
+
+## 239 - 2026-12-07 - In-range budget reserved; no in-range hit captured (guard-window race)
+
+- **TDD RED:** `Wrp81TwinuiLoopProbeShouldLogGuardTripwire` policy tests (inRange uses main budget; out-of-range uses tiny sample cap only). `FAIL guard-tripwire-policy-symbol hr=0x8007007F`, `RESULT failures=1` (97 PASS).
+- **GREEN:** implemented/exported policy; VEH logs inRange=1 against main cap 8, out-of-range against sample cap 4; out-of-range still arms DR0+TF and rearms guard silently. `RESULT failures=0` (105 PASS focused).
+- **Build/lockstep:** `make -B tests && make -B all && tools\pe_patch.exe ... && make dist` + payload sync. SHA-256: `wrp81.dll=18712EC7879C54E2DD5B05F004C3DAF179C7537636B1E3298FD2AA5C049FE348`, explorer `28423A417...`, settingsyncpolicy `03C6D5D5...`.
+- **Live Sandbox (ONE):** archived to `sandbox\output_archive_10ax`; payload log cleared. Summary SHA256 `299B6D91B4485EDD7105FD7383794530BB94AC1F9EA43E2BF0B8A76A5F793DBD`: RUN_COMPLETE=1 LAUNCH_PID=4952 TARGET_EXITED=1 EXIT_CODE=0x000005BB, BEX64 twinui.pcshell.dll 0xc0000409 offset 0x00000000003bbbcf. Log SHA256 `EDED5B2E1C03AE2049DB9F284CE9E2C6D86EBA323DB5A790093415A63CAC6B76` (703 lines, pid 4952 only). Capture SHA256 `F308D9FEAD4F2382DF10D16E0C3C0782FFE3825D0EB2A21F9BB718540C147C16`.
+- **Evidence:** armed (dr0+guard threads=14 self=1 guard=1). 4 out-of-range samples only (0x3B514/0x3B51B alternating, inRange=0), then silent rearm; INRANGE_COUNT=0; no DR0-probe; no veh crash capture.
+- **Interpretation:** likely PAGE_GUARD one-shot window / thread race: guard cleared until single-step rearm, so crashing thread can execute +0x3BBCF unguarded without DR0.
+- **Next:** on guard hit, arm DR0 on all threads (not just faulting thread) before continuing; keep in-range-only main budget; one sandbox pass.
