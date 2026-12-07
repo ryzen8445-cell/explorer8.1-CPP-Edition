@@ -2019,6 +2019,8 @@ static const char* DescribeLifecycleCaller(ULONG_PTR address, char* out,
         {nullptr, "explorer.exe"},
         {L"shell32.dll", "shell32.dll"},
         {L"explorerframe.dll", "explorerframe.dll"},
+        {L"twinui.pcshell.dll", "twinui.pcshell.dll"},
+        {L"twinui.dll", "twinui.dll"},
         {L"user32.dll", "user32.dll"},
         {L"wrp81.dll", "wrp81.dll"}};
     for (const Candidate& candidate : candidates) {
@@ -4010,7 +4012,7 @@ static HRESULT WINAPI Hooked_GetThemePartSize(HTHEME hTheme, HDC hdc,
     const DWORD entryError = GetLastError();
     GetThemePartSizeFn real = Wrp81ResolveUxtheme(&g_realGetThemePartSize,
         "GetThemePartSize");
-    const HRESULT hr = real != nullptr
+    HRESULT hr = real != nullptr
         ? real(hTheme, hdc, iPartId, iStateId, prc, eSize, psz)
         : E_FAIL;
     const DWORD error = GetLastError();
@@ -4025,16 +4027,24 @@ static HRESULT WINAPI Hooked_GetThemePartSize(HTHEME hTheme, HDC hdc,
     DescribeLifecycleCaller(
         reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
         caller, sizeof(caller));
+    bool shimmed = false;
+    if (std::wcsstr(className, L"TaskBand2") != nullptr && iPartId == 13 &&
+        hr == static_cast<HRESULT>(0x80070490L)) {
+        if (psz != nullptr) { psz->cx = 54; psz->cy = 40; }
+        hr = S_OK;
+        shimmed = true;
+    }
     const int cx = psz != nullptr ? psz->cx : 0;
     const int cy = psz != nullptr ? psz->cy : 0;
-    char line[512] = {0};
+    char line[640] = {0};
     std::snprintf(line, sizeof(line),
         "wrp81: theme GetThemePartSize class=%s hTheme=%p hdc=%p iPartId=%d "
-        "iStateId=%d eSize=%d hr=0x%08lX size=(%d,%d) caller=%s err=%lu\r\n",
+        "iStateId=%d eSize=%d hr=0x%08lX size=(%d,%d)%s caller=%s err=%lu\r\n",
         narrowClass, reinterpret_cast<void*>(hTheme),
         reinterpret_cast<void*>(hdc), iPartId, iStateId, eSize,
-        static_cast<unsigned long>(hr), cx, cy, caller,
-        static_cast<unsigned long>(error));
+        static_cast<unsigned long>(hr), cx, cy,
+        shimmed ? " shim=TaskBand2-part13-S_OK-54x40" : "",
+        caller, static_cast<unsigned long>(error));
     Wrp81LogMessage(line);
     SetLastError(entryError);
     return hr;
@@ -4046,7 +4056,7 @@ static HRESULT WINAPI Hooked_GetThemeMargins(HTHEME hTheme, HDC hdc,
     const DWORD entryError = GetLastError();
     GetThemeMarginsFn real = Wrp81ResolveUxtheme(&g_realGetThemeMargins,
         "GetThemeMargins");
-    const HRESULT hr = real != nullptr
+    HRESULT hr = real != nullptr
         ? real(hTheme, hdc, iPartId, iStateId, iPropId, prc, margins)
         : E_FAIL;
     const DWORD error = GetLastError();
@@ -4061,19 +4071,32 @@ static HRESULT WINAPI Hooked_GetThemeMargins(HTHEME hTheme, HDC hdc,
     DescribeLifecycleCaller(
         reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
         caller, sizeof(caller));
+    bool shimmed = false;
+    if (std::wcsstr(className, L"TaskBand2") != nullptr && iPartId == 13 &&
+        hr == static_cast<HRESULT>(0x80070490L)) {
+        if (margins != nullptr) {
+            margins->cxLeftWidth = 0;
+            margins->cxRightWidth = 0;
+            margins->dyTopHeight = 0;
+            margins->dyBottomHeight = 0;
+        }
+        hr = S_OK;
+        shimmed = true;
+    }
     const int ml = margins != nullptr ? margins->cxLeftWidth : 0;
     const int mr = margins != nullptr ? margins->cxRightWidth : 0;
     const int mt = margins != nullptr ? margins->dyTopHeight : 0;
     const int mb = margins != nullptr ? margins->dyBottomHeight : 0;
-    char line[512] = {0};
+    char line[640] = {0};
     std::snprintf(line, sizeof(line),
         "wrp81: theme GetThemeMargins class=%s hTheme=%p hdc=%p iPartId=%d "
-        "iStateId=%d iPropId=%d hr=0x%08lX margins=(%d,%d,%d,%d) caller=%s "
+        "iStateId=%d iPropId=%d hr=0x%08lX margins=(%d,%d,%d,%d)%s caller=%s "
         "err=%lu\r\n",
         narrowClass, reinterpret_cast<void*>(hTheme),
         reinterpret_cast<void*>(hdc), iPartId, iStateId, iPropId,
-        static_cast<unsigned long>(hr), ml, mr, mt, mb, caller,
-        static_cast<unsigned long>(error));
+        static_cast<unsigned long>(hr), ml, mr, mt, mb,
+        shimmed ? " shim=TaskBand2-part13-S_OK-0,0,0,0" : "",
+        caller, static_cast<unsigned long>(error));
     Wrp81LogMessage(line);
     SetLastError(entryError);
     return hr;
@@ -4224,8 +4247,10 @@ static BOOL WINAPI Hooked_SetWindowPos(HWND hWnd, HWND hWndInsertAfter,
     wchar_t wideClass[128] = {0};
     const bool tracked = TrackedClassName(hWnd, wideClass,
         ARRAYSIZE(wideClass));
+    const bool isStart = wideClass[0] != L'\0' &&
+        (std::wcscmp(wideClass, L"Start") == 0);
     char caller[160] = {0};
-    if (tracked) {
+    if (tracked || isStart) {
         DescribeLifecycleCaller(
             reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
             caller, sizeof(caller));
@@ -4242,6 +4267,13 @@ static BOOL WINAPI Hooked_SetWindowPos(HWND hWnd, HWND hWndInsertAfter,
         static_cast<int>(result), caller,
         static_cast<unsigned long>(error));
     Wrp81LogMessage(line);
+    if (isStart && cx == 0) {
+        char note[256] = {0};
+        std::snprintf(note, sizeof(note),
+            "wrp81: theme Start-width-zero caller=%s hwnd=%p rect=(%d,%d)-(%d,%d)\r\n",
+            caller, reinterpret_cast<void*>(hWnd), X, Y, X + cx, Y + cy);
+        Wrp81LogMessage(note);
+    }
     SetLastError(entryError);
     return result;
 }
@@ -4275,6 +4307,35 @@ static BOOL WINAPI Hooked_MoveWindow(HWND hWnd, int X, int Y, int nWidth,
     Wrp81LogMessage(line);
     SetLastError(entryError);
     return result;
+}
+
+
+extern "C" BOOL WINAPI Wrp81TaskBand2Part13ShimSize(
+    const wchar_t* cls, int partId, long hr, int* outCx, int* outCy,
+    long* outHr) noexcept {
+    if (outCx) *outCx = 0;
+    if (outCy) *outCy = 0;
+    if (outHr) *outHr = hr;
+    if (cls == nullptr || std::wcsstr(cls, L"TaskBand2") == nullptr) return FALSE;
+    if (partId != 13) return FALSE;
+    if (hr != static_cast<long>(0x80070490L)) return FALSE;
+    if (outCx) *outCx = 54;
+    if (outCy) *outCy = 40;
+    if (outHr) *outHr = 0;
+    return TRUE;
+}
+
+extern "C" BOOL WINAPI Wrp81TaskBand2Part13ShimMargins(
+    const wchar_t* cls, int partId, long hr,
+    int* l, int* r, int* t, int* b, long* outHr) noexcept {
+    if (l) *l = 0; if (r) *r = 0; if (t) *t = 0; if (b) *b = 0;
+    if (outHr) *outHr = hr;
+    if (cls == nullptr || std::wcsstr(cls, L"TaskBand2") == nullptr) return FALSE;
+    if (partId != 13) return FALSE;
+    if (hr != static_cast<long>(0x80070490L)) return FALSE;
+    if (l) *l = 0; if (r) *r = 0; if (t) *t = 0; if (b) *b = 0;
+    if (outHr) *outHr = 0;
+    return TRUE;
 }
 
 extern "C" size_t WINAPI Wrp81FormatThemePartSizeDiagnostic(

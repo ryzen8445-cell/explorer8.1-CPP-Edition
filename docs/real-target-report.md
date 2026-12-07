@@ -14767,3 +14767,43 @@ STRICT_UTF8_ledger-wrp81.md=OK
 
 ### Files changed
 - `src/dllmain.cpp`, `wrp81.def`, `Makefile`, `tools/test_taskbar_theme_layout.cpp`, `docs/real-target-report.md`, `docs/superpowers/plans/ledger-wrp81.md`.
+
+## 10ai. TaskBand2 part-13 shim + Start caller RVA diagnostic (2026-12-07, Sandbox)
+
+### Goal / constraints
+- Targeted follow-up to 10ah: confirm whether TaskBand2 part 13 `GetThemeMargins` `0x80070490` (E_ELEMENT_NOT_FOUND) causes Start width to evaluate to 0, and log Start `SetWindowPos` caller RVA. Log-and-forward behavior preserved except the narrow TaskBand2 part-13 failure shim requested. No Windows/registry writes; one authorized Sandbox pass.
+
+### Static disassembly (exact)
+- Command: `objdump -d --start-address=0x14003e7d0 --stop-address=0x14003e930 explorer.exe` (TaskBand2 theme-metrics function containing 10ah callers `+0x3E8B7/+0x3E8F3`).
+  - `0x14003e8b1: call *... -> IAT 0x140188bf0` (`GetThemePartSize`), return RVA `0x3E8B7`. Args: part `r8d=0xd` (13), state `r9d=0`, `eSize=1` (TS_TRUE), output `rdi+0x1b8`.
+  - `0x14003e8ed: call *... -> IAT 0x140188b10` (`GetThemeMargins`) in loop, return RVA `0x3E8F3`. Args: part `0xd` (13), states `r9d=1,2,3` over 3 iterations, prop `0xE12` (TMT_CONTENTMARGINS), output `rsp+0x40`; on `hr<0` (`test %eax,%eax; js`) the store is skipped, leaving the destination uninitialized/stale.
+- Command: `objdump -d --start-address=0x1400173c0 --stop-address=0x140017450 explorer.exe` (Start width=0 SetWindowPos caller).
+  - `0x1400173e1: call 0x140017590` computes locals; `0x140017408: call *0x170ac2(%rip) -> IAT 0x140187ed0` (`SetWindowPos`) with hwnd=`[r14+8]`, x/y=0, cx=`[rbp-0x21]`, cy=`[rbp-0x1d]`, flags=`0x116`. Return RVA `0x1740E` matches live log. Width is computed upstream (0x140017590 / its inputs), not read from TaskBand2 part 13 margins.
+- Command: `objdump -p explorer.exe |` filter `SetWindowPos|MoveWindow|DeferWindowPos`.
+  - Observed normal user32 name imports: `SetWindowPos` (0x317, IAT slot in import table), `MoveWindow` (0x257), `Begin/End/DeferWindowPos`. `MoveWindow` is not delay-imported; absence of log lines means it was not called on this path/run (hook patches exe IAT).
+
+### TDD / code (RED->GREEN)
+- `tools/test_taskbar_theme_layout.cpp`: added shim helper checks (`Wrp81TaskBand2Part13ShimSize` / `Wrp81TaskBand2Part13ShimMargins`) for TaskBand2 part 13 + `0x80070490` => S_OK with `SIZE{54,40}` / `MARGINS{0,0,0,0}`, and no-op for other part/class/HR. New symbols absent in old DLL (RED) -> built/loaded DLL exports pass (GREEN). Final: `RESULT failures=0` (24 PASS).
+- `src/dllmain.cpp`: `DescribeLifecycleCaller` now includes `twinui.pcshell.dll`/`twinui.dll` candidates; `Hooked_SetWindowPos` resolves caller for tracked classes and for `Start`, and logs `wrp81: theme Start-width-zero ...` when Start width==0. `Hooked_GetThemePartSize`/`Hooked_GetThemeMargins` shim TaskBand2* part 13 when real HR is `0x80070490` (E_ELEMENT_NOT_FOUND) to S_OK with requested metrics and log `shim=...`.
+- `wrp81.def`: exported `Wrp81TaskBand2Part13ShimSize/Margins`.
+
+### Build / patch / lockstep
+- Commands (w64devkit on PATH): `make -B tests` (pass, warnings only), `make -B all` (pass), `tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe` (`PATCH: ALL_OK`), manual copy to `dist/` and `sandbox/payload/` (+ `run_wrp81_sandbox.ps1`).
+- SHA-256 lockstep (root/dist/sandbox\payload identical): `wrp81.dll=8D7DF51471BBDF45EAC9B45D358CADD9DCDD52EA962EC1DD13E72A06B844F7C5`; `explorer_wrp.exe`/dist `explorer.exe`/sandbox `explorer.exe`=`28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`; `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10ai`. Launched `sandbox\wrp81_sandbox.wsb` via `Start-Process C:\Windows\System32\WindowsSandbox.exe` (one pass), waited for `RUN_COMPLETE=1`, stopped.
+- Summary SHA256 `90CBC2C6FB2BA70BCFC5D8392CD99B99BF671E1B9ED0A9A18FE786ACC654D42F`: `RUN_COMPLETE=1`, `LAUNCH_PID=4964`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp` (4705974 bytes, copied as `sandbox\output\desktop_capture.bmp` SHA256 `6C6D8B2925D6A945CEB49B08E2D1F2C496E5ABCC1CEC9ABAF16F62305E3C6EC2`), `LOG_COPY_BYTES=524255`. WER/AppError: BEX64 `explorer.exe` faulting module `twinui.pcshell.dll` 10.0.19041.7844, exception `c0000409`, offset `0x00000000003bbbcf`.
+- Log SHA256 `780D4D8E55EED630D3344436373A40561204C7A4266BEED1C881DCCDA82BE136` (524255 bytes).
+
+### Probe/shim evidence
+- `theme-layout-probe installed 9/10` + `iat: theme-layout-probe install FAILED` (still one slot not patched).
+- TaskBand2 part 13 margins shim fired (15 lines): `GetThemeMargins class=TaskBand2* hTheme=... iPartId=13 iStateId=1..3 iPropId=3602 hr=0x00000000 margins=(0,0,0,0) shim=TaskBand2-part13-S_OK-0,0,0,0 caller=explorer.exe+0x3E8F3 err=183` (states 1-3 across multiple TaskBand2 theme handles). No GetThemePartSize part-13 shim line (real GetThemePartSize part 13 was already S_OK size=(1,1) as in 10ah).
+- Start caller resolved/logged: `theme Start-width-zero caller=explorer.exe+0x1740E hwnd=0000000000040032 rect=(0,0)-(0,40)` (9 lines) and matching `theme SetWindowPos class=Start ... rect=(0,0)-(0,40) flags=0x00000116 -> 1 caller=explorer.exe+0x1740E err=183` (18 lines). Start width remained 0.
+- SysPager/TrayClockWClass: still no `SetWindowPos/MoveWindow` probe lines; lifecycle/create/show only. `MoveWindow class=` count 0.
+
+### Interpretation (evidence-limited)
+- The requested TaskBand2 part-13 `0x80070490` margins failure is real and is now shimmed to S_OK/(0,0,0,0), but this did **not** change Start width (still 0px). Therefore TaskBand2 part 13 margin E_ELEMENT_NOT_FOUND is not the cause of Start width collapsing to 0.
+- Start width=0 is computed upstream of the observed SetWindowPos call (`explorer.exe+0x1740E`, SetWindowPos IAT call at `0x140017408` using cx/cy locals from `0x140017590`), so the next diagnostic should target the width computation inputs in/around `0x140017590`.
+- `MoveWindow` was not intercepted because it was not observed called (it is a normal IAT import, not delay-import); 9/10 patch status remains an open minor diagnostic gap.
+- No fix claimed; same twinui.pcshell.dll BEX64/c0000409 crash remains.

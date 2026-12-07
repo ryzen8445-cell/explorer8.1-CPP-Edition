@@ -37,6 +37,9 @@ using FmtSetWindowPos = size_t (WINAPI *)(const wchar_t*, void*, int, int,
 using FmtMoveWindow = size_t (WINAPI *)(const wchar_t*, void*, int, int, int,
     int, int, int, unsigned long, char*, size_t);
 
+using ShimSizeFn = BOOL (WINAPI *)(const wchar_t*, int, long, int*, int*, long*);
+using ShimMarginsFn = BOOL (WINAPI *)(const wchar_t*, int, long, int*, int*, int*, int*, long*);
+
 } // namespace
 
 int main() {
@@ -100,6 +103,16 @@ int main() {
     std::memcpy(&fmtMove, &rawFmtMove, sizeof(fmtMove));
     Check(fmtMove != nullptr, "fmt-move-window-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawShimSize = GetProcAddress(dll, "Wrp81TaskBand2Part13ShimSize");
+    ShimSizeFn shimSize = nullptr;
+    std::memcpy(&shimSize, &rawShimSize, sizeof(shimSize));
+    Check(shimSize != nullptr, "shim-size-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawShimMargins = GetProcAddress(dll, "Wrp81TaskBand2Part13ShimMargins");
+    ShimMarginsFn shimMargins = nullptr;
+    std::memcpy(&shimMargins, &rawShimMargins, sizeof(shimMargins));
+    Check(shimMargins != nullptr, "shim-margins-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     // Formatter content checks (pure; no hooked calls required).
     char fmtBuf[512] = {0};
@@ -184,6 +197,31 @@ int main() {
                   std::strstr(fmtBuf, "-> 1") != nullptr &&
                   std::strstr(fmtBuf, "err=183") != nullptr,
             "fmt-move-window-content");
+    }
+
+    if (shimSize != nullptr) {
+        int cx=0, cy=0; long hr=0x80070490L;
+        const BOOL applied = shimSize(L"TaskBand2", 13, 0x80070490L, &cx, &cy, &hr);
+        Check(applied == TRUE && hr == 0 && cx == 54 && cy == 40,
+            "shim-size-taskband2-part13-e_element_not_found");
+        cx=1; cy=2; hr=0;
+        Check(shimSize(L"TaskBand2", 12, 0x80070490L, &cx, &cy, &hr) == FALSE && hr == 0x80070490L,
+            "shim-size-other-part-noop");
+        cx=1; cy=2; hr=0;
+        Check(shimSize(L"Button", 13, 0x80070490L, &cx, &cy, &hr) == FALSE && hr == 0x80070490L,
+            "shim-size-other-class-noop");
+        cx=1; cy=2; hr=0;
+        Check(shimSize(L"TaskBand2Composited::TaskBand2", 13, 0x80070490L, &cx, &cy, &hr) == TRUE && hr == 0 && cx == 54 && cy == 40,
+            "shim-size-composited-taskband2-part13");
+    }
+    if (shimMargins != nullptr) {
+        int l=9,r=9,t=9,b=9; long hr=0x80070490L;
+        const BOOL applied = shimMargins(L"TaskBand2", 13, 0x80070490L, &l,&r,&t,&b,&hr);
+        Check(applied == TRUE && hr == 0 && l==0 && r==0 && t==0 && b==0,
+            "shim-margins-taskband2-part13-e_element_not_found");
+        l=1;r=2;t=3;b=4; hr=0;
+        Check(shimMargins(L"TaskBand2", 1, 0x80070490L, &l,&r,&t,&b,&hr) == FALSE && hr == 0x80070490L,
+            "shim-margins-other-part-noop");
     }
 
     std::printf("RESULT failures=%d\n", g_failures);
