@@ -59,6 +59,8 @@ using TwinuiLoopFmtFn = int (WINAPI *)(unsigned long long rcxReg, unsigned long 
     int vptrReadable, unsigned long long rsiReg, unsigned long long r12Reg,
     unsigned long long r13Reg, unsigned int r14d, char* out, unsigned int outCap);
 using TwinuiLoopBytesFn = BOOL (WINAPI *)(const unsigned char* bytes, unsigned int len);
+using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
+    const char* status, int flushed, char* out, unsigned int outCap);
 
 } // namespace
 
@@ -180,6 +182,12 @@ int main() {
     TwinuiLoopBytesFn loopBytes = nullptr;
     std::memcpy(&loopBytes, &rawLoopBytes, sizeof(loopBytes));
     Check(loopBytes != nullptr, "twinui-loop-probe-bytes-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawSeq = GetProcAddress(dll, "Wrp81FormatSeqMarker");
+    SeqMarkerFn seqFmt = nullptr;
+    std::memcpy(&seqFmt, &rawSeq, sizeof(seqFmt));
+    Check(seqFmt != nullptr, "seq-marker-format-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
 
     // Formatter content checks (pure; no hooked calls required).
@@ -395,6 +403,20 @@ int main() {
         bad[0] = 0x90;
         Check(loopBytes(bad, (unsigned)sizeof(bad)) == FALSE, "twinui-loop-probe-bytes-reject");
         Check(loopBytes(good, 4u) == FALSE, "twinui-loop-probe-bytes-short");
+    }
+
+    if (seqFmt != nullptr) {
+        char buf[256] = {};
+        const int n = seqFmt("tls_attach", 1234ul, 5678ul, "ok", 1, buf, (unsigned)sizeof(buf));
+        const char* expected = "wrp81: seq phase=tls_attach pid=1234 tid=5678 status=ok flush=1";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "seq-marker-format-content");
+        Check(seqFmt("dllmain_attach", 1ul, 2ul, "begin", 0, buf, (unsigned)sizeof(buf)) > 0,
+            "seq-marker-format-basic");
+        Check(std::strstr(buf, "phase=dllmain_attach") != nullptr, "seq-marker-phase");
+        Check(std::strstr(buf, "status=begin") != nullptr, "seq-marker-status");
+        Check(std::strstr(buf, "flush=0") != nullptr, "seq-marker-flush");
+        Check(seqFmt(nullptr, 1ul, 2ul, "ok", 1, buf, (unsigned)sizeof(buf)) < 0,
+            "seq-marker-null-phase");
     }
 
     std::printf("RESULT failures=%d\n", g_failures);

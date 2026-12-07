@@ -103,6 +103,7 @@ EXPORTS
     Wrp81FormatCrashVehContextEx
     Wrp81VehShouldCaptureCrash
     Wrp81SehCrashDisposition
+    Wrp81FormatSeqMarker
     Wrp81FormatTwinuiLoopProbe
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

@@ -14985,3 +14985,49 @@ STRICT_UTF8_ledger-wrp81.md=OK
 ### Interpretation
 - Reproduced 10ao: same clean 3-line DllMain-only log and STATUS_DLL_INIT_FAILED (`0xC0000142`) before TLS/hook/probe path. wrp81 DllMain returned TRUE (logged 3 steps). The fixed 50B5FDA3 DLL loads on host (test harness LoadLibrary/exports PASS, 48/48). Failure is not attributable to the PAGE_GUARD code change (probe installs much later, on twinui.pcshell.dll load). Evidence is consistent with sandbox/environment/process-init flake or another DLL init failure; not enough data to blame wrp81.
 - Next: do NOT blindly retry again. Next step is a small RED->GREEN isolation before another sandbox pass: (1) verify 50B5FDA3 and 8183A5E5 both load via a minimal host LoadLibrary smoke that also exercises TLS-callback-observable behavior (or compare PE TLS/imports), and (2) if both clean, run ONE sandbox pass with clean log after rebuilding same source from clean tree / or instrumenting early TLS/DllMain sequencing only if reproduced with diagnostic build; otherwise treat as transient sandbox init flake and retry once with explicit fresh sandbox boot.
+
+## 10aq. TLS/DllMain sequencing markers + fixed single-page PAGE_GUARD retry (2026-12-07, Sandbox)
+
+### Goal / constraints
+- Host PE/TLS inspection + LoadLibrary smoke for 50B5FDA3. RED->GREEN sequencing marker formatter/helper and explicit flushed markers in TLS callback, DllMain, InstallWrp81Hooks. One Sandbox pass. No Windows/registry writes.
+
+### Host PE/TLS / LoadLibrary smoke (50B5FDA3)
+- PE: PE32+ size 342051, TLS_RVA=0x2bcc0 TLS_SIZE=0x28 callbacks VA list at 0x37a89d930 (rva 0x2d930) contains 2 CRT callbacks (0x37a886520,0x37a886500) then null. Imports: COMCTL32/KERNEL32/msvcrt/USER32 only.
+- Host LoadLibrary smoke (temp copy, clean log): `LOADED=0x7fff0c0f0000`; log contained only 3 DllMain lines (`attached`, `VEH installed`, `InitCommonControlsEx ok=1 err=183`) and no `tls:` / `iat:` / seq markers. 8183A5E5 binary not archived for binary comparison.
+
+### TDD (RED -> GREEN)
+- RED: added `Wrp81FormatSeqMarker` symbol/content tests in `tools/test_taskbar_theme_layout.cpp`. `FAIL seq-marker-format-symbol hr=0x8007007F`, 53 PASS, `RESULT failures=1`.
+- GREEN: implemented `Wrp81FormatSeqMarker` (phase/pid/tid/status/flush) + `Wrp81LogSeqMarker` helper; exported in `wrp81.def`; added markers in TLS callback (`tls_attach` begin/atom_ok|atom_fail/end), DllMain (`dllmain_attach` begin/veh_ready/end), InstallWrp81Hooks (`hooks_install` begin/already_installed/fail_no_cocreate/end). Preserved single-page PAGE_GUARD logic. `tools\test_taskbar_theme_layout.exe` => `RESULT failures=0` (54 PASS).
+
+### Build / lockstep
+- `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist` + payload sync.
+- SHA-256 (root/dist/sandbox\payload identical): `wrp81.dll=F5A33C6CFB51DF389A8CE7A15B308175D27AECA51B6E0C7B355BCAE1A4DDCCB8`, `explorer_wrp.exe`/dist+payload `explorer.exe=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`.
+
+### Authorized Sandbox live pass (ONE)
+- Prior `sandbox\output` archived to `sandbox\output_archive_10aq`; stale payload log cleared.
+- Summary SHA256 `9F92C299D70C390F198C0B274AF324AFBF3DC5386DA86C9D571FD0A8E30A7753` (26393 bytes): `RUN_COMPLETE=1`, `LAUNCH_PID=4968`, `TARGET_EXITED=1 EXIT_CODE=0x000005BB`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=189929`. WER: BEX64 `explorer.exe` / `twinui.pcshell.dll` 10.0.19041.7844, exception `0xc0000409`, fault offset `0x00000000003bbbcf`.
+- Log SHA256 `5C5652E8553AF41118C429835FFF015F452C0B6D1D5BAD4470F97C4162AC8E51` (189929 bytes, 709 lines, pid 4968 only). Capture SHA256 `9BACF2D9FE9D1FBAE3577322F55FBF61571E35F158D270F0EA2B26EE00679B82` (4705974 bytes).
+
+### Sequencing evidence (pid 4968)
+- `[pid=4968 tid=4972] wrp81: seq phase=tls_attach pid=4968 tid=4972 status=begin flush=1`
+- `[pid=4968 tid=4972] wrp81: seq phase=tls_attach pid=4968 tid=4972 status=atom_ok flush=1`
+- `[pid=4968 tid=4972] wrp81: seq phase=hooks_install pid=4968 tid=4972 status=begin flush=1`
+- `[pid=4968 tid=4972] wrp81: seq phase=hooks_install pid=4968 tid=4972 status=end flush=1`
+- `[pid=4968 tid=4972] wrp81: seq phase=tls_attach pid=4968 tid=4972 status=end flush=1`
+- `[pid=4968 tid=4972] wrp81: seq phase=dllmain_attach pid=4968 tid=4972 status=begin flush=1`
+- `[pid=4968 tid=4972] wrp81: seq phase=dllmain_attach pid=4968 tid=4972 status=veh_ready flush=1`
+- `[pid=4968 tid=4972] wrp81: seq phase=dllmain_attach pid=4968 tid=4972 status=end flush=1`
+
+Ordering proves TLS callback ran before DllMain and completed hook install before DllMain attach logging. (Host LoadLibrary smoke did not show tls/iat markers; sandbox real-exe run did.)
+
+### Probe / crash evidence
+- `[pid=4968 tid=5040] wrp81: twinui-loop-probe armed (page-guard)` present.
+- `twinui-loop rcx=` probe records: `PROBE_COUNT=0`.
+- Crash remained original twinui.pcshell.dll BEX64 `0xc0000409` offset `0x00000000003bbbcf` (exit 0x000005BB). No 0xC0000142.
+
+### Interpretation
+- 0xC0000142 init failure did not reproduce on this pass (clean run, full init). Sequencing markers remove ambiguity: TLS->hooks->DllMain completed.
+- Fixed single-page PAGE_GUARD avoided the previous self-inflicted 0x80000001 crash but captured nothing: VEH only logs when `RIP==base+0x3BBCC`; the observed crash RIP is `+0x3BBCF` (next instruction, same basic block). Guard may trigger on other page RIPs and single-step through, but the probe never logged the target address. Probe is armed but miss-targeted/too narrow.
+
+### Next
+- RED->GREEN: widen probe match to log on RIP in `base+0x3BBC0..+0x3BBD6` (or include +0x3BBCF) and capture rcx/vptr/rax context; keep bounded count and single-page guard. If page single-step overhead is problematic, switch to DR0 hardware breakpoint on +0x3BBCC/+0x3BBCF.

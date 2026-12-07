@@ -4541,6 +4541,42 @@ extern "C" int WINAPI Wrp81SehCrashDisposition(
     return 0; // EXCEPTION_CONTINUE_SEARCH
 }
 
+extern "C" int WINAPI Wrp81FormatSeqMarker(
+    const char* phase,
+    unsigned long pid,
+    unsigned long tid,
+    const char* status,
+    int flushed,
+    char* out,
+    unsigned int outCap) {
+    if (phase == nullptr || phase[0] == '\0' || status == nullptr || out == nullptr || outCap == 0) {
+        if (out != nullptr && outCap > 0) out[0] = '\0';
+        return -1;
+    }
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: seq phase=%s pid=%lu tid=%lu status=%s flush=%d",
+        phase, pid, tid, status, flushed ? 1 : 0);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
+static void Wrp81LogSeqMarker(const char* phase, const char* status) noexcept {
+    char line[256] = {};
+    const int n = Wrp81FormatSeqMarker(phase,
+        static_cast<unsigned long>(GetCurrentProcessId()),
+        static_cast<unsigned long>(GetCurrentThreadId()),
+        status, 1, line, static_cast<unsigned int>(sizeof(line)));
+    if (n > 0) {
+        char outLine[280] = {};
+        std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+        Wrp81LogMessage(outLine);
+    }
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiLoopProbe(
     unsigned long long rcxReg,
     unsigned long long vptr,
@@ -4951,8 +4987,10 @@ extern "C" BOOL WINAPI Wrp81InstallThemeLayoutProbe(HMODULE module) noexcept {
 
 extern "C" BOOL InstallWrp81Hooks() {
     static BOOL installed = FALSE;
+    Wrp81LogSeqMarker("hooks_install", "begin");
     if (installed) {
         Wrp81LogMessage("iat: already installed\r\n");
+        Wrp81LogSeqMarker("hooks_install", "already_installed");
         return TRUE;
     }
 
@@ -5313,11 +5351,13 @@ extern "C" BOOL InstallWrp81Hooks() {
 
     if (!coCreatePatched) {
         Wrp81LogMessage("iat: CoCreateInstance slot not found\r\n");
+        Wrp81LogSeqMarker("hooks_install", "fail_no_cocreate");
         return FALSE;
     }
 
     installed = TRUE;
     Wrp81LogMessage("iat: hooks installed\r\n");
+    Wrp81LogSeqMarker("hooks_install", "end");
     return TRUE;
 }
 
@@ -5326,6 +5366,7 @@ extern "C" BOOL InstallWrp81Hooks() {
 // directory but does not register source-level pointer declarations itself.
 static void NTAPI Wrp81TlsCallback(PVOID, DWORD reason, PVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
+        Wrp81LogSeqMarker("tls_attach", "begin");
         // SHUNIMPL.DLL's user DllMain calls FindAtomW(L"FailObsoleteShellAPIs")
         // and returns FALSE when that atom is absent. This host's Win10
         // SHUNIMPL is reached through the 8.1 explorer's import graph without
@@ -5337,7 +5378,9 @@ static void NTAPI Wrp81TlsCallback(PVOID, DWORD reason, PVOID) {
         Wrp81LogMessage(atom != 0
             ? "tls: FailObsoleteShellAPIs atom present\r\n"
             : "tls: AddAtomW(FailObsoleteShellAPIs) FAILED\r\n");
+        Wrp81LogSeqMarker("tls_attach", atom != 0 ? "atom_ok" : "atom_fail");
         InstallWrp81Hooks();
+        Wrp81LogSeqMarker("tls_attach", "end");
     }
 }
 
@@ -5359,6 +5402,7 @@ extern "C" BOOL Wrp81SelfTest() {
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
+        Wrp81LogSeqMarker("dllmain_attach", "begin");
         Wrp81SetModuleHandle(module);
         DisableThreadLibraryCalls(module);
         g_vehHostModule = GetModuleHandleW(nullptr);
@@ -5371,6 +5415,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             std::snprintf(vehLine, sizeof(vehLine), "wrp81: VEH installed handle=%p\r\n", g_vehHandle);
             Wrp81LogMessage(vehLine);
         }
+        Wrp81LogSeqMarker("dllmain_attach", "veh_ready");
 
         // Explorer7-style defensive init: ensure common controls classes used by the
         // Win8.1 tray (ToolbarWindow32/SysPager/tooltips/rebar/SysLink) are registered
@@ -5388,6 +5433,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             static_cast<unsigned long>(icc.dwICC), static_cast<int>(iccOk),
             static_cast<unsigned long>(GetLastError()));
         Wrp81LogMessage(iccLine);
+        Wrp81LogSeqMarker("dllmain_attach", "end");
     }
     return TRUE;
 }
