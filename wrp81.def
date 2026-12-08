@@ -122,6 +122,8 @@ EXPORTS
     Wrp81TwinuiLoopArrayRangePlausible
     Wrp81TwinuiLoopR13IsNonTrivialCanonical
     Wrp81FormatTwinuiR13CandidateLine
+    Wrp81TwinuiThreadAttachShouldArmDr0
+    Wrp81FormatTwinuiThreadArmSummary
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

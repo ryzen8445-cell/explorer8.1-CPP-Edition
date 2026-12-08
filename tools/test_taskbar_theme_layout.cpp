@@ -100,6 +100,9 @@ using TwinuiR13NonTrivialFn = BOOL (WINAPI *)(unsigned long long r13);
 using TwinuiR13CandidateFmtFn = int (WINAPI *)(unsigned long long r13, unsigned int off, int inRange,
     int beginReadable, unsigned long long beginPtr, int endReadable, unsigned long long endPtr,
     char* out, unsigned int outCap);
+
+using TwinuiThreadAttachShouldArmDr0Fn = BOOL (WINAPI *)(int probeArmed, unsigned long long target);
+using TwinuiThreadArmSummaryFmtFn = int (WINAPI *)(long newThreadsArmed, long dr0Failures, int guardArmed, char* out, unsigned int outCap);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -305,6 +308,16 @@ int main() {
     TwinuiR13CandidateFmtFn r13CandFmt = nullptr;
     std::memcpy(&r13CandFmt, &rawR13CandFmt, sizeof(r13CandFmt));
     Check(r13CandFmt != nullptr, "twinui-r13-candidate-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawThreadAttachShouldArm = GetProcAddress(dll, "Wrp81TwinuiThreadAttachShouldArmDr0");
+    TwinuiThreadAttachShouldArmDr0Fn threadAttachShouldArm = nullptr;
+    std::memcpy(&threadAttachShouldArm, &rawThreadAttachShouldArm, sizeof(threadAttachShouldArm));
+    Check(threadAttachShouldArm != nullptr, "twinui-thread-attach-should-arm-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawThreadArmSummaryFmt = GetProcAddress(dll, "Wrp81FormatTwinuiThreadArmSummary");
+    TwinuiThreadArmSummaryFmtFn threadArmSummaryFmt = nullptr;
+    std::memcpy(&threadArmSummaryFmt, &rawThreadArmSummaryFmt, sizeof(threadArmSummaryFmt));
+    Check(threadArmSummaryFmt != nullptr, "twinui-thread-arm-summary-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -760,6 +773,21 @@ int main() {
         Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "twinui-r13-candidate-format-unreadable");
         char small[16] = {};
         Check(r13CandFmt(1,2,3,1,4,1,5,small,(unsigned)sizeof(small)) < 0, "twinui-r13-candidate-format-truncates");
+    }
+
+    if (threadAttachShouldArm != nullptr) {
+        Check(threadAttachShouldArm(1, 0x00007FFFD585BBCCull) == TRUE, "twinui-thread-attach-should-arm-when-armed");
+        Check(threadAttachShouldArm(0, 0x00007FFFD585BBCCull) == FALSE, "twinui-thread-attach-should-arm-not-armed");
+        Check(threadAttachShouldArm(1, 0x0ull) == FALSE, "twinui-thread-attach-should-arm-no-target");
+    }
+
+    if (threadArmSummaryFmt != nullptr) {
+        char buf[256] = {};
+        const int n = threadArmSummaryFmt(3, 1, 1, buf, (unsigned)sizeof(buf));
+        const char* expected = "wrp81: twinui-thread-arm newThreadsArmed=3 dr0Failures=1 guardArmed=1";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-thread-arm-summary-format");
+        char small[16] = {};
+        Check(threadArmSummaryFmt(1,2,3,small,(unsigned)sizeof(small)) < 0, "twinui-thread-arm-summary-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {

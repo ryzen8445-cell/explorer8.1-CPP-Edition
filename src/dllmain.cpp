@@ -4819,9 +4819,31 @@ extern "C" int WINAPI Wrp81FormatTwinuiLoopArraySample(
 static LONG g_twinuiLoopArraySampleLogs = 0;
 
 extern "C" BOOL WINAPI Wrp81TwinuiLoopR13IsNonTrivialCanonical(unsigned long long r13);
+extern "C" BOOL WINAPI Wrp81TwinuiThreadAttachShouldArmDr0(int probeArmed, unsigned long long target) {
+    return (probeArmed != 0 && target != 0) ? TRUE : FALSE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiThreadArmSummary(long newThreadsArmed, long dr0Failures, int guardArmed, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-thread-arm newThreadsArmed=%ld dr0Failures=%ld guardArmed=%d",
+        newThreadsArmed, dr0Failures, guardArmed ? 1 : 0);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiR13CandidateLine(unsigned long long r13, unsigned int off, int inRange, int beginReadable, unsigned long long beginPtr, int endReadable, unsigned long long endPtr, char* out, unsigned int outCap);
 
 static LONG g_twinuiR13CandidateLogs = 0;
+
+static LONG g_twinuiThreadAttachArmed = 0;
+static LONG g_twinuiThreadAttachDr0Failures = 0;
+static LONG g_twinuiThreadAttachLogs = 0;
+static LONG g_twinuiLoopProbeArmedState = 0;
 
 static void Wrp81LogTwinuiR13CandidateIfNonTrivial(unsigned long long r13, unsigned int off, int inRange) noexcept {
     if (g_twinuiR13CandidateLogs >= 8) return;
@@ -5402,6 +5424,7 @@ extern "C" BOOL WINAPI Wrp81InstallTwinuiLoopProbe(HMODULE module) noexcept {
     std::snprintf(line, sizeof(line), "wrp81: twinui-loop-probe armed (dr0+guard) threads=%d self=%d guard=%d\r\n",
         armed, selfArmed ? 1 : 0, guardOk ? 1 : 0);
     Wrp81LogMessage(line);
+    InterlockedExchange(&g_twinuiLoopProbeArmedState, 1);
     InterlockedExchange(&state, 1);
     return TRUE;
 }
@@ -5944,11 +5967,48 @@ extern "C" BOOL Wrp81SelfTest() {
     return ok ? TRUE : FALSE;
 }
 
+static void Wrp81ArmTwinuiProbeForCurrentThreadIfNeeded() noexcept {
+    const uintptr_t target = g_twinuiLoopProbeTarget;
+    if (Wrp81TwinuiThreadAttachShouldArmDr0(static_cast<int>(g_twinuiLoopProbeArmedState), static_cast<unsigned long long>(target)) != TRUE) {
+        return;
+    }
+    CONTEXT ctx = {};
+    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    if (!GetThreadContext(GetCurrentThread(), &ctx)) {
+        InterlockedIncrement(&g_twinuiThreadAttachDr0Failures);
+        return;
+    }
+    ctx.Dr0 = static_cast<DWORD64>(target);
+    ctx.Dr7 = Wrp81Dr7EnableLocalDr0(ctx.Dr7);
+    ctx.Dr6 = 0;
+    if (!SetThreadContext(GetCurrentThread(), &ctx)) {
+        InterlockedIncrement(&g_twinuiThreadAttachDr0Failures);
+        return;
+    }
+    const LONG armedCount = InterlockedIncrement(&g_twinuiThreadAttachArmed);
+    const LONG logs = g_twinuiThreadAttachLogs;
+    if (logs < 8) {
+        const LONG nlog = InterlockedIncrement(&g_twinuiThreadAttachLogs) - 1;
+        if (nlog < 8) {
+            char line[220] = {};
+            const int n = Wrp81FormatTwinuiThreadArmSummary(armedCount, g_twinuiThreadAttachDr0Failures, 1, line, static_cast<unsigned int>(sizeof(line)));
+            if (n > 0) {
+                char outLine[260] = {};
+                std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+                Wrp81LogMessage(outLine);
+            }
+        } else {
+            InterlockedDecrement(&g_twinuiThreadAttachLogs);
+        }
+    }
+}
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         Wrp81LogSeqMarker("dllmain_attach", "begin");
         Wrp81SetModuleHandle(module);
-        DisableThreadLibraryCalls(module);
+        // DisableThreadLibraryCalls intentionally omitted so we can arm DR0 on newly
+        // created threads after twinui-loop-probe is installed (bounded/cheap path).
         g_vehHostModule = GetModuleHandleW(nullptr);
         if (g_vehHandle == nullptr) {
             g_vehHandle = AddVectoredExceptionHandler(1, &Wrp81VectoredExceptionHandler);
@@ -5978,6 +6038,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             static_cast<unsigned long>(GetLastError()));
         Wrp81LogMessage(iccLine);
         Wrp81LogSeqMarker("dllmain_attach", "end");
+    } else if (reason == DLL_THREAD_ATTACH) {
+        Wrp81ArmTwinuiProbeForCurrentThreadIfNeeded();
     }
     return TRUE;
 }
