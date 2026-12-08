@@ -2418,9 +2418,18 @@ static void Wrp81StoreRealGetProcAddress(void* previous) noexcept {
     }
 }
 
+static bool Wrp81ProcNameIsOrdinal(LPCSTR name) {
+    return reinterpret_cast<uintptr_t>(name) <= 0xFFFFu;
+}
+extern "C" int WINAPI Wrp81ShouldLogGetProcAddressName(const char* name);
+extern "C" int WINAPI Wrp81FormatGetProcAddressLookupLine(
+    const char* procName, unsigned long long moduleBase, unsigned long long ret, unsigned long err,
+    char* out, unsigned int outCap);
+
 extern "C" FARPROC WINAPI Wrp81CreateWindowInBandProcAddressShim(
     HMODULE module, LPCSTR name) noexcept {
-    if (name != nullptr && std::strcmp(name, "CreateWindowInBand") == 0) {
+    const bool ordinal = Wrp81ProcNameIsOrdinal(name);
+    if (!ordinal && name != nullptr && std::strcmp(name, "CreateWindowInBand") == 0) {
         Wrp81LogMessage(
             "wrp81: GetProcAddress shim returned CreateWindowInBand hook\r\n");
         FARPROC result = nullptr;
@@ -2437,7 +2446,24 @@ extern "C" FARPROC WINAPI Wrp81CreateWindowInBandProcAddressShim(
     if (real == nullptr) {
         real = &GetProcAddress;
     }
-    return real(module, name);
+    const bool shouldLog = (!ordinal && name != nullptr && Wrp81ShouldLogGetProcAddressName(name) != 0);
+    if (!shouldLog) {
+        return real(module, name);
+    }
+    SetLastError(0);
+    const FARPROC ret = real(module, name);
+    const DWORD err = GetLastError();
+    char line[320] = {};
+    unsigned long long retBits = 0;
+    std::memcpy(&retBits, &ret, sizeof(ret) < sizeof(retBits) ? sizeof(ret) : sizeof(retBits));
+    if (Wrp81FormatGetProcAddressLookupLine(name,
+            (unsigned long long)(uintptr_t)module, retBits, (unsigned long)err,
+            line, (unsigned)sizeof(line)) > 0) {
+        std::strcat(line, "\r\n");
+        Wrp81LogMessage(line);
+    }
+    SetLastError(err);
+    return ret;
 }
 
 // Minimal ntdll loader-notification ABI. Declared locally instead of adding a
@@ -4866,6 +4892,47 @@ extern "C" int WINAPI Wrp81FormatChangeWindowMessageFilterExLine(
     return n;
 }
 
+extern "C" int WINAPI Wrp81FormatIatHookStatusLine(
+    const char* name, int hooked, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0 || name == nullptr) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "iat: %s %s", name, hooked ? "hooked" : "slot not found");
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
+extern "C" int WINAPI Wrp81ShouldLogGetProcAddressName(const char* name) {
+    if (name == nullptr) return 0;
+    // Only named exports (ordinal lookups pass nullptr/ordinal in high-word==0 cases handled by caller).
+    static const char* const kNames[] = {
+        "RegisterShellHookWindow",
+        "DeregisterShellHookWindow",
+        "SetTaskmanWindow",
+        "GetTaskmanWindow",
+        "SetShellWindow",
+        "SetShellWindowEx",
+        "ChangeWindowMessageFilter",
+    };
+    for (const char* k : kNames) {
+        if (std::strcmp(name, k) == 0) return 1;
+    }
+    return 0;
+}
+
+extern "C" int WINAPI Wrp81FormatGetProcAddressLookupLine(
+    const char* procName, unsigned long long moduleBase, unsigned long long ret, unsigned long err,
+    char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0 || procName == nullptr) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: getprocaddress name=%s module=0x%016llX ret=0x%016llX err=%lu",
+        procName, moduleBase, ret, err);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
+
 using Fn_RegisterShellHookWindow = BOOL (WINAPI *)(HWND);
 using Fn_DeregisterShellHookWindow = BOOL (WINAPI *)(HWND);
 using Fn_SetTaskmanWindow = BOOL (WINAPI *)(HWND);
@@ -6055,48 +6122,65 @@ extern "C" BOOL InstallWrp81Hooks() {
         "DispatchMessageW", 0, false,
         reinterpret_cast<void*>(&Hooked_DispatchMessageW),
         &realDispatchMessageW);
+    auto logIatStatus = [](const char* name, BOOL hooked) {
+        char line[160] = {};
+        if (Wrp81FormatIatHookStatusLine(name, hooked ? 1 : 0, line, (unsigned)sizeof(line)) > 0) {
+            std::strcat(line, "\r\n");
+            Wrp81LogMessage(line);
+        }
+    };
     void* realRegisterShellHookWindow = nullptr;
     const BOOL guardRegisterShellHookWindow = PatchImport(host, "user32.dll", "RegisterShellHookWindow",
         0, false, reinterpret_cast<void*>(&Hooked_RegisterShellHookWindow), &realRegisterShellHookWindow);
     if (guardRegisterShellHookWindow) {
         std::memcpy(&g_realRegisterShellHookWindow, &realRegisterShellHookWindow, sizeof(g_realRegisterShellHookWindow));
-        Wrp81LogMessage("iat: RegisterShellHookWindow hooked\r\n");
     }
+    logIatStatus("RegisterShellHookWindow", guardRegisterShellHookWindow);
     void* realDeregisterShellHookWindow = nullptr;
     const BOOL guardDeregisterShellHookWindow = PatchImport(host, "user32.dll", "DeregisterShellHookWindow",
         0, false, reinterpret_cast<void*>(&Hooked_DeregisterShellHookWindow), &realDeregisterShellHookWindow);
     if (guardDeregisterShellHookWindow) {
         std::memcpy(&g_realDeregisterShellHookWindow, &realDeregisterShellHookWindow, sizeof(g_realDeregisterShellHookWindow));
     }
+    logIatStatus("DeregisterShellHookWindow", guardDeregisterShellHookWindow);
     void* realSetTaskmanWindow = nullptr;
     const BOOL guardSetTaskmanWindow = PatchImport(host, "user32.dll", "SetTaskmanWindow",
         0, false, reinterpret_cast<void*>(&Hooked_SetTaskmanWindow), &realSetTaskmanWindow);
     if (guardSetTaskmanWindow) {
         std::memcpy(&g_realSetTaskmanWindow, &realSetTaskmanWindow, sizeof(g_realSetTaskmanWindow));
-        Wrp81LogMessage("iat: SetTaskmanWindow hooked\r\n");
-    } else {
-        Wrp81LogMessage("iat: SetTaskmanWindow slot not found\r\n");
     }
+    logIatStatus("SetTaskmanWindow", guardSetTaskmanWindow);
     void* realSetShellWindow = nullptr;
     const BOOL guardSetShellWindow = PatchImport(host, "user32.dll", "SetShellWindow",
         0, false, reinterpret_cast<void*>(&Hooked_SetShellWindow), &realSetShellWindow);
     if (guardSetShellWindow) {
         std::memcpy(&g_realSetShellWindow, &realSetShellWindow, sizeof(g_realSetShellWindow));
-        Wrp81LogMessage("iat: SetShellWindow hooked\r\n");
     }
+    logIatStatus("SetShellWindow", guardSetShellWindow);
     void* realCwmfEx = nullptr;
     const BOOL guardCwmfEx = PatchImport(host, "user32.dll", "ChangeWindowMessageFilterEx",
         0, false, reinterpret_cast<void*>(&Hooked_ChangeWindowMessageFilterEx), &realCwmfEx);
     if (guardCwmfEx) {
         std::memcpy(&g_realChangeWindowMessageFilterEx, &realCwmfEx, sizeof(g_realChangeWindowMessageFilterEx));
-        Wrp81LogMessage("iat: ChangeWindowMessageFilterEx hooked\r\n");
     }
+    logIatStatus("ChangeWindowMessageFilterEx", guardCwmfEx);
     void* realCwmf = nullptr;
     const BOOL guardCwmf = PatchImport(host, "user32.dll", "ChangeWindowMessageFilter",
         0, false, reinterpret_cast<void*>(&Hooked_ChangeWindowMessageFilter), &realCwmf);
     if (guardCwmf) {
         std::memcpy(&g_realChangeWindowMessageFilter, &realCwmf, sizeof(g_realChangeWindowMessageFilter));
-        Wrp81LogMessage("iat: ChangeWindowMessageFilter hooked\r\n");
+    }
+    logIatStatus("ChangeWindowMessageFilter", guardCwmf);
+    // Also patch host GetProcAddress so dynamic shell-hook/taskman lookups are observable.
+    void* realHostGetProcAddress = nullptr;
+    const BOOL guardHostGetProcAddress = PatchImport(host, nullptr, "GetProcAddress",
+        0, false, reinterpret_cast<void*>(&Wrp81CreateWindowInBandProcAddressShim), &realHostGetProcAddress);
+    if (guardHostGetProcAddress && realHostGetProcAddress != nullptr &&
+        realHostGetProcAddress != reinterpret_cast<void*>(&Wrp81CreateWindowInBandProcAddressShim)) {
+        Wrp81StoreRealGetProcAddress(realHostGetProcAddress);
+        Wrp81LogMessage("iat: GetProcAddress hooked\r\n");
+    } else {
+        logIatStatus("GetProcAddress", guardHostGetProcAddress);
     }
     Wrp81SetRealShellGuardApis(realGetShellWindow, realFindWindowW,
         realFindWindowExW, realShowWindow, realCreateWindowExW,

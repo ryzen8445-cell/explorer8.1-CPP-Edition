@@ -117,6 +117,10 @@ using ShellHookRegisterFmtFn = int (WINAPI *)(unsigned long long hwnd, int ret, 
 using SetTaskmanWindowFmtFn = int (WINAPI *)(unsigned long long hwnd, int ret, unsigned long err, char* out, unsigned int outCap);
 using ChangeWindowMessageFilterExFmtFn = int (WINAPI *)(unsigned long long hwnd, unsigned int msg, unsigned long action, int ret, unsigned long err, char* out, unsigned int outCap);
 
+using IatHookStatusFmtFn = int (WINAPI *)(const char* name, int hooked, char* out, unsigned int outCap);
+using ShouldLogGetProcAddressNameFn = int (WINAPI *)(const char* name);
+using GetProcAddressLookupFmtFn = int (WINAPI *)(const char* procName, unsigned long long moduleBase, unsigned long long ret, unsigned long err, char* out, unsigned int outCap);
+
 using TwinuiLoopHoldUpShouldRearmGuardFn = BOOL (WINAPI *)(int skipped);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
@@ -373,6 +377,21 @@ int main() {
     ChangeWindowMessageFilterExFmtFn cwmf = nullptr;
     std::memcpy(&cwmf, &rawCwmf, sizeof(cwmf));
     Check(cwmf != nullptr, "cwmfex-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawIatStatus = GetProcAddress(dll, "Wrp81FormatIatHookStatusLine");
+    IatHookStatusFmtFn iatStatus = nullptr;
+    std::memcpy(&iatStatus, &rawIatStatus, sizeof(iatStatus));
+    Check(iatStatus != nullptr, "iat-hook-status-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawGpaShouldLog = GetProcAddress(dll, "Wrp81ShouldLogGetProcAddressName");
+    ShouldLogGetProcAddressNameFn gpaShouldLog = nullptr;
+    std::memcpy(&gpaShouldLog, &rawGpaShouldLog, sizeof(gpaShouldLog));
+    Check(gpaShouldLog != nullptr, "getprocaddress-should-log-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawGpaFmt = GetProcAddress(dll, "Wrp81FormatGetProcAddressLookupLine");
+    GetProcAddressLookupFmtFn gpaFmt = nullptr;
+    std::memcpy(&gpaFmt, &rawGpaFmt, sizeof(gpaFmt));
+    Check(gpaFmt != nullptr, "getprocaddress-lookup-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -924,6 +943,50 @@ int main() {
         Check(n > 0 && std::strcmp(buf, expected) == 0, "cwmfex-format");
         char small[16] = {};
         Check(cwmf(1,2,3,0,5,small,(unsigned)sizeof(small)) < 0, "cwmfex-format-truncates");
+    }
+
+    if (iatStatus != nullptr) {
+        char buf[192] = {};
+        int n = iatStatus("RegisterShellHookWindow", 1, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: RegisterShellHookWindow hooked") == 0, "iat-status-hooked-registershellhookwindow");
+        n = iatStatus("RegisterShellHookWindow", 0, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: RegisterShellHookWindow slot not found") == 0, "iat-status-missing-registershellhookwindow");
+        n = iatStatus("DeregisterShellHookWindow", 0, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: DeregisterShellHookWindow slot not found") == 0, "iat-status-missing-deregistershellhookwindow");
+        n = iatStatus("SetTaskmanWindow", 1, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: SetTaskmanWindow hooked") == 0, "iat-status-hooked-settaskmanwindow");
+        n = iatStatus("GetTaskmanWindow", 0, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: GetTaskmanWindow slot not found") == 0, "iat-status-missing-gettaskmanwindow");
+        n = iatStatus("SetShellWindow", 1, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: SetShellWindow hooked") == 0, "iat-status-hooked-setshellwindow");
+        n = iatStatus("SetShellWindowEx", 0, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: SetShellWindowEx slot not found") == 0, "iat-status-missing-setshellwindowex");
+        n = iatStatus("ChangeWindowMessageFilter", 1, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "iat: ChangeWindowMessageFilter hooked") == 0, "iat-status-hooked-cwmf");
+        char small[16] = {};
+        Check(iatStatus("SetTaskmanWindow", 1, small, (unsigned)sizeof(small)) < 0, "iat-status-truncates");
+    }
+
+    if (gpaShouldLog != nullptr) {
+        Check(gpaShouldLog("RegisterShellHookWindow") == 1, "gpa-should-log-registershellhookwindow");
+        Check(gpaShouldLog("DeregisterShellHookWindow") == 1, "gpa-should-log-deregistershellhookwindow");
+        Check(gpaShouldLog("SetTaskmanWindow") == 1, "gpa-should-log-settaskmanwindow");
+        Check(gpaShouldLog("GetTaskmanWindow") == 1, "gpa-should-log-gettaskmanwindow");
+        Check(gpaShouldLog("SetShellWindow") == 1, "gpa-should-log-setshellwindow");
+        Check(gpaShouldLog("SetShellWindowEx") == 1, "gpa-should-log-setshellwindowex");
+        Check(gpaShouldLog("ChangeWindowMessageFilter") == 1, "gpa-should-log-cwmf");
+        Check(gpaShouldLog("ChangeWindowMessageFilterEx") == 0, "gpa-should-not-log-cwmfex");
+        Check(gpaShouldLog("CreateWindowExW") == 0, "gpa-should-not-log-unrelated");
+        Check(gpaShouldLog(nullptr) == 0, "gpa-should-not-log-null");
+    }
+
+    if (gpaFmt != nullptr) {
+        char buf[320] = {};
+        const int n = gpaFmt("RegisterShellHookWindow", 0x00007FFF12340000ull, 0x00007FFF56780000ull, 0, buf, (unsigned)sizeof(buf));
+        const char* expected = "wrp81: getprocaddress name=RegisterShellHookWindow module=0x00007FFF12340000 ret=0x00007FFF56780000 err=0";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "gpa-lookup-format");
+        char small[16] = {};
+        Check(gpaFmt("SetTaskmanWindow", 1, 2, 3, small, (unsigned)sizeof(small)) < 0, "gpa-lookup-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {

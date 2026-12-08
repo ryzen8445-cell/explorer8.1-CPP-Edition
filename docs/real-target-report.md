@@ -15832,3 +15832,32 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome
 - Observability landed (RED->GREEN) and confirmed a real constraint: Win8.1 explorer host IAT does not expose `RegisterShellHookWindow`/`SetTaskmanWindow`/`SetShellWindow` by name (only CWMFEx hooked). Taskbar button population blocker remains unresolved. Pass also showed AppHangB1 anomaly (not 0xc0000409). Temporary hold-up guard remains safety-only (not root-cause fix). Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+## 10bw. Dynamic shell-hook/taskman GetProcAddress + IAT-status observability (1 clean pass) (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `ae6fd9b05a28765b81b2138e1739a127c534b222` (`main`). Lockstep verified before edits: `wrp81.dll=5604B4359E93C29A109661D791927BAD6E24D2162228570D199E9D065AC3F125`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Runners matched. Sandbox/WindowsSandboxClient/vmwp = 0.
+
+### RED -> GREEN (observability only, no taskbar behavior change)
+- RED: added tests for `Wrp81FormatIatHookStatusLine`, `Wrp81ShouldLogGetProcAddressName`, `Wrp81FormatGetProcAddressLookupLine` covering RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/GetTaskmanWindow/SetShellWindow/SetShellWindowEx/ChangeWindowMessageFilter (and CWMFEx preserved). Targeted run: 3 missing-symbol failures (`iat-hook-status-format-symbol`, `getprocaddress-should-log-symbol`, `getprocaddress-lookup-format-symbol`) RESULT failures=3.
+- GREEN: implemented/exported the 3 helpers. Logged explicit hook/slot-not-found status for RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow/ChangeWindowMessageFilterEx/ChangeWindowMessageFilter. Extended GetProcAddress shim (safe for ordinals) to log only matching target-name lookups (preserving return/GetLastError) and patched host GetProcAddress IAT. Existing twinui.pcshell/serviceprovider GetProcAddress shim path remains active. Targeted test RESULT failures=0.
+- Build: `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced dist/payload/runner. Lockstep verified:
+  - `wrp81.dll = 9A143D966D5FDFA8910D8D1B6AD0B09AA736148BE95E35C9FA922D6BC7A60C8B` (root/dist/sandbox\payload)
+  - `explorer = 28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### Guarded Sandbox pass (1, killed/verified SB_LEFT=0)
+- **10bw_p1 (`sandbox\output`)**: summary `758C1A93AAB44D637671A52538D6AE4AADB512E7CE26F73506BC392F735A37EB` (10379B) `RUN_AT=2026-12-08T15:32:34.6826686+00:00 RUN_COMPLETE=1 LAUNCH_PID=4956 NOTEPAD_PID=5056 TARGET_EXITED=0 WER_FILE_COUNT=0 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `D7F6E5C4E97FD654CD7D942D74CF2847B963BBFBDB31BF40BB0B4C0A7D9653EE` (150647B, 562 lines). Capture `10925B4C997F53874A35518F983F34D822F0E7AFF4439B17F13FD4E30E100B1F`.
+
+### Proven facts
+- Host IAT status (PID 4956): `RegisterShellHookWindow slot not found`, `DeregisterShellHookWindow slot not found`, `SetTaskmanWindow slot not found`, `SetShellWindow slot not found`, `ChangeWindowMessageFilterEx hooked`, `ChangeWindowMessageFilter slot not found`, `GetProcAddress hooked`.
+- `RegisterWindowMessageW name=SHELLHOOK -> 49192` (0xC028) and `name=TaskbarButtonCreated -> 49313` observed.
+- `twinui CreateWindowInBand shim installed` observed (twinui.pcshell.dll patched; GetProcAddress shim active there too).
+- `getprocaddress name=` matching-target lookup lines observed: **0**. No RegisterShellHookWindow/SetTaskmanWindow/SetShellWindow call-log lines observed.
+- No AppHangB1 / no 0xc0000409 in this pass (`WER_FILE_COUNT=0`, `TARGET_EXITED=0`).
+
+### Clues / limits (not proof)
+- Absence of named GetProcAddress lookups is only evidence for code paths that went through hooked GetProcAddress IATs (host + twinui.pcshell/serviceprovider shim points). It does not prove no module resolved these APIs by ordinal, by direct import from another module, or via an unhooked GetProcAddress IAT in another loaded module.
+- The pass was clean (no AppHangB1) unlike 10bv_p1, but a single pass does not prove the hang is gone.
+- Taskbar icon/button population remains unresolved; this step only narrowed dynamic-resolution visibility.
+- Guest OS is Sandbox image 19041 (`OS_BUILD/OS_CURRENTBUILD=19041`), not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.

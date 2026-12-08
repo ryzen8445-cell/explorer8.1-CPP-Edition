@@ -132,6 +132,9 @@ EXPORTS
     Wrp81FormatRegisterShellHookWindowLine
     Wrp81FormatSetTaskmanWindowLine
     Wrp81FormatChangeWindowMessageFilterExLine
+    Wrp81FormatIatHookStatusLine
+    Wrp81ShouldLogGetProcAddressName
+    Wrp81FormatGetProcAddressLookupLine
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe
