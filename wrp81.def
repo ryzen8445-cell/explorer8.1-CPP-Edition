@@ -120,6 +120,8 @@ EXPORTS
     Wrp81FormatTwinuiLoopProbeSummary
     Wrp81TwinuiLoopArrayShouldSample
     Wrp81TwinuiLoopArrayRangePlausible
+    Wrp81TwinuiLoopR13IsNonTrivialCanonical
+    Wrp81FormatTwinuiR13CandidateLine
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

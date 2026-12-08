@@ -95,6 +95,11 @@ using TwinuiLoopArraySampleFmtFn = int (WINAPI *)(unsigned long long r13,
 
 using TwinuiLoopArrayRangePlausibleFn = BOOL (WINAPI *)(int beginReadable, int endReadable,
     unsigned long long beginPtr, unsigned long long endPtr, long long* outElems);
+
+using TwinuiR13NonTrivialFn = BOOL (WINAPI *)(unsigned long long r13);
+using TwinuiR13CandidateFmtFn = int (WINAPI *)(unsigned long long r13, unsigned int off, int inRange,
+    int beginReadable, unsigned long long beginPtr, int endReadable, unsigned long long endPtr,
+    char* out, unsigned int outCap);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -290,6 +295,16 @@ int main() {
     TwinuiLoopArrayRangePlausibleFn arrayRangePlausible = nullptr;
     std::memcpy(&arrayRangePlausible, &rawArrayRangePlausible, sizeof(arrayRangePlausible));
     Check(arrayRangePlausible != nullptr, "twinui-loop-array-range-plausible-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawR13NonTrivial = GetProcAddress(dll, "Wrp81TwinuiLoopR13IsNonTrivialCanonical");
+    TwinuiR13NonTrivialFn r13NonTrivial = nullptr;
+    std::memcpy(&r13NonTrivial, &rawR13NonTrivial, sizeof(r13NonTrivial));
+    Check(r13NonTrivial != nullptr, "twinui-r13-nontrivial-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawR13CandFmt = GetProcAddress(dll, "Wrp81FormatTwinuiR13CandidateLine");
+    TwinuiR13CandidateFmtFn r13CandFmt = nullptr;
+    std::memcpy(&r13CandFmt, &rawR13CandFmt, sizeof(r13CandFmt));
+    Check(r13CandFmt != nullptr, "twinui-r13-candidate-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -716,6 +731,35 @@ int main() {
             "twinui-loop-array-range-plausible-too-large");
         Check(arrayRangePlausible(1, 1, 0x1000ull, 0x1018ull, nullptr) == FALSE,
             "twinui-loop-array-range-plausible-null-out");
+    }
+
+    if (r13NonTrivial != nullptr) {
+        Check(r13NonTrivial(0x0000000000010000ull) == TRUE, "twinui-r13-nontrivial-min");
+        Check(r13NonTrivial(0x00007FFFD651FA00ull) == TRUE, "twinui-r13-nontrivial-canonical");
+        Check(r13NonTrivial(0x0000000000000001ull) == FALSE, "twinui-r13-nontrivial-small");
+        Check(r13NonTrivial(0x000000000000FFFFull) == FALSE, "twinui-r13-nontrivial-below-min");
+        Check(r13NonTrivial(0x0000800000000000ull) == FALSE, "twinui-r13-nontrivial-kernel");
+        Check(r13NonTrivial(0x0ull) == FALSE, "twinui-r13-nontrivial-null");
+    }
+
+    if (r13CandFmt != nullptr) {
+        char buf[512] = {};
+        const int n = r13CandFmt(0x00007FFFD651FA00ull, 0x3BBCF, 1,
+            1, 0x0000020000001000ull, 1, 0x0000020000001020ull,
+            buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: twinui-r13-candidate r13=0x00007FFFD651FA00 off=0x0003BBCF inRange=1 begin=0x0000020000001000 end=0x0000020000001020";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-r13-candidate-format-readable");
+
+        char buf2[512] = {};
+        const int n2 = r13CandFmt(0x0000000000010000ull, 0x3B514, 0,
+            0, 0x0ull, 0, 0x0ull,
+            buf2, (unsigned)sizeof(buf2));
+        const char* expected2 =
+            "wrp81: twinui-r13-candidate r13=0x0000000000010000 off=0x0003B514 inRange=0 begin=? end=?";
+        Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "twinui-r13-candidate-format-unreadable");
+        char small[16] = {};
+        Check(r13CandFmt(1,2,3,1,4,1,5,small,(unsigned)sizeof(small)) < 0, "twinui-r13-candidate-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {

@@ -4818,6 +4818,44 @@ extern "C" int WINAPI Wrp81FormatTwinuiLoopArraySample(
 
 static LONG g_twinuiLoopArraySampleLogs = 0;
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopR13IsNonTrivialCanonical(unsigned long long r13);
+extern "C" int WINAPI Wrp81FormatTwinuiR13CandidateLine(unsigned long long r13, unsigned int off, int inRange, int beginReadable, unsigned long long beginPtr, int endReadable, unsigned long long endPtr, char* out, unsigned int outCap);
+
+static LONG g_twinuiR13CandidateLogs = 0;
+
+static void Wrp81LogTwinuiR13CandidateIfNonTrivial(unsigned long long r13, unsigned int off, int inRange) noexcept {
+    if (g_twinuiR13CandidateLogs >= 8) return;
+    if (Wrp81TwinuiLoopR13IsNonTrivialCanonical(r13) != TRUE) return;
+    unsigned long long beginPtr = 0;
+    unsigned long long endPtr = 0;
+    int beginReadable = 0;
+    int endReadable = 0;
+    SIZE_T got = 0;
+    const unsigned long long beginAddr = r13 + 0x120ull;
+    const unsigned long long endAddr = r13 + 0x128ull;
+    if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(beginAddr)),
+            &beginPtr, sizeof(beginPtr), &got) && got == sizeof(beginPtr)) {
+        beginReadable = 1;
+    }
+    got = 0;
+    if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(endAddr)),
+            &endPtr, sizeof(endPtr), &got) && got == sizeof(endPtr)) {
+        endReadable = 1;
+    }
+    const LONG nlog = InterlockedIncrement(&g_twinuiR13CandidateLogs) - 1;
+    if (nlog >= 8) {
+        InterlockedDecrement(&g_twinuiR13CandidateLogs);
+        return;
+    }
+    char line[320] = {};
+    const int n = Wrp81FormatTwinuiR13CandidateLine(r13, off, inRange, beginReadable, beginPtr, endReadable, endPtr, line, static_cast<unsigned int>(sizeof(line)));
+    if (n > 0) {
+        char outLine[360] = {};
+        std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+        Wrp81LogMessage(outLine);
+    }
+}
+
 static void Wrp81LogTwinuiLoopArraySampleIfPopulated(unsigned long long r13,
     unsigned long long beginPtr, unsigned long long endPtr, int beginReadable, int endReadable) noexcept {
     if (g_twinuiLoopArraySampleLogs >= 8) return;
@@ -4857,6 +4895,41 @@ static void Wrp81LogTwinuiLoopArraySampleIfPopulated(unsigned long long r13,
         std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
         Wrp81LogMessage(outLine);
     }
+}
+
+extern "C" BOOL WINAPI Wrp81TwinuiLoopR13IsNonTrivialCanonical(unsigned long long r13) {
+    const unsigned long long userMax = 0x0000800000000000ull;
+    if (r13 < 0x00010000ull) return FALSE;
+    if (r13 >= userMax) return FALSE;
+    return TRUE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiR13CandidateLine(
+    unsigned long long r13,
+    unsigned int off,
+    int inRange,
+    int beginReadable,
+    unsigned long long beginPtr,
+    int endReadable,
+    unsigned long long endPtr,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    char beginBuf[32] = {};
+    char endBuf[32] = {};
+    if (beginReadable) std::snprintf(beginBuf, sizeof(beginBuf), "0x%016llX", beginPtr);
+    else std::snprintf(beginBuf, sizeof(beginBuf), "?");
+    if (endReadable) std::snprintf(endBuf, sizeof(endBuf), "0x%016llX", endPtr);
+    else std::snprintf(endBuf, sizeof(endBuf), "?");
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-r13-candidate r13=0x%016llX off=0x%08X inRange=%d begin=%s end=%s",
+        r13, off, inRange ? 1 : 0, beginBuf, endBuf);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
 }
 
 extern "C" int WINAPI Wrp81FormatTwinuiLoopProbeEx(
@@ -5119,6 +5192,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                             Wrp81LogMessage(sout);
                         }
                         Wrp81LogTwinuiLoopArraySampleIfPopulated(r13, beginPtr, endPtr, beginReadable, endReadable);
+                        Wrp81LogTwinuiR13CandidateIfNonTrivial(r13, static_cast<unsigned int>(rip - base), 1);
                     }
                     // disarm DR0 for this thread to avoid infinite breakpoint loop
                     info->ContextRecord->Dr0 = 0;
@@ -5212,6 +5286,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                                 Wrp81LogMessage(sout);
                             }
                             Wrp81LogTwinuiLoopArraySampleIfPopulated(r13, beginPtr, endPtr, beginReadable, endReadable);
+                            Wrp81LogTwinuiR13CandidateIfNonTrivial(r13, static_cast<unsigned int>(rip - base), 0);
                         }
                     }
                     // Arm DR0 on this (faulting) thread, single-step once, then re-arm guard.
