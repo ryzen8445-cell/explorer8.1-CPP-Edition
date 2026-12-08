@@ -15679,3 +15679,31 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome
 - New-thread DR0 arming is active and confirmed (8 thread-arm logs/pass, 0 dr0Failures). 6/6 passes on `B5BABE7C` completed cleanly (`TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `INRANGE=0`, `ARRAY=0`, `R13_CANDIDATE=0`, no `+0x3BBCF` crash). No escalation trigger. Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+## 10bo. 0x3BA70 loop-context telemetry (RED->GREEN) + 6 guarded Sandbox passes (2026-12-08, Sandbox)
+
+### Preflight
+- Baseline `2c32cadf5d2ff2cf3f11a92e8952998a905a5907`. Lockstep before edits: `wrp81.dll=B5BABE7C24A02162D9684DE6C09723001F14D1392261A435A13A15EEC6B1A5BA`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### RED -> GREEN
+- RED: added tests for `Wrp81TwinuiLoopContextShouldLog` and `Wrp81FormatTwinuiLoopContextLine` (0x3BA70/r13+0x120/+0x128 slot-context, bounded format, safe unreadable rejection). Targeted run: `FAIL twinui-loop-context-should-log-symbol hr=0x8007007F`, `FAIL twinui-loop-context-format-symbol hr=0x8007007F` (RESULT failures=2).
+- GREEN: implemented/exported both in `src/dllmain.cpp`/`wrp81.def`; wired bounded (cap 8) `twinui-loop-context` emission on guard/inRange probe hits when inRange/non-trivial-r13/readable-array context observed. Logger reads live twinui `.data` slot RVA `0xB6ADD8` when available (fallback expected `0x18003BA70`). Preserved existing inRange capture, guard/rearm summaries, array-sample telemetry, non-trivial r13 candidate telemetry, and new-thread DR0 arming.
+- Tests: targeted `RESULT failures=0`; `make -B tests` EXIT=0.
+
+### Build / lockstep
+- `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced payloads. Verified identical SHA-256:
+  - `wrp81.dll = 411E6377F01209142446ACBE415BC2980E7CBE6B2DD8922B492EEDB083B438BD` (root/dist/sandbox\payload)
+  - `explorer_wrp.exe` / `dist\explorer.exe` / `sandbox\payload\explorer.exe` = `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+- Telemetry commit: `3c0aa88` (local).
+
+### Guarded Sandbox passes (6, all killed/verified SB_LEFT=0)
+- **10bo_p1 (`sandbox\output_archive_10bo_p1`)**: summary `FBB9ED7ACC1B6208F286E6B95E612238F875CCF832B48F36690C0F341428719B` (9639B) `RUN_AT=2026-12-08T11:17:33.2054833+00:00 RUN_COMPLETE=1 LAUNCH_PID=4944 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=149828`. Log `474D929BAB4252B66A3AB9C133359688BB4C6153CEF96C04292141F320E6A6F2` (149828B, 552 lines, pid 4944). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Probe: 4 out-of-range 0x3B514/0x3B51B r13=0x1; thread-arm 8 dr0Failures=0. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+- **10bo_p2 (`sandbox\output_archive_10bo_p2`)**: summary `17A466B6A464C0FF1E20DAA8FCCCADD629AC3807A37A025D5B6488A55B172672` (19872B) `RUN_AT=2026-12-08T11:18:22.1714919+00:00 RUN_COMPLETE=1 LAUNCH_PID=4960 TARGET_EXITED=1 EXIT_CODE=0x000000FF WER_FILE_COUNT=7` (AppHangB1 explorer.exe WER present; not 0xc0000409/3bbbcf). Log `B6CE5B75EC68CA461963645610D5685DCA0A2CAB336B0D105AFF463A086BF9C0` (298422B, 1107 lines, PIDs 3452,4960). Capture `72A4508157A1A9FD5BADEF580AD3A9BA5EA1BACBEAEDDE50F2604033F9476B0F`. Probe: same 4 out-of-range guard hits per observed PID context, thread-arm 15 total. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 SP_PROBE=0`. No target crash signature.
+- **10bo_p3 (`sandbox\output_archive_10bo_p3`)**: summary `51FDC7912345077780F12B5F752B11EFA60A323B6B51E40234056813FFAEF65E` (9760B) `RUN_AT=2026-12-08T11:19:20.4736595+00:00 RUN_COMPLETE=1 LAUNCH_PID=4956 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=145877`. Log `BB9F9F2B38158C7B2C782C57FBC1B6193B91396FC965654CE91BE02E99486759` (145877B, 541 lines, pid 4956). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 SP_PROBE=0`. C028=4 MSG0428=13. No crash.
+- **10bo_p4 (`sandbox\output_archive_10bo_p4`)**: summary `B1F221C80196A31EE74C56C7007A75A0B0C44BA8A1AC241DF617BCFC5D684448` (11239B) `RUN_AT=2026-12-08T11:20:08.3069481+00:00 RUN_COMPLETE=1 LAUNCH_PID=4948 TARGET_EXITED=0 WER_FILE_COUNT=5` (AppHangB1 explorer.exe WER present; not 0xc0000409/3bbbcf). Log `FF123B9B45611C7DD336DA5D6B3C267D81941183DB91524A162DE436049C96FF` (224686B, 859 lines, PIDs 3052,4948). Capture `A410A72784DB0816DAB4B20A0250CF0753E613E7E7DD551749236843A438ECA2`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 SP_PROBE=0`. No target crash signature.
+- **10bo_p5 (`sandbox\output_archive_10bo_p5`)**: summary `6B2AA9296DB812BF9461DE21B1619AD0169627D63FC78C4E0BB083B82754EC96` (9758B) `RUN_AT=2026-12-08T11:20:54.1959706+00:00 RUN_COMPLETE=1 LAUNCH_PID=4936 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=149374`. Log `3AB8CCCA70A0097C024DE3490C83095CD91AF6FB1FAA589BA929D5EF517D52AD` (149374B, 555 lines, pid 4936). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+- **10bo_p6 (`sandbox\output_archive_10bo_p6`)**: summary `D4F6920D60B25678F0AEAE6CCFAD9C447A4C096AA1D46AD9F153A3AED911BE82` (9639B) `RUN_AT=2026-12-08T11:21:38.9724560+00:00 RUN_COMPLETE=1 LAUNCH_PID=4936 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=149945`. Log `36882136BBA7A6E2C74EED0C4930C737878FF47D21111EED4B6C1010517A7962` (149945B, 552 lines, pid 4936). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+
+### Outcome
+- 6/6 passes on `411E6377` completed with `RUN_COMPLETE=1` and `SB_LEFT=0` after each pass. No `+0x3BBCF` `0xc0000409` crash, no `inRange=1`, no array/r13-candidate/loop-context capture. p2/p4 showed AppHangB1 WER anomalies (p2 exited 0xFF; p4 stayed alive) but no target crash signature and not timeout/no-summary; captured as evidence. Sandbox/WindowsSandboxClient/vmwp counts 0.
