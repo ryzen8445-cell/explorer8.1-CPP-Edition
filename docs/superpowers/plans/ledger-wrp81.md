@@ -648,3 +648,11 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Stop:** 2 consecutive timeout/no-summary attempts (sandbox instability); did not keep hammering. No crash/inRange/array captured.
 - **Read-only inspection:** .data vtable-like slot at RVA 0xB6ADD8 points to 0x18003BA70 (neighbors 0x169A10/0x1698C0 etc.); no direct 64-bit ptr refs found to 0xB6ADC0/0xB6ADD8 by simple scan.
 - **End state:** sandbox process counts 0. No code changes.
+
+## 253 - 2026-12-08 - 10bl guarded stability pass (0cbf71a/237E1BE7)
+
+- **Preflight:** `main` @ `0cbf71a...`; lockstep 237E1BE7/28423A417/03C6D5D5 verified; sandbox counts 0; no rebuild.
+- **Pass (one, guarded):** archived to `sandbox\output_archive_10bl_guarded_pre`, payload log cleared. Summary SHA256 `31B555621E71CCD574EF94359F59F92A616AE640F64B05D918EED2B12E51E228` (9639B) RUN_AT=2026-12-08T08:33:58.8132509+00:00 RUN_COMPLETE=1 LAUNCH_PID=4976 TARGET_EXITED=0 WER=0 LOG_COPY_BYTES=152481. Log SHA256 `1B047B938D4E32B2DDB4787621943F7566436BFE437B5D641441CEA619E9E77A` (152481B, 546 lines, pid 4976). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`.
+- **Telemetry:** dr0+guard armed threads=13 self=1 guard=1. 4 out-of-range guard hits/summaries (0x3B514/0x3B51B, r13=0x1, begin/end=0, elems=-1, arrayReadable=0, rearms 0..3). INRANGE=0 ARRAY=0 SP_PROBE=0. Tray/AppMgr present (C028=5 MSG0428=13). No crash.
+- **Teardown:** WindowsSandbox/WindowsSandboxClient/vmwp force-killed; `SB_LEFT=0`.
+- **Interpretation:** guarded pass stable; no inRange/array capture.

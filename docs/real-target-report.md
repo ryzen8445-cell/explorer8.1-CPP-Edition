@@ -15594,3 +15594,25 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### End state
 - Sandbox/WindowsSandboxClient/vmwp process counts: 0.
+
+## 10bl. Guarded stability pass on 0cbf71a/237E1BE7... (2026-12-08, Sandbox)
+
+### Preflight
+- `main` @ `0cbf71a3041a48b4646c6cf77c34eb2a717aee72`. Lockstep verified (root/dist/sandbox\payload identical): `wrp81.dll=237E1BE7BC7A00BC638BDD2F359CA9E8B7F108AB65C73F83A1698D761D90E15A`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox/WindowsSandboxClient/vmwp count 0. No source/test/def rebuild.
+
+### Pass (one guarded run)
+- Output archived to `sandbox\output_archive_10bl_guarded_pre`; `sandbox\payload\wrp81.log` cleared before launch. Single `sandbox\wrp81_sandbox.wsb` run; waited for `RUN_COMPLETE=1`; then force-killed WindowsSandbox/WindowsSandboxClient/vmwp and verified `SB_LEFT=0`.
+- Summary SHA256 `31B555621E71CCD574EF94359F59F92A616AE640F64B05D918EED2B12E51E228` (9639 bytes): `RUN_AT=2026-12-08T08:33:58.8132509+00:00`, `RUN_COMPLETE=1`, `LAUNCH_PID=4976`, `TARGET_EXITED=0`, `WER_FILE_COUNT=0`, `CAPTURE_FILE=C:\wrp81_out\desktop_capture.bmp`, `LOG_COPY_BYTES=152481`.
+- Log SHA256 `1B047B938D4E32B2DDB4787621943F7566436BFE437B5D641441CEA619E9E77A` (152481 bytes, 546 lines, pid 4976 only). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF` (4705974 bytes).
+
+### Probe / telemetry
+- Armed: `[pid=4976 tid=5040] wrp81: twinui-loop-probe armed (dr0+guard) threads=13 self=1 guard=1`
+- Guard/summary (4 out-of-range; `INRANGE_COUNT=0`, `ARRAY_COUNT=0`, `SP_PROBE_COUNT=0`):
+  - `twinui-guard-tripwire ... off=0x0003B514 inRange=0 logs=0 rcx=0x00007FFFD5C105E0 rax=0x0000000000000001 vptr=0x0000000000000000 vptrReadable=1 rsi=0x0000000000000000 r12=0x00007FFFD564FA00 r13=0x0000000000000001 r14d=0xD55C0000`
+  - `twinui-loop-summary guardHits=1 outOfRange=1 rearms=0 inRangeLogs=0 r13=0x0000000000000001 begin=0x0000000000000000 end=0x0000000000000000 elems=-1 arrayReadable=0`
+  - (logs 1/2/3: offs 0x3B51B/0x3B514/0x3B51B, rearms 1/2/3, same non-plausible r13 state)
+- No `twinui-loop off=` inRange record. No `twinui-loop-array` line. No `wrp81: veh code=` crash-context. No `sp-probe` correlation.
+- Progression: `Shell_TrayWnd` + `ApplicationManager_DesktopShellWindow` present; `msg=0x0428` count 13, `msg=0xC028` count 5.
+
+### Interpretation
+- Sandbox stability confirmed for this guarded pass (completed + clean teardown). No crash/inRange/array capture; same out-of-range same-page neighbor pattern (`0x3B514/0x3B51B`, `r13=0x1`).
