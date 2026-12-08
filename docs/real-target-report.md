@@ -15919,3 +15919,22 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 - 10bx_p1 vs 10by_p1 difference (no calls vs calls) is not explained by this evidence; could be run variance/environment/startup timing, but that is unproven. 10by_p1 also had AppHangB1/target exit, unlike 10bx_p1.
 - Taskbar icon/button population remains unresolved. No second pass run due to anomaly/guardrail.
 - Guest OS is Sandbox image 19041 (`OS_BUILD/OS_CURRENTBUILD=19041`), not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.
+
+## 10bz. 10by_p1 call/exit trace (evidence-only, no code change) (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `ae60805062262e7f416a7d654a13f0481f47aecb` (`main`). Lockstep verified: `wrp81.dll=73F6335F6C34AE3985A18BDCCD9BFF7BF6BE6EE0E042B12D058237FEB378F219`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B` (root/dist/sandbox payload identical). Runners matched. SB counts 0. No code/build/sandbox pass.
+
+### Evidence inspected
+- 10by_p1 (`sandbox\output`): log `4087DE499C0BBB208A891CA718EC5B191E96F2ADCE97A439BB4ECF3F3132095D` (323361B,1375 lines), summary `4FB1AA63A8C63FA4B01FD08D05A61D0060089336EA10F2D9E60093C583F793E3` (20244B), capture `51F1031B9B1150017B6F06B18A8C077A950D6BE64A678FD131EB7929212A713C`. REA was not used to decompile external Windows binaries (shell32.dll/twinui.dll not present in workspace payload); local log+source inspection used.
+
+### Proven facts
+- PID 4960 tid 5032: serviceprovider IAT probe completed (`...SetShellWindow/ChangeWindowMessageFilter slot-not-found`) then `taskman SetTaskmanWindow hwnd=0x000000000002012C ret=1 err=0` then `shellhook RegisterShellHookWindow hwnd=0x000000000002012C ret=1 err=0` then normal window messages continued (`RegisterWindowMessageW name=SysFrostedWindow -> 49193`, SendMessage/PostMessage/DefWindowProc, TaskBand2/APVisual activity).
+- PID 4520 tid 4180 (`/LOADSAVEDWINDOWS`): same sequence (`taskman SetTaskmanWindow hwnd=0x00000000000401A0 ret=1 err=0`, `shellhook RegisterShellHookWindow hwnd=0x00000000000401A0 ret=1 err=0`) followed by normal shell/taskbar message activity.
+- Attribution blocker (source-proven): `Hooked_SetTaskmanWindow` / `Hooked_RegisterShellHookWindow` log hwnd/ret/err only (no return address, no module identity). Both shell32.dll and twinui.dll had RegisterShellHookWindow IAT hooked; shell32.dll also had SetTaskmanWindow IAT hooked. Therefore the wrapper log alone cannot attribute which module issued the call.
+- Exit/anomaly: summary reports `TARGET_EXITED=1 EXIT_CODE=0x000000FF`, `WER_FILE_COUNT=2` with `AppHangB1 explorer.exe` (`IsFatal=1`, ReportArchive). Log tail for PID 4520 ends mid-dispatch/activity (SHELLHOOK 0xC028 messages, DefWindowProc/DispatchMessage, DLL loads incl. DictationManager/XmlLite/MrmCoreR/windowsudk.shellcommon/policymanager/windowscodecs/PhotoMetadataHandler), with no clean shutdown marker observed. Not proof of hang root cause.
+
+### Clues / limits (not proof)
+- The immediate pre-call context (same thread as serviceprovider probe completion) is a clue about call timing, not proof of caller module.
+- AppHangB1/0xFF exit is not explained by this trace; no stack/wait-chain/dump evidence in artifacts. Do not claim root cause.
+- Guest OS Sandbox image 19041; not confirmed 19045/22H2. Temporary twinui hold-up guard remains safety hold-up only.

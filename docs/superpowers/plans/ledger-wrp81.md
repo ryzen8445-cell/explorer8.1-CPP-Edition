@@ -794,3 +794,11 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **10by_p1 (19041, anomaly):** RUN_COMPLETE=1 LAUNCH_PID=4960 NOTEPAD_PID=5060 TARGET_EXITED=1 EXIT_CODE=0x000000FF WER_FILE_COUNT=2 (AppHangB1 explorer.exe, IsFatal=1); summary 4FB1AA63A8C63FA4B01FD08D05A61D0060089336EA10F2D9E60093C583F793E3; log 4087DE499C0BBB208A891CA718EC5B191E96F2ADCE97A439BB4ECF3F3132095D (323361B,1375 lines); capture 51F1031B9B1150017B6F06B18A8C077A950D6BE64A678FD131EB7929212A713C. Two explorer PIDs (4960, 4520 /LOADSAVEDWINDOWS). No second pass.
 - **Evidence:** shell32.dll preloaded (found=1) and had RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow IAT hooked. Both PIDs logged SetTaskmanWindow ret=1 err=0 and RegisterShellHookWindow ret=1 err=0. explorerframe/serviceprovider/twinui.pcshell named shell-hook/taskman slots not found. twinui.dll RegisterShellHookWindow/DeregisterShellHookWindow hooked. getprocaddress target-name lookups=0.
 - **Limits:** call-site module not distinguished by wrapper; does not explain 10bx_p1 no-call observation; pass had AppHangB1/exit anomaly. Taskbar population unresolved. Guest 19041 sandbox image; hold-up guard safety-only. SB_LEFT=0.
+
+## 268 - 2026-12-08 - 10bz 10by_p1 call/exit trace (evidence-only)
+
+- **Baseline:** `ae60805...`; lockstep 73F6335F/28423A417/03C6D5D5; SB=0. No code/build/sandbox pass.
+- **Call trace (proven):** PID 4960 tid 5032: serviceprovider probe -> `SetTaskmanWindow hwnd=0x2012C ret=1 err=0` -> `RegisterShellHookWindow hwnd=0x2012C ret=1 err=0` -> normal window/taskbar activity. PID 4520 tid 4180 (/LOADSAVEDWINDOWS): same pattern with hwnd=0x401A0 ret=1 err=0.
+- **Attribution blocker (proven):** wrappers log hwnd/ret/err only; no return address/module. shell32.dll and twinui.dll both had RegisterShellHookWindow IAT hooked (shell32 also SetTaskmanWindow), so call-site module is not attributable from current logs.
+- **Exit/anomaly (proven/limited):** summary TARGET_EXITED=1 EXIT_CODE=0x000000FF, WER_FILE_COUNT=2 AppHangB1 explorer.exe IsFatal=1. Log tail ends mid-dispatch (SHELLHOOK 0xC028 etc.), no clean shutdown marker; no hang root-cause proof.
+- **Limits:** no REA decompilation of external shell32/twinui binaries (not in workspace). Guest 19041 sandbox image; hold-up guard safety-only. SB=0.
