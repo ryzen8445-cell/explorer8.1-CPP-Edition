@@ -138,6 +138,8 @@ EXPORTS
     Wrp81FormatModuleIatStatusLine
     Wrp81ShouldProbeShellHookModuleW
     Wrp81FormatPreloadedModuleProbeLine
+    Wrp81FormatShellHookCallerLine
+    Wrp81ResolveAddressModule
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

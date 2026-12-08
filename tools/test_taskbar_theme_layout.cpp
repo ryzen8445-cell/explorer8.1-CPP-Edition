@@ -126,6 +126,14 @@ using ShouldProbeShellHookModuleFn = int (WINAPI *)(const wchar_t* baseName);
 
 using PreloadedProbeFmtFn = int (WINAPI *)(const char* moduleName, int found, char* out, unsigned int outCap);
 
+using ShellHookCallerFmtFn = int (WINAPI *)(const char* apiName, unsigned long long hwnd, int ret,
+    unsigned long err, unsigned long long callerAddr, unsigned long long moduleBase,
+    const char* moduleName, char* out, unsigned int outCap);
+using ResolveAddressModuleFn = int (WINAPI *)(unsigned long long addr, char* nameOut,
+    unsigned int nameCap, unsigned long long* baseOut);
+
+void ModuleResolveAnchor() {}
+
 using TwinuiLoopHoldUpShouldRearmGuardFn = BOOL (WINAPI *)(int skipped);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
@@ -412,6 +420,16 @@ int main() {
     PreloadedProbeFmtFn preloadFmt = nullptr;
     std::memcpy(&preloadFmt, &rawPreloadFmt, sizeof(preloadFmt));
     Check(preloadFmt != nullptr, "preload-probe-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawCallerFmt = GetProcAddress(dll, "Wrp81FormatShellHookCallerLine");
+    ShellHookCallerFmtFn callerFmt = nullptr;
+    std::memcpy(&callerFmt, &rawCallerFmt, sizeof(callerFmt));
+    Check(callerFmt != nullptr, "shellhook-caller-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawResolveMod = GetProcAddress(dll, "Wrp81ResolveAddressModule");
+    ResolveAddressModuleFn resolveMod = nullptr;
+    std::memcpy(&resolveMod, &rawResolveMod, sizeof(resolveMod));
+    Check(resolveMod != nullptr, "resolve-address-module-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -1037,6 +1055,40 @@ int main() {
         Check(n > 0 && std::strcmp(buf, "wrp81: preload-probe module=explorerframe.dll found=0") == 0, "preload-probe-format-missing");
         char small[16] = {};
         Check(preloadFmt("shell32.dll", 1, small, (unsigned)sizeof(small)) < 0, "preload-probe-format-truncates");
+    }
+
+    if (callerFmt != nullptr) {
+        char buf[320] = {};
+        const int n = callerFmt("SetTaskmanWindow", 0x000000000002012Cull, 1, 0,
+            0x00007FFF12345678ull, 0x00007FFF12340000ull, "twinui.dll", buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: shellhook-caller api=SetTaskmanWindow hwnd=0x000000000002012C ret=1 err=0 "
+            "caller=0x00007FFF12345678 module=0x00007FFF12340000 name=twinui.dll";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "shellhook-caller-format-content");
+        char buf2[320] = {};
+        const int n2 = callerFmt("RegisterShellHookWindow", 0x401A0ull, 0, 5,
+            0ull, 0ull, nullptr, buf2, (unsigned)sizeof(buf2));
+        Check(n2 > 0 &&
+                  std::strcmp(buf2, "wrp81: shellhook-caller api=RegisterShellHookWindow hwnd=0x00000000000401A0 ret=0 err=5 caller=0x0000000000000000 module=0x0000000000000000 name=?") == 0,
+            "shellhook-caller-format-unresolved");
+        char small[16] = {};
+        Check(callerFmt("SetTaskmanWindow", 1, 1, 0, 2, 3, "x.dll", small, (unsigned)sizeof(small)) < 0,
+            "shellhook-caller-format-truncates");
+    }
+
+    if (resolveMod != nullptr) {
+        char name[256] = {};
+        unsigned long long base = 0;
+        const int ok = resolveMod(reinterpret_cast<unsigned long long>(&ModuleResolveAnchor),
+            name, (unsigned)sizeof(name), &base);
+        Check(ok == 1, "resolve-address-module-self-found");
+        Check(base != 0, "resolve-address-module-self-base");
+        Check(std::strstr(name, "test_taskbar_theme_layout") != nullptr, "resolve-address-module-self-name");
+        char bad[256] = {};
+        unsigned long long badBase = 123;
+        Check(resolveMod(1ull, bad, (unsigned)sizeof(bad), &badBase) == 0, "resolve-address-module-invalid-fails");
+        Check(badBase == 0, "resolve-address-module-invalid-clears-base");
+        Check(resolveMod(0ull, bad, (unsigned)sizeof(bad), &badBase) == 0, "resolve-address-module-null-fails");
     }
 
     if (arraySampleFmt != nullptr) {

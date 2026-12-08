@@ -4970,6 +4970,47 @@ extern "C" int WINAPI Wrp81FormatSetTaskmanWindowLine(
     return n;
 }
 
+extern "C" int WINAPI Wrp81ResolveAddressModule(
+    unsigned long long addr, char* nameOut, unsigned int nameCap, unsigned long long* baseOut) {
+    if (nameOut == nullptr || nameCap == 0) return 0;
+    nameOut[0] = '\0';
+    if (baseOut != nullptr) *baseOut = 0;
+    if (addr == 0) return 0;
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(addr)), &module) ||
+        module == nullptr) {
+        return 0;
+    }
+    wchar_t path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(module, path, static_cast<DWORD>(MAX_PATH));
+    if (len == 0 || len >= static_cast<DWORD>(MAX_PATH)) return 0;
+    const wchar_t* baseName = path;
+    for (const wchar_t* p = path; *p != L'\0'; ++p) {
+        if (*p == L'\\' || *p == L'/') baseName = p + 1;
+    }
+    const int n = WideCharToMultiByte(CP_UTF8, 0, baseName, -1, nameOut,
+        static_cast<int>(nameCap), nullptr, nullptr);
+    if (n <= 0) { nameOut[0] = '\0'; return 0; }
+    if (baseOut != nullptr) *baseOut = reinterpret_cast<unsigned long long>(module);
+    return 1;
+}
+
+extern "C" int WINAPI Wrp81FormatShellHookCallerLine(
+    const char* apiName, unsigned long long hwnd, int ret, unsigned long err,
+    unsigned long long callerAddr, unsigned long long moduleBase, const char* moduleName,
+    char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0 || apiName == nullptr) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: shellhook-caller api=%s hwnd=0x%016llX ret=%d err=%lu caller=0x%016llX module=0x%016llX name=%s",
+        apiName, hwnd, ret ? 1 : 0, err, callerAddr, moduleBase,
+        moduleName != nullptr ? moduleName : "?");
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
 extern "C" int WINAPI Wrp81FormatChangeWindowMessageFilterExLine(
     unsigned long long hwnd, unsigned int msg, unsigned long action, int ret, unsigned long err, char* out, unsigned int outCap) {
     if (out == nullptr || outCap == 0) return -1;
@@ -5035,7 +5076,24 @@ static Fn_SetShellWindow g_realSetShellWindow = nullptr;
 static Fn_ChangeWindowMessageFilterEx g_realChangeWindowMessageFilterEx = nullptr;
 static Fn_ChangeWindowMessageFilter g_realChangeWindowMessageFilter = nullptr;
 
+// Observability only: attribute shell-hook/taskman calls to the module whose IAT
+// slot was invoked. Never calls back into the hooked function.
+static void Wrp81LogShellHookCaller(const char* apiName, HWND hwnd, BOOL ret, DWORD err, void* callerRaw) {
+    const unsigned long long callerAddr = static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(callerRaw));
+    char moduleName[96] = {};
+    unsigned long long moduleBase = 0;
+    Wrp81ResolveAddressModule(callerAddr, moduleName, static_cast<unsigned>(sizeof(moduleName)), &moduleBase);
+    char line[384] = {};
+    if (Wrp81FormatShellHookCallerLine(apiName, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hwnd)),
+            ret ? 1 : 0, static_cast<unsigned long>(err), callerAddr, moduleBase, moduleName,
+            line, static_cast<unsigned>(sizeof(line))) > 0) {
+        std::strcat(line, "\r\n");
+        Wrp81LogMessage(line);
+    }
+}
+
 static BOOL WINAPI Hooked_RegisterShellHookWindow(HWND hwnd) {
+    void* const callerRaw = __builtin_return_address(0);
     SetLastError(0);
     const BOOL ret = g_realRegisterShellHookWindow ? g_realRegisterShellHookWindow(hwnd) : FALSE;
     const DWORD err = GetLastError();
@@ -5044,6 +5102,7 @@ static BOOL WINAPI Hooked_RegisterShellHookWindow(HWND hwnd) {
         std::strcat(line, "\r\n");
         Wrp81LogMessage(line);
     }
+    Wrp81LogShellHookCaller("RegisterShellHookWindow", hwnd, ret, err, callerRaw);
     SetLastError(err);
     return ret;
 }
@@ -5061,6 +5120,7 @@ static BOOL WINAPI Hooked_DeregisterShellHookWindow(HWND hwnd) {
 }
 
 static BOOL WINAPI Hooked_SetTaskmanWindow(HWND hwnd) {
+    void* const callerRaw = __builtin_return_address(0);
     SetLastError(0);
     const BOOL ret = g_realSetTaskmanWindow ? g_realSetTaskmanWindow(hwnd) : FALSE;
     const DWORD err = GetLastError();
@@ -5069,6 +5129,7 @@ static BOOL WINAPI Hooked_SetTaskmanWindow(HWND hwnd) {
         std::strcat(line, "\r\n");
         Wrp81LogMessage(line);
     }
+    Wrp81LogShellHookCaller("SetTaskmanWindow", hwnd, ret, err, callerRaw);
     SetLastError(err);
     return ret;
 }

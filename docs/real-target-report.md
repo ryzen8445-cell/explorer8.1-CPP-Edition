@@ -15938,3 +15938,37 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 - The immediate pre-call context (same thread as serviceprovider probe completion) is a clue about call timing, not proof of caller module.
 - AppHangB1/0xFF exit is not explained by this trace; no stack/wait-chain/dump evidence in artifacts. Do not claim root cause.
 - Guest OS Sandbox image 19041; not confirmed 19045/22H2. Temporary twinui hold-up guard remains safety hold-up only.
+
+## 10ca. Shell-hook caller/return-address attribution (1 clean pass) (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `779dbd587625827ef4dab67ccb3604dce7cc5afd` (`main`). Lockstep verified before edits: `wrp81.dll=73F6335F6C34AE3985A18BDCCD9BFF7BF6BE6EE0E042B12D058237FEB378F219`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B` (root/dist/sandbox payload identical). Runners matched. Sandbox/WindowsSandboxClient/vmwp = 0.
+
+### RED -> GREEN (observability only, no taskbar behavior change)
+- RED: added `Wrp81FormatShellHookCallerLine` + `Wrp81ResolveAddressModule` tests (symbol, content, unresolved, truncation, self-resolution) in `tools/test_taskbar_theme_layout.cpp`. Targeted run: `FAIL shellhook-caller-format-symbol hr=0x8007007F`, `FAIL resolve-address-module-symbol hr=0x8007007F`, `RESULT failures=2`.
+- GREEN: implemented/exported both symbols. `Wrp81ResolveAddressModule` uses `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|UNCHANGED_REFCOUNT)` + `GetModuleFileNameW` (basename, UTF-8) + module base. `Hooked_RegisterShellHookWindow` / `Hooked_SetTaskmanWindow` capture `__builtin_return_address(0)` at entry and log `wrp81: shellhook-caller api=... caller=0x... module=0x... name=...` after the existing hwnd/ret/err line. No behavior change, no extra calls into hooked APIs.
+- Targeted test after rebuild: `RESULT failures=0`.
+- Build: `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced dist/payload/runner. Lockstep verified:
+  - `wrp81.dll = 07020DEF3ACF112A4AE6EFF310CCFF5071235AFD21EEB4A71116F320CF2D6DC0` (root/dist/sandbox\payload)
+  - `explorer = 28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### Guarded Sandbox pass (1, clean; killed/verified SB_LEFT=0)
+- Prior output archived to `sandbox\output_archive_10ca_p1` (10by_p1 artifacts confirmed by hash: summary `4FB1AA63...`, log `4087DE49...`, capture `51F1031B...`).
+- **10ca_p1 (`sandbox\output`)**: summary `9615062282424F471681A920A00B9EC051BFED9EBF30E1630238EAF2D0293C6B` (16478B) `RUN_AT=2026-12-08T16:20:51.6881828+00:00 RUN_COMPLETE=1 LAUNCH_PID=5100 NOTEPAD_PID=3956 TARGET_EXITED=0 SHUTDOWN_EXIT=0 WER_FILE_COUNT=1 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `C0DD25303543E3FF11D95AD13F54DEE95B4CE7F0341B79853F6A78EDEB1FC239` (166151B, 693 lines). Capture `10925B4C997F53874A35518F983F34D822F0E7AFF4439B17F13FD4E30E100B1F`.
+
+### Proven facts
+- **Caller attribution (new):** both hooked calls on `pid=5100 tid=4228` were issued from `SHELL32.dll`:
+  - `SetTaskmanWindow hwnd=0x2016E ret=1 err=0` then `shellhook-caller api=SetTaskmanWindow ... caller=0x00007FFFEE71A1DA module=0x00007FFFEE6B0000 name=SHELL32.dll` (caller RVA `0x6A1DA` in guest shell32).
+  - `RegisterShellHookWindow hwnd=0x2016E ret=1 err=0` then `shellhook-caller api=RegisterShellHookWindow ... caller=0x00007FFFEE71A1FD module=0x00007FFFEE6B0000 name=SHELL32.dll` (caller RVA `0x6A1FD`).
+  - Exactly 2 `shellhook-caller` lines in the pass; no calls from `twinui.dll`.
+- `shell32.dll` preloaded (`preload-probe module=shell32.dll found=1`) with RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow IAT hooked; `GetProcAddress` hooked; `ChangeWindowMessageFilter` slot not found.
+- `twinui.dll` loaded later (`dll-load name=twinui.dll base=0x00007FFFD5B20000`, tid 4060) and its `RegisterShellHookWindow`/`DeregisterShellHookWindow` IAT slots were hooked, but **no** twinui call was logged in this pass.
+- `explorerframe.dll`/`twinui.pcshell.dll`/`windows.immersiveshell.serviceprovider.dll`: named shell-hook/taskman/CWMF slots not found (as in prior passes).
+- This pass was clean: no `AppHangB1`, no explorer crash WER report. `WER_FILE_COUNT=1` is an empty WER temp file (`...\WER\Temp\b2bc46c7-... bytes=0 content=`); EventLog WER entries are `StoreAgentScanForUpdatesFailure0` (Information, P2=80248014), unrelated to explorer.
+
+### Clues / limits (not proof)
+- This directly answers the 10by_p1 attribution blocker *for this pass*: the shell-hook/taskman calls came from `SHELL32.dll`, not `twinui.dll`, and the twinui IAT hook installed later never fired.
+- It does **not** retroactively prove the 10by_p1 `hwnd=0x2012C/0x401A0` calls were shell32-sourced (10by_p1 had no caller logging); that remains an inference from same-shaped ordering.
+- 10by_p1's `EXIT_CODE=0x000000FF` / `AppHangB1` did **not** reproduce here (`TARGET_EXITED=0`, `SHUTDOWN_EXIT=0`); the cause remains unknown and is not claimed fixed or explained.
+- Guest `shell32.dll` RVAs (`+0x6A1DA`/`+0x6A1FD`) are guest-build-19041 offsets; they are not mapped to any host binary. Taskbar button/icon population remains unresolved. Guest OS is Sandbox image 19041, not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.
