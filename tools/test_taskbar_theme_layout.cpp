@@ -112,6 +112,8 @@ using TwinuiLoopContextFmtFn = int (WINAPI *)(unsigned long long r13, unsigned i
 
 using TwinuiLoopElementShouldSkipFn = BOOL (WINAPI *)(int inRange, unsigned long long elementPtr, int elementReadable, int vptrReadable, unsigned long long vptr);
 using TwinuiLoopHoldUpFmtFn = int (WINAPI *)(unsigned long long r13, unsigned int off, unsigned long long elementPtr, int elementReadable, unsigned long long vptr, int vptrReadable, char* out, unsigned int outCap);
+
+using TwinuiLoopHoldUpShouldRearmGuardFn = BOOL (WINAPI *)(int skipped);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -347,6 +349,11 @@ int main() {
     TwinuiLoopHoldUpFmtFn holdUpFmt = nullptr;
     std::memcpy(&holdUpFmt, &rawHoldUpFmt, sizeof(holdUpFmt));
     Check(holdUpFmt != nullptr, "twinui-loop-holdup-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawHoldUpRearm = GetProcAddress(dll, "Wrp81TwinuiLoopHoldUpShouldRearmGuard");
+    TwinuiLoopHoldUpShouldRearmGuardFn holdUpRearm = nullptr;
+    std::memcpy(&holdUpRearm, &rawHoldUpRearm, sizeof(holdUpRearm));
+    Check(holdUpRearm != nullptr, "twinui-loop-holdup-rearm-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -866,6 +873,11 @@ int main() {
         Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-holdup-format");
         char small[16] = {};
         Check(holdUpFmt(1,2,3,4,5,6,small,(unsigned)sizeof(small)) < 0, "twinui-loop-holdup-format-truncates");
+    }
+
+    if (holdUpRearm != nullptr) {
+        Check(holdUpRearm(1) == TRUE, "twinui-loop-holdup-rearm-on-skip");
+        Check(holdUpRearm(0) == FALSE, "twinui-loop-holdup-rearm-no-skip");
     }
 
     if (arraySampleFmt != nullptr) {

@@ -4829,6 +4829,10 @@ extern "C" BOOL WINAPI Wrp81TwinuiLoopElementShouldSkip(int inRange, unsigned lo
     return FALSE;
 }
 
+extern "C" BOOL WINAPI Wrp81TwinuiLoopHoldUpShouldRearmGuard(int skipped) {
+    return skipped ? TRUE : FALSE;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiLoopHoldUpLine(
     unsigned long long r13,
     unsigned int off,
@@ -5335,8 +5339,15 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                         info->ContextRecord->Dr0 = 0;
                         info->ContextRecord->Dr7 = Wrp81Dr7DisableLocalDr0(info->ContextRecord->Dr7);
                         info->ContextRecord->Dr6 &= ~(1ull);
-                        info->ContextRecord->EFlags |= 0x10000u;
-                        InterlockedExchange(&g_twinuiLoopProbeNeedRearmGuard, 0);
+                        // Keep observing after temporary skip: single-step then re-arm PAGE_GUARD.
+                        const bool rearm = Wrp81TwinuiLoopHoldUpShouldRearmGuard(1) == TRUE;
+                        if (rearm) {
+                            info->ContextRecord->EFlags |= 0x100u; // TF
+                            InterlockedExchange(&g_twinuiLoopProbeNeedRearmGuard, 1);
+                        } else {
+                            info->ContextRecord->EFlags |= 0x10000u; // RF
+                            InterlockedExchange(&g_twinuiLoopProbeNeedRearmGuard, 0);
+                        }
                         return EXCEPTION_CONTINUE_EXECUTION;
                     }
                     if (g_twinuiLoopProbeSummaryLogs < 12) {
