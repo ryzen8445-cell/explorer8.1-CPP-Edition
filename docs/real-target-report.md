@@ -15731,3 +15731,28 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome
 - Temporary hold-up guard is compiled in and armed on the in-range probe path, but did not trigger (no in-range/bad-element capture in these 2 passes). 2/2 passes clean; no `+0x3BBCF` crash. This is a safety hold-up only, not a confirmed root-cause fix. Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+## 10bq. Temporary hold-up guard tuning (re-arm observation after skip) + 2 guarded Sandbox passes (2026-12-08, Sandbox)
+
+### Preflight
+- Baseline `56c1e188d5764665d372ea65785191903f971f9b`. Lockstep before edits: `wrp81.dll=E7322F1B6D00106F8ADA338AB78F4328EBC8B00A2353AC28C9BFBEA30FCE59FE`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### RED -> GREEN (temporary hold-up tuning, not root-cause fix)
+- Inspection: `8400cdf` added `Wrp81TwinuiLoopElementShouldSkip`/`Wrp81FormatTwinuiLoopHoldUpLine` and in-range skip (`rsi+=8`, `rip=0x3BBC0`) but after skip disabled DR0 and cleared guard rearm (`needRearmGuard=0`), which would stop observation after a hold-up.
+- RED: added test for `Wrp81TwinuiLoopHoldUpShouldRearmGuard` (skip => rearm observation). Targeted run: `FAIL twinui-loop-holdup-rearm-symbol hr=0x8007007F` (RESULT failures=1).
+- GREEN: implemented/exported `Wrp81TwinuiLoopHoldUpShouldRearmGuard` in `src/dllmain.cpp`/`wrp81.def`; tuned in-range hold-up path to single-step (`TF`) and set `needRearmGuard=1` after a temporary skip so PAGE_GUARD/DR0 observation continues. Guard remains temporary safety hold-up only (not final root-cause fix).
+- Tests: targeted `RESULT failures=0`; `make -B tests` EXIT=0.
+
+### Build / lockstep
+- `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced payloads. Verified identical SHA-256:
+  - `wrp81.dll = A8B02C0ECFE174C3DFB4776D255C6761E0A6FEFF80DEEE360A0A62C3A33CAF75` (root/dist/sandbox\payload)
+  - `explorer_wrp.exe` / `dist\explorer.exe` / `sandbox\payload\explorer.exe` = `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+- Tuning commit: `79ae79b` (local).
+
+### Guarded Sandbox passes (2, both killed/verified SB_LEFT=0)
+- **10bq_p1 (`sandbox\output_archive_10bq_p1`)**: summary `11D418B2B7AFF7D1095EFDD00B4F188BFB70133FEA8BB85C97559D272D6A06D1` (9639B) `RUN_AT=2026-12-08T11:39:10.7488954+00:00 RUN_COMPLETE=1 LAUNCH_PID=4972 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=152322`. Log `ADD4B864F1580B02F9E82480B102B54941E965A62401F85F8D7537B3DFCC1AE5` (152322B, 553 lines, pid 4972). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Probe: 4 out-of-range 0x3B514/0x3B51B r13=0x1; thread-arm 8 dr0Failures=0. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+- **10bq_p2 (`sandbox\output_archive_10bq_p2`)**: summary `305424EAF98AD3E2CC50F53BD5F22D431018D0C48B9B51BA71211DACC2C8F9B8` (9638B) `RUN_AT=2026-12-08T11:39:58.6680322+00:00 RUN_COMPLETE=1 LAUNCH_PID=4976 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=153078`. Log `6A2003D8E6D190FEA778A9A9CD0673B343CE82B00242333AC6E5FF3818C805B3` (153078B, 553 lines, pid 4976). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+
+### Outcome
+- Temporary hold-up guard tuned to keep observation alive after a skip; 2/2 clean passes on `A8B02C0E`. No in-range/hold-up trigger and no `+0x3BBCF` crash observed. Still a temporary safety hold-up, not a confirmed root-cause fix. Sandbox/WindowsSandboxClient/vmwp counts 0.
