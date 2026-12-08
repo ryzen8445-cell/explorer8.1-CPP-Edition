@@ -755,3 +755,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **10bu_p1:** RUN_COMPLETE=1 LAUNCH_PID=4948 NOTEPAD_PID=5032 TARGET_EXITED=0 WER=0 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041; summary 58A8F88F10E1297163AF871AB50424F6DEB67692E9003C30DBA0291489B48988; log A13BF37122254800796E0DAC461319CB4F32F70FA60A45A28EC49517067FDB4B (555 lines); capture F887B945D8154A8BDAF8277121B5B5A3B191A25480DD800933452856A265B134 (changed; notepad visible).
 - **Evidence:** Notepad visible top-level (pid 5032). Tray/tasklist windows present/visible/target-owned, but no task button child under MSTaskListWClass/MSTaskSwWClass; no RegisterShellHookWindow/SetTaskmanWindow/task-button creation observed in log. Blocker: task list not populated for running app window.
 - **Outcome:** 1/1 clean. Harness unblocked for icon testing; root blocker identified (task tracking/population). SB_LEFT=0.
+
+## 264 - 2026-12-08 - 10bv shell-hook/taskman/CWMF observability RED->GREEN + 1 pass (AppHangB1)
+
+- **Baseline:** `1270708...`; lockstep A8B02C0E/28423A417/03C6D5D5; sandbox 0.
+- **RED:** formatter tests for Wrp81FormatRegisterShellHookWindowLine / SetTaskmanWindowLine / ChangeWindowMessageFilterExLine -> 3 missing-symbol failures.
+- **GREEN:** implemented/exported formatters + pass-through observability hooks for RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow/ChangeWindowMessageFilterEx/ChangeWindowMessageFilter (host IAT). Targeted failures=0; tests build EXIT=0.
+- **Build/lockstep:** `wrp81.dll=5604B4359E93C29A109661D791927BAD6E24D2162228570D199E9D065AC3F125`, explorer 28423A417..., settingsyncpolicy 03C6D5D5...
+- **10bv_p1:** RUN_COMPLETE=1 LAUNCH_PID=4916 NOTEPAD_PID=5016 TARGET_EXITED=0 but WER_FILE_COUNT=7 with AppHangB1 explorer.exe (44a8/c7d1), not 0xc0000409; summary 37E12E64AE5D2CEF103454B9A89350998D5979336362A55291C73B94A62448D9; log A994B9ACBC2B6C9DA23E4D0E01DD5F75D25F18D6280AB3CE35089F4F092F83AC (1111 lines); capture 51F1031B9B1150017B6F06B18A8C077A950D6BE64A678FD131EB7929212A713C. OS_BUILD=10.0.19041.0.
+- **Observability:** SetTaskmanWindow slot not found (host IAT); ChangeWindowMessageFilterEx hooked+fired (msg=0x000004F2 action=1 ret=1 err=0); no RegisterShellHookWindow/SetShellWindow hook install/call logs. SHELLHOOK msg id 0xC028 observed.
+- **Outcome:** observability landed; host IAT lacks RegisterShellHookWindow/SetTaskmanWindow/SetShellWindow names. Taskbar population still broken. AppHangB1 anomaly recorded. SB_LEFT=0.

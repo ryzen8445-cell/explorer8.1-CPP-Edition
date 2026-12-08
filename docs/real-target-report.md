@@ -15811,3 +15811,24 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome
 - Harness now provides a real taskbar-eligible window; 1/1 pass clean (`RUN_COMPLETE=1 EXITED=0 WER=0`). Actual blocker remains: task list not populated for a running app window (no task button children). No DLL behavior change made; temporary hold-up guard remains safety-only (not root-cause fix). Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+## 10bv. Shell-hook/taskman/CWMF observability RED->GREEN + 1 guarded Sandbox pass (AppHangB1) (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `12707080b33821ee0a6115463303400a74e78ebc` (`main`). Lockstep verified identical before edits: `wrp81.dll=A8B02C0ECFE174C3DFB4776D255C6761E0A6FEFF80DEEE360A0A62C3A33CAF75`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### RED -> GREEN (observability only, not a taskbar fix)
+- RED: added formatter-symbol/format tests for `Wrp81FormatRegisterShellHookWindowLine`, `Wrp81FormatSetTaskmanWindowLine`, `Wrp81FormatChangeWindowMessageFilterExLine` in `tools/test_taskbar_theme_layout.cpp`. Targeted run: `FAIL shellhook-register-format-symbol hr=0x8007007F`, `FAIL settaskman-format-symbol hr=0x8007007F`, `FAIL cwmfex-format-symbol hr=0x8007007F` (RESULT failures=3).
+- GREEN: implemented/exported the 3 formatters in `src/dllmain.cpp`/`wrp81.def`. Added pass-through observability hooks for `RegisterShellHookWindow`/`DeregisterShellHookWindow`/`SetTaskmanWindow`/`SetShellWindow`/`ChangeWindowMessageFilterEx`/`ChangeWindowMessageFilter` (host IAT patch, log ret+err; no behavior change). Targeted test `RESULT failures=0`; `make -B tests` build EXIT=0.
+- Build: `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced payloads. Verified identical SHA-256:
+  - `wrp81.dll = 5604B4359E93C29A109661D791927BAD6E24D2162228570D199E9D065AC3F125` (root/dist/sandbox\payload)
+  - `explorer = 28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### Guarded Sandbox pass (1, killed/verified SB_LEFT=0)
+- **10bv_p1 (`sandbox\output`)**: summary `37E12E64AE5D2CEF103454B9A89350998D5979336362A55291C73B94A62448D9` (19995B) `RUN_AT=2026-12-08T14:53:28.0510100+00:00 RUN_COMPLETE=1 LAUNCH_PID=4916 NOTEPAD_PID=5016 TARGET_EXITED=0 WER_FILE_COUNT=7 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `A994B9ACBC2B6C9DA23E4D0E01DD5F75D25F18D6280AB3CE35089F4F092F83AC` (298427B, 1111 lines). Capture `51F1031B9B1150017B6F06B18A8C077A950D6BE64A678FD131EB7929212A713C`.
+- **Regression/anomaly:** WER contained `AppHangB1` for `explorer.exe` (P1 explorer.exe P2 6.3.9600.17415 P4 44a8 P5 134217728; additional signatures c7d1). Target process reported `TARGET_EXITED=0` at capture time but hang was recorded by WER; not a `+0x3BBCF` `0xc0000409` crash. Treat as instability signal (similar class seen in 10bo).
+- **New observability evidence:** host IAT showed `SetTaskmanWindow slot not found` (both observed explorer PIDs 4916/3228). `ChangeWindowMessageFilterEx` hooked and fired (`msg=0x000004F2 action=1 ret=1 err=0`). `RegisterShellHookWindow`/`DeregisterShellHookWindow`/`SetShellWindow` IAT hook lines were not emitted (slots not found in host IAT) and no RegisterShellHookWindow/SetTaskmanWindow/SetShellWindow call logs were observed. `RegisterWindowMessageW name=SHELLHOOK -> 49192` (0xC028) was observed.
+
+### Outcome
+- Observability landed (RED->GREEN) and confirmed a real constraint: Win8.1 explorer host IAT does not expose `RegisterShellHookWindow`/`SetTaskmanWindow`/`SetShellWindow` by name (only CWMFEx hooked). Taskbar button population blocker remains unresolved. Pass also showed AppHangB1 anomaly (not 0xc0000409). Temporary hold-up guard remains safety-only (not root-cause fix). Sandbox/WindowsSandboxClient/vmwp counts 0.

@@ -113,6 +113,10 @@ using TwinuiLoopContextFmtFn = int (WINAPI *)(unsigned long long r13, unsigned i
 using TwinuiLoopElementShouldSkipFn = BOOL (WINAPI *)(int inRange, unsigned long long elementPtr, int elementReadable, int vptrReadable, unsigned long long vptr);
 using TwinuiLoopHoldUpFmtFn = int (WINAPI *)(unsigned long long r13, unsigned int off, unsigned long long elementPtr, int elementReadable, unsigned long long vptr, int vptrReadable, char* out, unsigned int outCap);
 
+using ShellHookRegisterFmtFn = int (WINAPI *)(unsigned long long hwnd, int ret, unsigned long err, char* out, unsigned int outCap);
+using SetTaskmanWindowFmtFn = int (WINAPI *)(unsigned long long hwnd, int ret, unsigned long err, char* out, unsigned int outCap);
+using ChangeWindowMessageFilterExFmtFn = int (WINAPI *)(unsigned long long hwnd, unsigned int msg, unsigned long action, int ret, unsigned long err, char* out, unsigned int outCap);
+
 using TwinuiLoopHoldUpShouldRearmGuardFn = BOOL (WINAPI *)(int skipped);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
@@ -354,6 +358,21 @@ int main() {
     TwinuiLoopHoldUpShouldRearmGuardFn holdUpRearm = nullptr;
     std::memcpy(&holdUpRearm, &rawHoldUpRearm, sizeof(holdUpRearm));
     Check(holdUpRearm != nullptr, "twinui-loop-holdup-rearm-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawShellHookReg = GetProcAddress(dll, "Wrp81FormatRegisterShellHookWindowLine");
+    ShellHookRegisterFmtFn shellHookReg = nullptr;
+    std::memcpy(&shellHookReg, &rawShellHookReg, sizeof(shellHookReg));
+    Check(shellHookReg != nullptr, "shellhook-register-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawSetTaskman = GetProcAddress(dll, "Wrp81FormatSetTaskmanWindowLine");
+    SetTaskmanWindowFmtFn setTaskman = nullptr;
+    std::memcpy(&setTaskman, &rawSetTaskman, sizeof(setTaskman));
+    Check(setTaskman != nullptr, "settaskman-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawCwmf = GetProcAddress(dll, "Wrp81FormatChangeWindowMessageFilterExLine");
+    ChangeWindowMessageFilterExFmtFn cwmf = nullptr;
+    std::memcpy(&cwmf, &rawCwmf, sizeof(cwmf));
+    Check(cwmf != nullptr, "cwmfex-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -878,6 +897,33 @@ int main() {
     if (holdUpRearm != nullptr) {
         Check(holdUpRearm(1) == TRUE, "twinui-loop-holdup-rearm-on-skip");
         Check(holdUpRearm(0) == FALSE, "twinui-loop-holdup-rearm-no-skip");
+    }
+
+    if (shellHookReg != nullptr) {
+        char buf[256] = {};
+        const int n = shellHookReg(0x0000000000030192ull, 1, 0, buf, (unsigned)sizeof(buf));
+        const char* expected = "wrp81: shellhook RegisterShellHookWindow hwnd=0x0000000000030192 ret=1 err=0";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "shellhook-register-format");
+        char small[16] = {};
+        Check(shellHookReg(1,0,5,small,(unsigned)sizeof(small)) < 0, "shellhook-register-format-truncates");
+    }
+
+    if (setTaskman != nullptr) {
+        char buf[256] = {};
+        const int n = setTaskman(0x0000000000030192ull, 1, 0, buf, (unsigned)sizeof(buf));
+        const char* expected = "wrp81: taskman SetTaskmanWindow hwnd=0x0000000000030192 ret=1 err=0";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "settaskman-format");
+        char small[16] = {};
+        Check(setTaskman(1,0,5,small,(unsigned)sizeof(small)) < 0, "settaskman-format-truncates");
+    }
+
+    if (cwmf != nullptr) {
+        char buf[320] = {};
+        const int n = cwmf(0x0000000000030192ull, 0xC028u, 1ul, 1, 0, buf, (unsigned)sizeof(buf));
+        const char* expected = "wrp81: cwmfex ChangeWindowMessageFilterEx hwnd=0x0000000000030192 msg=0x0000C028 action=1 ret=1 err=0";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "cwmfex-format");
+        char small[16] = {};
+        Check(cwmf(1,2,3,0,5,small,(unsigned)sizeof(small)) < 0, "cwmfex-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {

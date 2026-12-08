@@ -129,6 +129,9 @@ EXPORTS
     Wrp81TwinuiLoopElementShouldSkip
     Wrp81FormatTwinuiLoopHoldUpLine
     Wrp81TwinuiLoopHoldUpShouldRearmGuard
+    Wrp81FormatRegisterShellHookWindowLine
+    Wrp81FormatSetTaskmanWindowLine
+    Wrp81FormatChangeWindowMessageFilterExLine
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

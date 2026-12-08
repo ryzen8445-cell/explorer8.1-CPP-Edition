@@ -4833,6 +4833,127 @@ extern "C" BOOL WINAPI Wrp81TwinuiLoopHoldUpShouldRearmGuard(int skipped) {
     return skipped ? TRUE : FALSE;
 }
 
+extern "C" int WINAPI Wrp81FormatRegisterShellHookWindowLine(
+    unsigned long long hwnd, int ret, unsigned long err, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: shellhook RegisterShellHookWindow hwnd=0x%016llX ret=%d err=%lu",
+        hwnd, ret ? 1 : 0, err);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
+extern "C" int WINAPI Wrp81FormatSetTaskmanWindowLine(
+    unsigned long long hwnd, int ret, unsigned long err, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: taskman SetTaskmanWindow hwnd=0x%016llX ret=%d err=%lu",
+        hwnd, ret ? 1 : 0, err);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
+extern "C" int WINAPI Wrp81FormatChangeWindowMessageFilterExLine(
+    unsigned long long hwnd, unsigned int msg, unsigned long action, int ret, unsigned long err, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: cwmfex ChangeWindowMessageFilterEx hwnd=0x%016llX msg=0x%08X action=%lu ret=%d err=%lu",
+        hwnd, msg, action, ret ? 1 : 0, err);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
+using Fn_RegisterShellHookWindow = BOOL (WINAPI *)(HWND);
+using Fn_DeregisterShellHookWindow = BOOL (WINAPI *)(HWND);
+using Fn_SetTaskmanWindow = BOOL (WINAPI *)(HWND);
+using Fn_SetShellWindow = BOOL (WINAPI *)(HWND);
+using Fn_ChangeWindowMessageFilterEx = BOOL (WINAPI *)(HWND, UINT, DWORD, void*);
+using Fn_ChangeWindowMessageFilter = BOOL (WINAPI *)(UINT, DWORD);
+static Fn_RegisterShellHookWindow g_realRegisterShellHookWindow = nullptr;
+static Fn_DeregisterShellHookWindow g_realDeregisterShellHookWindow = nullptr;
+static Fn_SetTaskmanWindow g_realSetTaskmanWindow = nullptr;
+static Fn_SetShellWindow g_realSetShellWindow = nullptr;
+static Fn_ChangeWindowMessageFilterEx g_realChangeWindowMessageFilterEx = nullptr;
+static Fn_ChangeWindowMessageFilter g_realChangeWindowMessageFilter = nullptr;
+
+static BOOL WINAPI Hooked_RegisterShellHookWindow(HWND hwnd) {
+    SetLastError(0);
+    const BOOL ret = g_realRegisterShellHookWindow ? g_realRegisterShellHookWindow(hwnd) : FALSE;
+    const DWORD err = GetLastError();
+    char line[256] = {};
+    if (Wrp81FormatRegisterShellHookWindowLine((unsigned long long)(uintptr_t)hwnd, ret ? 1 : 0, (unsigned long)err, line, (unsigned)sizeof(line)) > 0) {
+        std::strcat(line, "\r\n");
+        Wrp81LogMessage(line);
+    }
+    SetLastError(err);
+    return ret;
+}
+
+static BOOL WINAPI Hooked_DeregisterShellHookWindow(HWND hwnd) {
+    SetLastError(0);
+    const BOOL ret = g_realDeregisterShellHookWindow ? g_realDeregisterShellHookWindow(hwnd) : FALSE;
+    const DWORD err = GetLastError();
+    char line[256] = {};
+    const int n = std::snprintf(line, sizeof(line), "wrp81: shellhook DeregisterShellHookWindow hwnd=0x%016llX ret=%d err=%lu\r\n",
+        (unsigned long long)(uintptr_t)hwnd, ret ? 1 : 0, (unsigned long)err);
+    if (n > 0) Wrp81LogMessage(line);
+    SetLastError(err);
+    return ret;
+}
+
+static BOOL WINAPI Hooked_SetTaskmanWindow(HWND hwnd) {
+    SetLastError(0);
+    const BOOL ret = g_realSetTaskmanWindow ? g_realSetTaskmanWindow(hwnd) : FALSE;
+    const DWORD err = GetLastError();
+    char line[256] = {};
+    if (Wrp81FormatSetTaskmanWindowLine((unsigned long long)(uintptr_t)hwnd, ret ? 1 : 0, (unsigned long)err, line, (unsigned)sizeof(line)) > 0) {
+        std::strcat(line, "\r\n");
+        Wrp81LogMessage(line);
+    }
+    SetLastError(err);
+    return ret;
+}
+
+static BOOL WINAPI Hooked_SetShellWindow(HWND hwnd) {
+    SetLastError(0);
+    const BOOL ret = g_realSetShellWindow ? g_realSetShellWindow(hwnd) : FALSE;
+    const DWORD err = GetLastError();
+    char line[256] = {};
+    const int n = std::snprintf(line, sizeof(line), "wrp81: shellwindow SetShellWindow hwnd=0x%016llX ret=%d err=%lu\r\n",
+        (unsigned long long)(uintptr_t)hwnd, ret ? 1 : 0, (unsigned long)err);
+    if (n > 0) Wrp81LogMessage(line);
+    SetLastError(err);
+    return ret;
+}
+
+static BOOL WINAPI Hooked_ChangeWindowMessageFilterEx(HWND hwnd, UINT msg, DWORD action, void* pChangeFilterStruct) {
+    SetLastError(0);
+    const BOOL ret = g_realChangeWindowMessageFilterEx ? g_realChangeWindowMessageFilterEx(hwnd, msg, action, pChangeFilterStruct) : FALSE;
+    const DWORD err = GetLastError();
+    char line[320] = {};
+    if (Wrp81FormatChangeWindowMessageFilterExLine((unsigned long long)(uintptr_t)hwnd, (unsigned int)msg, (unsigned long)action, ret ? 1 : 0, (unsigned long)err, line, (unsigned)sizeof(line)) > 0) {
+        std::strcat(line, "\r\n");
+        Wrp81LogMessage(line);
+    }
+    SetLastError(err);
+    return ret;
+}
+
+static BOOL WINAPI Hooked_ChangeWindowMessageFilter(UINT msg, DWORD action) {
+    SetLastError(0);
+    const BOOL ret = g_realChangeWindowMessageFilter ? g_realChangeWindowMessageFilter(msg, action) : FALSE;
+    const DWORD err = GetLastError();
+    char line[256] = {};
+    const int n = std::snprintf(line, sizeof(line), "wrp81: cwmf ChangeWindowMessageFilter msg=0x%08X action=%lu ret=%d err=%lu\r\n",
+        (unsigned int)msg, (unsigned long)action, ret ? 1 : 0, (unsigned long)err);
+    if (n > 0) Wrp81LogMessage(line);
+    SetLastError(err);
+    return ret;
+}
+
 extern "C" int WINAPI Wrp81FormatTwinuiLoopHoldUpLine(
     unsigned long long r13,
     unsigned int off,
@@ -5934,6 +6055,49 @@ extern "C" BOOL InstallWrp81Hooks() {
         "DispatchMessageW", 0, false,
         reinterpret_cast<void*>(&Hooked_DispatchMessageW),
         &realDispatchMessageW);
+    void* realRegisterShellHookWindow = nullptr;
+    const BOOL guardRegisterShellHookWindow = PatchImport(host, "user32.dll", "RegisterShellHookWindow",
+        0, false, reinterpret_cast<void*>(&Hooked_RegisterShellHookWindow), &realRegisterShellHookWindow);
+    if (guardRegisterShellHookWindow) {
+        std::memcpy(&g_realRegisterShellHookWindow, &realRegisterShellHookWindow, sizeof(g_realRegisterShellHookWindow));
+        Wrp81LogMessage("iat: RegisterShellHookWindow hooked\r\n");
+    }
+    void* realDeregisterShellHookWindow = nullptr;
+    const BOOL guardDeregisterShellHookWindow = PatchImport(host, "user32.dll", "DeregisterShellHookWindow",
+        0, false, reinterpret_cast<void*>(&Hooked_DeregisterShellHookWindow), &realDeregisterShellHookWindow);
+    if (guardDeregisterShellHookWindow) {
+        std::memcpy(&g_realDeregisterShellHookWindow, &realDeregisterShellHookWindow, sizeof(g_realDeregisterShellHookWindow));
+    }
+    void* realSetTaskmanWindow = nullptr;
+    const BOOL guardSetTaskmanWindow = PatchImport(host, "user32.dll", "SetTaskmanWindow",
+        0, false, reinterpret_cast<void*>(&Hooked_SetTaskmanWindow), &realSetTaskmanWindow);
+    if (guardSetTaskmanWindow) {
+        std::memcpy(&g_realSetTaskmanWindow, &realSetTaskmanWindow, sizeof(g_realSetTaskmanWindow));
+        Wrp81LogMessage("iat: SetTaskmanWindow hooked\r\n");
+    } else {
+        Wrp81LogMessage("iat: SetTaskmanWindow slot not found\r\n");
+    }
+    void* realSetShellWindow = nullptr;
+    const BOOL guardSetShellWindow = PatchImport(host, "user32.dll", "SetShellWindow",
+        0, false, reinterpret_cast<void*>(&Hooked_SetShellWindow), &realSetShellWindow);
+    if (guardSetShellWindow) {
+        std::memcpy(&g_realSetShellWindow, &realSetShellWindow, sizeof(g_realSetShellWindow));
+        Wrp81LogMessage("iat: SetShellWindow hooked\r\n");
+    }
+    void* realCwmfEx = nullptr;
+    const BOOL guardCwmfEx = PatchImport(host, "user32.dll", "ChangeWindowMessageFilterEx",
+        0, false, reinterpret_cast<void*>(&Hooked_ChangeWindowMessageFilterEx), &realCwmfEx);
+    if (guardCwmfEx) {
+        std::memcpy(&g_realChangeWindowMessageFilterEx, &realCwmfEx, sizeof(g_realChangeWindowMessageFilterEx));
+        Wrp81LogMessage("iat: ChangeWindowMessageFilterEx hooked\r\n");
+    }
+    void* realCwmf = nullptr;
+    const BOOL guardCwmf = PatchImport(host, "user32.dll", "ChangeWindowMessageFilter",
+        0, false, reinterpret_cast<void*>(&Hooked_ChangeWindowMessageFilter), &realCwmf);
+    if (guardCwmf) {
+        std::memcpy(&g_realChangeWindowMessageFilter, &realCwmf, sizeof(g_realChangeWindowMessageFilter));
+        Wrp81LogMessage("iat: ChangeWindowMessageFilter hooked\r\n");
+    }
     Wrp81SetRealShellGuardApis(realGetShellWindow, realFindWindowW,
         realFindWindowExW, realShowWindow, realCreateWindowExW,
         realOpenEventW, realRegisterWindowMessageW, realRegisterClassExW,
