@@ -2534,6 +2534,17 @@ extern "C" int WINAPI Wrp81FormatModuleIatStatusLine(
     return n;
 }
 
+extern "C" int WINAPI Wrp81FormatPreloadedModuleProbeLine(
+    const char* moduleName, int found, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0 || moduleName == nullptr) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: preload-probe module=%s found=%d",
+        moduleName, found ? 1 : 0);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
 static bool Wrp81WideEqualsAsciiInsensitive(const wchar_t* wide, const char* ascii) {
     if (wide == nullptr || ascii == nullptr) return false;
     size_t i = 0;
@@ -6065,10 +6076,36 @@ extern "C" BOOL InstallWrp81Hooks() {
         Wrp81InstallSiteProbe(existingTwinui);
         Wrp81InstallTwinui9C670SubcallProbe(existingTwinui);
         Wrp81InstallTwinuiLoopProbe(existingTwinui);
+        Wrp81ProbeModuleShellHookIat(existingTwinui, "twinui.pcshell.dll", false);
     }
     HMODULE existingSystemTwinui = GetModuleHandleW(L"twinui.dll");
     if (existingSystemTwinui != nullptr) {
         Wrp81InstallTwinuiVtable38Probe(existingSystemTwinui);
+        Wrp81ProbeModuleShellHookIat(existingSystemTwinui, "twinui.dll", true);
+    }
+    // Probe pre-notification/always-loaded shell modules (not covered by future-load notifications).
+    {
+        static const wchar_t* const kPreloadMods[] = {
+            L"shell32.dll",
+            L"explorerframe.dll",
+            L"windows.immersiveshell.serviceprovider.dll",
+        };
+        static const char* const kPreloadNames[] = {
+            "shell32.dll",
+            "explorerframe.dll",
+            "windows.immersiveshell.serviceprovider.dll",
+        };
+        for (size_t i = 0; i < (sizeof(kPreloadMods) / sizeof(kPreloadMods[0])); ++i) {
+            HMODULE m = GetModuleHandleW(kPreloadMods[i]);
+            char line[192] = {};
+            if (Wrp81FormatPreloadedModuleProbeLine(kPreloadNames[i], m != nullptr ? 1 : 0, line, (unsigned)sizeof(line)) > 0) {
+                std::strcat(line, "\r\n");
+                Wrp81LogMessage(line);
+            }
+            if (m != nullptr) {
+                Wrp81ProbeModuleShellHookIat(m, kPreloadNames[i], true);
+            }
+        }
     }
 
     void* previous = nullptr;

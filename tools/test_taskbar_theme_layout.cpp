@@ -124,6 +124,8 @@ using GetProcAddressLookupFmtFn = int (WINAPI *)(const char* procName, unsigned 
 using ModuleIatStatusFmtFn = int (WINAPI *)(const char* moduleName, const char* apiName, int hooked, char* out, unsigned int outCap);
 using ShouldProbeShellHookModuleFn = int (WINAPI *)(const wchar_t* baseName);
 
+using PreloadedProbeFmtFn = int (WINAPI *)(const char* moduleName, int found, char* out, unsigned int outCap);
+
 using TwinuiLoopHoldUpShouldRearmGuardFn = BOOL (WINAPI *)(int skipped);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
@@ -405,6 +407,11 @@ int main() {
     ShouldProbeShellHookModuleFn probeMod = nullptr;
     std::memcpy(&probeMod, &rawProbeMod, sizeof(probeMod));
     Check(probeMod != nullptr, "should-probe-shellhook-module-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawPreloadFmt = GetProcAddress(dll, "Wrp81FormatPreloadedModuleProbeLine");
+    PreloadedProbeFmtFn preloadFmt = nullptr;
+    std::memcpy(&preloadFmt, &rawPreloadFmt, sizeof(preloadFmt));
+    Check(preloadFmt != nullptr, "preload-probe-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -1020,6 +1027,16 @@ int main() {
         Check(probeMod(L"shell32.dll") == 1, "probe-mod-shell32");
         Check(probeMod(L"notepad.exe") == 0, "probe-mod-notepad-no");
         Check(probeMod(nullptr) == 0, "probe-mod-null");
+    }
+
+    if (preloadFmt != nullptr) {
+        char buf[192] = {};
+        int n = preloadFmt("shell32.dll", 1, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "wrp81: preload-probe module=shell32.dll found=1") == 0, "preload-probe-format-found");
+        n = preloadFmt("explorerframe.dll", 0, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "wrp81: preload-probe module=explorerframe.dll found=0") == 0, "preload-probe-format-missing");
+        char small[16] = {};
+        Check(preloadFmt("shell32.dll", 1, small, (unsigned)sizeof(small)) < 0, "preload-probe-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {

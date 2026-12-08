@@ -15889,3 +15889,33 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 - We did not probe shell32.dll (loaded before notification) or any module not covered by notification/probe list; no proof those modules lack/call the APIs.
 - Taskbar button population remains unresolved. Single clean pass does not prove AppHangB1 is gone.
 - Guest OS is Sandbox image 19041 (`OS_BUILD/OS_CURRENTBUILD=19041`), not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.
+
+## 10by. Preloaded shell32.dll probe + shell-hook call evidence (1 pass, AppHangB1/exit anomaly) (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `43f709d2ec8d1ff0554321eb38a712ead23aa343` (`main`). Lockstep verified before edits: `wrp81.dll=5A4E2D703CF73FF13E5B33533FABF897C4C2D652DCC36794801510792883F6E4`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Runners matched. Sandbox/WindowsSandboxClient/vmwp = 0.
+
+### RED -> GREEN (observability only, no taskbar behavior change)
+- RED: added `Wrp81FormatPreloadedModuleProbeLine` test in `tools/test_taskbar_theme_layout.cpp`. Targeted run: `FAIL preload-probe-format-symbol hr=0x8007007F` (RESULT failures=1).
+- GREEN: implemented/exported `Wrp81FormatPreloadedModuleProbeLine`; at hook install probed pre-notification/already-loaded shell modules (`shell32.dll`, `explorerframe.dll`, `windows.immersiveshell.serviceprovider.dll`) and logged found/not-found + IAT probe results. Also probed existing twinui.pcshell.dll/twinui.dll shell-hook IAT slots on the already-loaded path. Targeted test RESULT failures=0.
+- Build: `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced dist/payload/runner. Lockstep verified:
+  - `wrp81.dll = 73F6335F6C34AE3985A18BDCCD9BFF7BF6BE6EE0E042B12D058237FEB378F219` (root/dist/sandbox\payload)
+  - `explorer = 28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### Guarded Sandbox pass (1, killed/verified SB_LEFT=0; anomaly)
+- **10by_p1 (`sandbox\output`)**: summary `4FB1AA63A8C63FA4B01FD08D05A61D0060089336EA10F2D9E60093C583F793E3` (20244B) `RUN_AT=2026-12-08T16:04:49.3516475+00:00 RUN_COMPLETE=1 LAUNCH_PID=4960 NOTEPAD_PID=5060 TARGET_EXITED=1 EXIT_CODE=0x000000FF WER_FILE_COUNT=2 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `4087DE499C0BBB208A891CA718EC5B191E96F2ADCE97A439BB4ECF3F3132095D` (323361B, 1375 lines). Capture `51F1031B9B1150017B6F06B18A8C077A950D6BE64A678FD131EB7929212A713C`.
+- **Anomaly:** AppHangB1 WER for `explorer.exe` present (`IsFatal=1`, `Report.wer` in ReportArchive; summary shows target exited with 0x000000FF). Two explorer PIDs observed in log (4960 and 4520, parent 4820, cmd included `/LOADSAVEDWINDOWS`). Not a clean pass; no second pass run.
+
+### Proven facts
+- Preload probe (both PIDs): `shell32.dll found=1`; `explorerframe.dll found=0`; `windows.immersiveshell.serviceprovider.dll found=0` at hook-install time.
+- shell32.dll IAT (both PIDs): RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow hooked; ChangeWindowMessageFilter slot-not-found; GetProcAddress hooked.
+- explorerframe.dll (loaded later, both PIDs): shell-hook/taskman/CWMF named slots not found; GetProcAddress hooked. twinui.pcshell.dll/serviceprovider: named shell-hook/taskman/CWMF slots not found. twinui.dll: RegisterShellHookWindow/DeregisterShellHookWindow hooked; SetTaskmanWindow/SetShellWindow/ChangeWindowMessageFilter slot-not-found; GetProcAddress hooked.
+- **Calls observed (both PIDs):** `SetTaskmanWindow hwnd=0x000000000002012C ret=1 err=0` + `RegisterShellHookWindow hwnd=0x000000000002012C ret=1 err=0` (pid 4960 tid 5032); `SetTaskmanWindow hwnd=0x00000000000401A0 ret=1 err=0` + `RegisterShellHookWindow hwnd=0x00000000000401A0 ret=1 err=0` (pid 4520 tid 4180).
+- No `getprocaddress name=` target lookup lines observed.
+
+### Clues / limits (not proof)
+- This pass shows shell32.dll (preloaded) had shell-hook/taskman IAT slots and the hooked RegisterShellHookWindow/SetTaskmanWindow paths were called successfully in both observed explorer processes. It **does not** by itself prove which module issued the calls (shell32 and twinui.dll RegisterShellHookWindow hooks share the same wrapper/log format), and it does not explain why 10bx_p1 saw no such calls.
+- 10bx_p1 vs 10by_p1 difference (no calls vs calls) is not explained by this evidence; could be run variance/environment/startup timing, but that is unproven. 10by_p1 also had AppHangB1/target exit, unlike 10bx_p1.
+- Taskbar icon/button population remains unresolved. No second pass run due to anomaly/guardrail.
+- Guest OS is Sandbox image 19041 (`OS_BUILD/OS_CURRENTBUILD=19041`), not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.
