@@ -4819,6 +4819,43 @@ extern "C" int WINAPI Wrp81FormatTwinuiLoopArraySample(
 static LONG g_twinuiLoopArraySampleLogs = 0;
 
 extern "C" BOOL WINAPI Wrp81TwinuiLoopR13IsNonTrivialCanonical(unsigned long long r13);
+extern "C" BOOL WINAPI Wrp81TwinuiLoopContextShouldLog(int inRange, int r13NonTrivial, int arrayReadable) {
+    if (inRange) return TRUE;
+    if (r13NonTrivial) return TRUE;
+    if (arrayReadable) return TRUE;
+    return FALSE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiLoopContextLine(
+    unsigned long long r13,
+    unsigned int off,
+    int inRange,
+    int beginReadable,
+    unsigned long long beginPtr,
+    int endReadable,
+    unsigned long long endPtr,
+    unsigned long long slotRva,
+    unsigned long long slotValue,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    char beginBuf[32] = {};
+    char endBuf[32] = {};
+    if (beginReadable) std::snprintf(beginBuf, sizeof(beginBuf), "0x%016llX", beginPtr);
+    else std::snprintf(beginBuf, sizeof(beginBuf), "?");
+    if (endReadable) std::snprintf(endBuf, sizeof(endBuf), "0x%016llX", endPtr);
+    else std::snprintf(endBuf, sizeof(endBuf), "?");
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-loop-context this=0x%016llX off=0x%08X inRange=%d begin=%s end=%s slotRva=0x%016llX slot=0x%016llX",
+        r13, off, inRange ? 1 : 0, beginBuf, endBuf, slotRva, slotValue);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
 extern "C" BOOL WINAPI Wrp81TwinuiThreadAttachShouldArmDr0(int probeArmed, unsigned long long target) {
     return (probeArmed != 0 && target != 0) ? TRUE : FALSE;
 }
@@ -4844,6 +4881,46 @@ static LONG g_twinuiThreadAttachArmed = 0;
 static LONG g_twinuiThreadAttachDr0Failures = 0;
 static LONG g_twinuiThreadAttachLogs = 0;
 static LONG g_twinuiLoopProbeArmedState = 0;
+
+static LONG g_twinuiLoopContextLogs = 0;
+
+static void Wrp81LogTwinuiLoopContextIfInteresting(
+    unsigned long long r13, unsigned int off, int inRange,
+    int beginReadable, unsigned long long beginPtr,
+    int endReadable, unsigned long long endPtr) noexcept {
+    if (g_twinuiLoopContextLogs >= 8) return;
+    const int r13NonTrivial = (Wrp81TwinuiLoopR13IsNonTrivialCanonical(r13) == TRUE) ? 1 : 0;
+    const int arrayReadable = (beginReadable && endReadable) ? 1 : 0;
+    if (Wrp81TwinuiLoopContextShouldLog(inRange, r13NonTrivial, arrayReadable) != TRUE) return;
+    const LONG nlog = InterlockedIncrement(&g_twinuiLoopContextLogs) - 1;
+    if (nlog >= 8) {
+        InterlockedDecrement(&g_twinuiLoopContextLogs);
+        return;
+    }
+    // Known .data slot context (twinui.pcshell.dll): RVA 0xB6ADD8 -> 0x18003BA70
+    const unsigned long long slotRva = 0x00000000000B6ADD8ull;
+    unsigned long long slotValue = 0x000000018003BA70ull;
+    HMODULE mod = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (mod != nullptr) {
+        const unsigned long long base = static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mod));
+        const unsigned long long slotAddr = base + slotRva;
+        unsigned long long readVal = 0;
+        SIZE_T got = 0;
+        if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(slotAddr)),
+                &readVal, sizeof(readVal), &got) && got == sizeof(readVal)) {
+            slotValue = readVal;
+        }
+    }
+    char line[420] = {};
+    const int n = Wrp81FormatTwinuiLoopContextLine(r13, off, inRange,
+        beginReadable, beginPtr, endReadable, endPtr,
+        slotRva, slotValue, line, static_cast<unsigned int>(sizeof(line)));
+    if (n > 0) {
+        char outLine[460] = {};
+        std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+        Wrp81LogMessage(outLine);
+    }
+}
 
 static void Wrp81LogTwinuiR13CandidateIfNonTrivial(unsigned long long r13, unsigned int off, int inRange) noexcept {
     if (g_twinuiR13CandidateLogs >= 8) return;
@@ -5215,6 +5292,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                         }
                         Wrp81LogTwinuiLoopArraySampleIfPopulated(r13, beginPtr, endPtr, beginReadable, endReadable);
                         Wrp81LogTwinuiR13CandidateIfNonTrivial(r13, static_cast<unsigned int>(rip - base), 1);
+                        Wrp81LogTwinuiLoopContextIfInteresting(r13, static_cast<unsigned int>(rip - base), 1, beginReadable, beginPtr, endReadable, endPtr);
                     }
                     // disarm DR0 for this thread to avoid infinite breakpoint loop
                     info->ContextRecord->Dr0 = 0;
@@ -5309,6 +5387,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                             }
                             Wrp81LogTwinuiLoopArraySampleIfPopulated(r13, beginPtr, endPtr, beginReadable, endReadable);
                             Wrp81LogTwinuiR13CandidateIfNonTrivial(r13, static_cast<unsigned int>(rip - base), 0);
+                            Wrp81LogTwinuiLoopContextIfInteresting(r13, static_cast<unsigned int>(rip - base), inRange ? 1 : 0, beginReadable, beginPtr, endReadable, endPtr);
                         }
                     }
                     // Arm DR0 on this (faulting) thread, single-step once, then re-arm guard.

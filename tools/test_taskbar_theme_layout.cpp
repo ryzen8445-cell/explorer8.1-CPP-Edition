@@ -103,6 +103,12 @@ using TwinuiR13CandidateFmtFn = int (WINAPI *)(unsigned long long r13, unsigned 
 
 using TwinuiThreadAttachShouldArmDr0Fn = BOOL (WINAPI *)(int probeArmed, unsigned long long target);
 using TwinuiThreadArmSummaryFmtFn = int (WINAPI *)(long newThreadsArmed, long dr0Failures, int guardArmed, char* out, unsigned int outCap);
+
+using TwinuiLoopContextShouldLogFn = BOOL (WINAPI *)(int inRange, int r13NonTrivial, int arrayReadable);
+using TwinuiLoopContextFmtFn = int (WINAPI *)(unsigned long long r13, unsigned int off, int inRange,
+    int beginReadable, unsigned long long beginPtr, int endReadable, unsigned long long endPtr,
+    unsigned long long slotRva, unsigned long long slotValue,
+    char* out, unsigned int outCap);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -318,6 +324,16 @@ int main() {
     TwinuiThreadArmSummaryFmtFn threadArmSummaryFmt = nullptr;
     std::memcpy(&threadArmSummaryFmt, &rawThreadArmSummaryFmt, sizeof(threadArmSummaryFmt));
     Check(threadArmSummaryFmt != nullptr, "twinui-thread-arm-summary-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawLoopContextShouldLog = GetProcAddress(dll, "Wrp81TwinuiLoopContextShouldLog");
+    TwinuiLoopContextShouldLogFn loopContextShouldLog = nullptr;
+    std::memcpy(&loopContextShouldLog, &rawLoopContextShouldLog, sizeof(loopContextShouldLog));
+    Check(loopContextShouldLog != nullptr, "twinui-loop-context-should-log-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawLoopContextFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopContextLine");
+    TwinuiLoopContextFmtFn loopContextFmt = nullptr;
+    std::memcpy(&loopContextFmt, &rawLoopContextFmt, sizeof(loopContextFmt));
+    Check(loopContextFmt != nullptr, "twinui-loop-context-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -788,6 +804,35 @@ int main() {
         Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-thread-arm-summary-format");
         char small[16] = {};
         Check(threadArmSummaryFmt(1,2,3,small,(unsigned)sizeof(small)) < 0, "twinui-thread-arm-summary-format-truncates");
+    }
+
+    if (loopContextShouldLog != nullptr) {
+        Check(loopContextShouldLog(1, 0, 0) == TRUE, "twinui-loop-context-should-log-inrange");
+        Check(loopContextShouldLog(0, 1, 0) == TRUE, "twinui-loop-context-should-log-r13");
+        Check(loopContextShouldLog(0, 0, 1) == TRUE, "twinui-loop-context-should-log-array");
+        Check(loopContextShouldLog(0, 0, 0) == FALSE, "twinui-loop-context-should-log-none");
+    }
+
+    if (loopContextFmt != nullptr) {
+        char buf[512] = {};
+        const int n = loopContextFmt(0x00007FFFD651FA00ull, 0x3BBCF, 1,
+            1, 0x0000020000001000ull, 1, 0x0000020000001020ull,
+            0x00000000000B6ADD8ull, 0x000000018003BA70ull,
+            buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: twinui-loop-context this=0x00007FFFD651FA00 off=0x0003BBCF inRange=1 begin=0x0000020000001000 end=0x0000020000001020 slotRva=0x0000000000B6ADD8 slot=0x000000018003BA70";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-context-format-readable");
+
+        char buf2[512] = {};
+        const int n2 = loopContextFmt(0x0000000000010000ull, 0x3B514, 0,
+            0, 0x0ull, 0, 0x0ull,
+            0x00000000000B6ADD8ull, 0x000000018003BA70ull,
+            buf2, (unsigned)sizeof(buf2));
+        const char* expected2 =
+            "wrp81: twinui-loop-context this=0x0000000000010000 off=0x0003B514 inRange=0 begin=? end=? slotRva=0x0000000000B6ADD8 slot=0x000000018003BA70";
+        Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "twinui-loop-context-format-unreadable");
+        char small[32] = {};
+        Check(loopContextFmt(1,2,3,1,4,1,5,6,7,small,(unsigned)sizeof(small)) < 0, "twinui-loop-context-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {
