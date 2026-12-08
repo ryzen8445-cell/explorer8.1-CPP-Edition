@@ -15770,3 +15770,15 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome / tuning decision
 - No 22H2-specific regression signal and no `+0x3BBCF`/`0xc0000409` crash observed in these 2 sandbox-image 19041 passes on a 22H2 host. No hold-up guard tuning needed (no in-range/bad-element capture). The temporary hold-up remains in place (not a root-cause fix). **Not yet a confirmed Windows 10 22H2 (19045) guest verification** because sandbox reported 19041; a real 19045/22H2 target run is still needed before claiming 22H2 coverage.
+
+## 10bs. Bounded Sandbox verification passes on A8B02C0E (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `d0ea49117f29c5469c179926a6fe37350e6680c3`. Lockstep verified identical (root/dist/sandbox\payload): `wrp81.dll=A8B02C0ECFE174C3DFB4776D255C6761E0A6FEFF80DEEE360A0A62C3A33CAF75`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Runner scripts matched (`sandbox\run_wrp81_sandbox.ps1` == `sandbox\payload\run_wrp81_sandbox.ps1`). Sandbox count 0.
+
+### Guarded passes (2, both killed/verified SB_LEFT=0)
+- **10bs_p1 (`sandbox\output_archive_10bs_p1`)**: summary `50F7A7997316D83A764DE9414ADCCF351437CF97D8D34D5362F246A6751C40ED` (9698B) `RUN_AT=2026-12-08T11:59:18.9153541+00:00 RUN_COMPLETE=1 LAUNCH_PID=4940 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=153092 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `CA80843B9414BCD23C63F79D0339DD5C74C915F880830F3C932094D3F10381B0` (153092B, 553 lines, pid 4940). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Probe: 4 out-of-range 0x3B514/0x3B51B r13=0x1; thread-arm 8 dr0Failures=0. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+- **10bs_p2 (`sandbox\output_archive_10bs_p2`)**: summary `660C0EBBD156927E00296796018F8137FCB5FCECB3885255F986B0EE9D0B99C1` (9698B) `RUN_AT=2026-12-08T12:00:15.3503167+00:00 RUN_COMPLETE=1 LAUNCH_PID=4980 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=153078 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `6460E1F582840F55E64453C3902C78A2EA8ADC6C86224326698C9A50E83B81A7` (153078B, 553 lines, pid 4980). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+
+### Outcome
+- 2/2 clean on sandbox-image 19041 (host 22H2). No `+0x3BBCF` `0xc0000409` crash, no inRange/array/r13-candidate/loop-context/hold-up capture. Temporary hold-up guard remains a safety hold-up (not a confirmed root-cause fix). Sandbox/WindowsSandboxClient/vmwp counts 0.
