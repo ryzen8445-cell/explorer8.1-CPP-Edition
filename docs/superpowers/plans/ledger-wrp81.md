@@ -656,3 +656,13 @@ Final invariant verification used the plan's exact command and observed `SECTION
 - **Telemetry:** dr0+guard armed threads=13 self=1 guard=1. 4 out-of-range guard hits/summaries (0x3B514/0x3B51B, r13=0x1, begin/end=0, elems=-1, arrayReadable=0, rearms 0..3). INRANGE=0 ARRAY=0 SP_PROBE=0. Tray/AppMgr present (C028=5 MSG0428=13). No crash.
 - **Teardown:** WindowsSandbox/WindowsSandboxClient/vmwp force-killed; `SB_LEFT=0`.
 - **Interpretation:** guarded pass stable; no inRange/array capture.
+
+## 254 - 2026-12-08 - 10bm non-trivial r13 candidate telemetry RED->GREEN + 2 passes
+
+- **Baseline:** `d7ba306...`; lockstep 237E1BE7/28423A417/03C6D5D5; sandbox 0.
+- **RED:** tests for Wrp81TwinuiLoopR13IsNonTrivialCanonical + Wrp81FormatTwinuiR13CandidateLine; targeted failures=2 (missing symbols).
+- **GREEN:** implemented/exported both; wired bounded (cap 8) twinui-r13-candidate emission on guard/inRange probe hits when r13 canonical >=0x10000, safely reads r13+0x120/+0x128. Preserved existing capture/summaries/array sample. Targeted failures=0; `make -B tests` EXIT=0.
+- **Build/lockstep:** patched/dist/synced; `wrp81.dll=5E1BF9094B5125DC22E5270B37948BC398BC1BEC2882A364E6431336BADA8E88`, explorer 28423A417..., settingsyncpolicy 03C6D5D5... Commit `4df6358`.
+- **10bm_p1:** RUN_COMPLETE=1 LAUNCH_PID=5016 TARGET_EXITED=0 WER=0; summary 065A03EE8B88014404C6B454A0F904F0CD52C31508A19A97ADFAF61F133B8956; log 39E4BA3FAEF49E2063838362BC128B49670E8E63D6CA06249E1B0559C270B204 (547 lines pid 5016); capture 49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF. 4 out-of-range 0x3B514/0x3B51B r13=0x1; INRANGE=0 ARRAY=0 R13_CANDIDATE=0 SP=0. SB_LEFT=0.
+- **10bm_p2:** RUN_COMPLETE=1 LAUNCH_PID=4992 WER=0; summary 441F3670F8D8736C59FE58FB0C1A34ED321D4D2A50E34907D7154D47912863E7; log F8F65E7E7FF05DA09C831BA28D6F212BD4F8AA319E93090866F9369D12305285 (547 lines pid 4992); capture F3F50DF45BA9476C74488229BA721490ACA8F10B07A0BBCD413B2DB2DFFDA930. Same pattern; INRANGE=0 ARRAY=0 R13_CANDIDATE=0 SP=0. SB_LEFT=0.
+- **Milestone:** not reached (no inRange/array/non-trivial-r13 capture, no +0x3BBCF crash). Sandbox counts 0.

@@ -15616,3 +15616,27 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Interpretation
 - Sandbox stability confirmed for this guarded pass (completed + clean teardown). No crash/inRange/array capture; same out-of-range same-page neighbor pattern (`0x3B514/0x3B51B`, `r13=0x1`).
+
+## 10bm. Non-trivial r13 candidate telemetry (RED->GREEN) + 2 guarded Sandbox passes (2026-12-08, Sandbox)
+
+### Preflight
+- Baseline `d7ba306d2d00f849066763a2cd7e82c1a65da7da`. Lockstep before edits: `wrp81.dll=237E1BE7BC7A00BC638BDD2F359CA9E8B7F108AB65C73F83A1698D761D90E15A`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### RED -> GREEN
+- RED: added tests for `Wrp81TwinuiLoopR13IsNonTrivialCanonical` and `Wrp81FormatTwinuiR13CandidateLine` (non-trivial canonical threshold >=0x10000 && <0x800000000000, format readable/unreadable begin/end). Targeted run: `FAIL twinui-r13-nontrivial-symbol hr=0x8007007F`, `FAIL twinui-r13-candidate-format-symbol hr=0x8007007F` (RESULT failures=2).
+- GREEN: implemented/exported both in `src/dllmain.cpp`/`wrp81.def`; wired bounded emission (cap 8) `Wrp81LogTwinuiR13CandidateIfNonTrivial` on guard-hit and inRange/dr0-hit paths when r13 is canonical user-mode >=0x10000, safely reading `[r13+0x120]`/`[r13+0x128]` via `ReadProcessMemory`. Preserved existing inRange capture (`off/rcx/rax/vptr/rsi/r12/r13/r14d`), guard/rearm summaries, and array-sample telemetry.
+- Tests: targeted `RESULT failures=0`; `make -B tests` EXIT=0.
+
+### Build / lockstep
+- `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced payloads. Verified identical SHA-256:
+  - `wrp81.dll = 5E1BF9094B5125DC22E5270B37948BC398BC1BEC2882A364E6431336BADA8E88` (root/dist/sandbox\payload)
+  - `explorer_wrp.exe` / `dist\explorer.exe` / `sandbox\payload\explorer.exe` = `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+- Telemetry commit: `4df6358` (local).
+
+### Guarded Sandbox passes (2, both killed/verified SB_LEFT=0)
+- **10bm_p1 (archive `sandbox\output_archive_10bm_p1`)**: summary SHA256 `065A03EE8B88014404C6B454A0F904F0CD52C31508A19A97ADFAF61F133B8956` (9638B) `RUN_AT=2026-12-08T10:44:03.8523953+00:00 RUN_COMPLETE=1 LAUNCH_PID=5016 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=152536`. Log SHA256 `39E4BA3FAEF49E2063838362BC128B49670E8E63D6CA06249E1B0559C270B204` (152536B, 547 lines, pid 5016). Capture SHA256 `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Probe: 4 out-of-range guard hits/summaries (0x3B514/0x3B51B, r13=0x1, begin/end=0, elems=-1, arrayReadable=0, rearms 0..3). `INRANGE_COUNT=0 ARRAY_COUNT=0 R13_CANDIDATE_COUNT=0 SP_PROBE_COUNT=0`. Tray+AppMgr present (C028=5 MSG0428=13). No crash.
+- **10bm_p2 (archive `sandbox\output_archive_10bm_p2`)**: summary SHA256 `441F3670F8D8736C59FE58FB0C1A34ED321D4D2A50E34907D7154D47912863E7` (11905B) `RUN_AT=2026-12-08T10:45:12.7700028+00:00 RUN_COMPLETE=1 LAUNCH_PID=4992 WER_FILE_COUNT=0 LOG_COPY_BYTES=152250`. Log SHA256 `F8F65E7E7FF05DA09C831BA28D6F212BD4F8AA319E93090866F9369D12305285` (152250B, 547 lines, pid 4992). Capture SHA256 `F3F50DF45BA9476C74488229BA721490ACA8F10B07A0BBCD413B2DB2DFFDA930`. Probe: 4 out-of-range guard hits/summaries (0x3B514/0x3B51B, r13=0x1). `INRANGE_COUNT=0 ARRAY_COUNT=0 R13_CANDIDATE_COUNT=0 SP_PROBE_COUNT=0`. Tray+AppMgr present (C028=5 MSG0428=13). No crash.
+
+### Interpretation
+- New non-trivial r13 candidate telemetry is in place and bounded (no emission for r13=0x1, as intended). No inRange/array/non-trivial-r13 capture and no crash in 2 stable passes; milestone (inRange/array/non-trivial-r13 capture or verified +0x3BBCF fix) not yet reached.
