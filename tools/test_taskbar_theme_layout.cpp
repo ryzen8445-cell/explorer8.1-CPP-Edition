@@ -121,6 +121,9 @@ using IatHookStatusFmtFn = int (WINAPI *)(const char* name, int hooked, char* ou
 using ShouldLogGetProcAddressNameFn = int (WINAPI *)(const char* name);
 using GetProcAddressLookupFmtFn = int (WINAPI *)(const char* procName, unsigned long long moduleBase, unsigned long long ret, unsigned long err, char* out, unsigned int outCap);
 
+using ModuleIatStatusFmtFn = int (WINAPI *)(const char* moduleName, const char* apiName, int hooked, char* out, unsigned int outCap);
+using ShouldProbeShellHookModuleFn = int (WINAPI *)(const wchar_t* baseName);
+
 using TwinuiLoopHoldUpShouldRearmGuardFn = BOOL (WINAPI *)(int skipped);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
@@ -392,6 +395,16 @@ int main() {
     GetProcAddressLookupFmtFn gpaFmt = nullptr;
     std::memcpy(&gpaFmt, &rawGpaFmt, sizeof(gpaFmt));
     Check(gpaFmt != nullptr, "getprocaddress-lookup-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawModIat = GetProcAddress(dll, "Wrp81FormatModuleIatStatusLine");
+    ModuleIatStatusFmtFn modIat = nullptr;
+    std::memcpy(&modIat, &rawModIat, sizeof(modIat));
+    Check(modIat != nullptr, "module-iat-status-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawProbeMod = GetProcAddress(dll, "Wrp81ShouldProbeShellHookModuleW");
+    ShouldProbeShellHookModuleFn probeMod = nullptr;
+    std::memcpy(&probeMod, &rawProbeMod, sizeof(probeMod));
+    Check(probeMod != nullptr, "should-probe-shellhook-module-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -987,6 +1000,26 @@ int main() {
         Check(n > 0 && std::strcmp(buf, expected) == 0, "gpa-lookup-format");
         char small[16] = {};
         Check(gpaFmt("SetTaskmanWindow", 1, 2, 3, small, (unsigned)sizeof(small)) < 0, "gpa-lookup-format-truncates");
+    }
+
+    if (modIat != nullptr) {
+        char buf[192] = {};
+        int n = modIat("twinui.pcshell.dll", "RegisterShellHookWindow", 1, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "wrp81: module-probe module=twinui.pcshell.dll api=RegisterShellHookWindow status=hooked") == 0, "module-iat-status-hooked");
+        n = modIat("explorerframe.dll", "SetTaskmanWindow", 0, buf, (unsigned)sizeof(buf));
+        Check(n > 0 && std::strcmp(buf, "wrp81: module-probe module=explorerframe.dll api=SetTaskmanWindow status=slot-not-found") == 0, "module-iat-status-missing");
+        char small[16] = {};
+        Check(modIat("m.dll", "SetTaskmanWindow", 1, small, (unsigned)sizeof(small)) < 0, "module-iat-status-truncates");
+    }
+
+    if (probeMod != nullptr) {
+        Check(probeMod(L"twinui.pcshell.dll") == 1, "probe-mod-twinui-pcshell");
+        Check(probeMod(L"ExplorerFrame.dll") == 1, "probe-mod-explorerframe");
+        Check(probeMod(L"twinui.dll") == 1, "probe-mod-twinui");
+        Check(probeMod(L"windows.immersiveshell.serviceprovider.dll") == 1, "probe-mod-serviceprovider");
+        Check(probeMod(L"shell32.dll") == 1, "probe-mod-shell32");
+        Check(probeMod(L"notepad.exe") == 0, "probe-mod-notepad-no");
+        Check(probeMod(nullptr) == 0, "probe-mod-null");
     }
 
     if (arraySampleFmt != nullptr) {

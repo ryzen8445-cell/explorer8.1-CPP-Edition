@@ -135,6 +135,8 @@ EXPORTS
     Wrp81FormatIatHookStatusLine
     Wrp81ShouldLogGetProcAddressName
     Wrp81FormatGetProcAddressLookupLine
+    Wrp81FormatModuleIatStatusLine
+    Wrp81ShouldProbeShellHookModuleW
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

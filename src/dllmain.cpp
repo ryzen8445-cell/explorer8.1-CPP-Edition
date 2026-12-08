@@ -2523,6 +2523,61 @@ static bool Wrp81IsServiceProviderBaseName(
         L"windows.immersiveshell.serviceprovider.dll");
 }
 
+extern "C" int WINAPI Wrp81FormatModuleIatStatusLine(
+    const char* moduleName, const char* apiName, int hooked, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0 || moduleName == nullptr || apiName == nullptr) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: module-probe module=%s api=%s status=%s",
+        moduleName, apiName, hooked ? "hooked" : "slot-not-found");
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
+static bool Wrp81WideEqualsAsciiInsensitive(const wchar_t* wide, const char* ascii) {
+    if (wide == nullptr || ascii == nullptr) return false;
+    size_t i = 0;
+    for (; ascii[i] != '\0'; ++i) {
+        wchar_t w = wide[i];
+        if (w == L'\0') return false;
+        if (w >= L'A' && w <= L'Z') w = static_cast<wchar_t>(w + (L'a' - L'A'));
+        char a = ascii[i];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + ('a' - 'A'));
+        if (static_cast<unsigned int>(w) != static_cast<unsigned char>(a)) return false;
+    }
+    return wide[i] == L'\0';
+}
+
+extern "C" int WINAPI Wrp81ShouldProbeShellHookModuleW(const wchar_t* baseName) {
+    if (baseName == nullptr) return 0;
+    static const char* const kNames[] = {
+        "twinui.pcshell.dll",
+        "twinui.dll",
+        "windows.immersiveshell.serviceprovider.dll",
+        "explorerframe.dll",
+        "shell32.dll",
+    };
+    for (const char* k : kNames) {
+        if (Wrp81WideEqualsAsciiInsensitive(baseName, k)) return 1;
+    }
+    return 0;
+}
+
+static void Wrp81WideToAsciiBestEffort(const Wrp81UnicodeString* name, char* out, size_t outCap) {
+    if (out == nullptr || outCap == 0) return;
+    out[0] = '\0';
+    if (name == nullptr || name->Buffer == nullptr || name->Length == 0) return;
+    const size_t chars = name->Length / sizeof(wchar_t);
+    const size_t n = (chars < (outCap - 1)) ? chars : (outCap - 1);
+    for (size_t i = 0; i < n; ++i) {
+        const wchar_t w = name->Buffer[i];
+        out[i] = (w >= 0x20 && w < 0x7f) ? static_cast<char>(w) : '?';
+    }
+    out[n] = '\0';
+}
+
+static void Wrp81ProbeModuleShellHookIat(HMODULE module, const char* moduleName, bool patchGetProcAddress);
+
 static volatile LONG g_twinuiShimState = 0;
 static PVOID g_twinuiNotificationCookie = nullptr;
 
@@ -2666,35 +2721,58 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
     if (reason != 1 || data == nullptr) {
         return;
     }
+    char baseName[260] = {};
+    Wrp81WideToAsciiBestEffort(data->BaseDllName, baseName, sizeof(baseName));
+
     const bool twinui = Wrp81IsTwinuiBaseName(data->BaseDllName);
     const bool twinuiSystem = Wrp81IsTwinuiSystemBaseName(data->BaseDllName);
     const bool serviceProvider =
         Wrp81IsServiceProviderBaseName(data->BaseDllName);
-    if (!twinui && !twinuiSystem && !serviceProvider) {
-        return;
+
+    // Log all DLL loads (non-behavioral observability).
+    {
+        char line[384] = {};
+        const int n = std::snprintf(line, sizeof(line),
+            "wrp81: dll-load name=%s base=0x%p\r\n",
+            baseName[0] ? baseName : "(null)", data->DllBase);
+        if (n > 0) Wrp81LogMessage(line);
     }
-    if (twinui) {
-        Wrp81LogMessage("wrp81: loader notification twinui.pcshell.dll\r\n");
-    } else if (twinuiSystem) {
-        Wrp81LogMessage("wrp81: loader notification twinui.dll\r\n");
-    } else {
-        Wrp81LogMessage(
-            "wrp81: loader notification windows.immersiveshell.serviceprovider.dll\r\n");
-    }
+
     HMODULE module = static_cast<HMODULE>(data->DllBase);
     if (twinui) {
+        Wrp81LogMessage("wrp81: loader notification twinui.pcshell.dll\r\n");
         Wrp81InstallTwinuiCreateWindowInBandShim(module);
         Wrp81InstallSiteProbe(module);
         Wrp81InstallOrdinal2564LogHook(module);
         Wrp81InstallOrdinal2567Hook(module);
         Wrp81InstallTwinui9C670SubcallProbe(module);
         Wrp81InstallTwinuiLoopProbe(module);
+        // Probe shell-hook/taskman named IAT slots (GetProcAddress already patched by shim).
+        Wrp81ProbeModuleShellHookIat(module, "twinui.pcshell.dll", false);
     } else if (twinuiSystem) {
+        Wrp81LogMessage("wrp81: loader notification twinui.dll\r\n");
         Wrp81InstallTwinuiVtable38Probe(module);
         Wrp81InstallTwinui9C670BranchProbe(module);
-    } else {
+        Wrp81ProbeModuleShellHookIat(module, "twinui.dll", true);
+    } else if (serviceProvider) {
+        Wrp81LogMessage(
+            "wrp81: loader notification windows.immersiveshell.serviceprovider.dll\r\n");
         Wrp81InstallServiceProviderHooks(module);
         Wrp81InstallServiceProviderProbe(module);
+        // Probe shell-hook/taskman named IAT slots (GetProcAddress already patched by installer).
+        Wrp81ProbeModuleShellHookIat(module, "windows.immersiveshell.serviceprovider.dll", false);
+    } else {
+        // For other interesting shell/taskband modules, probe IAT slots (no behavior change).
+        wchar_t wideBuf[260] = {};
+        if (data->BaseDllName && data->BaseDllName->Buffer) {
+            const size_t chars = data->BaseDllName->Length / sizeof(wchar_t);
+            const size_t n = chars < 259 ? chars : 259;
+            for (size_t i = 0; i < n; ++i) wideBuf[i] = data->BaseDllName->Buffer[i];
+            wideBuf[n] = L'\0';
+        }
+        if (Wrp81ShouldProbeShellHookModuleW(wideBuf)) {
+            Wrp81ProbeModuleShellHookIat(module, baseName[0] ? baseName : "(unknown)", true);
+        }
     }
 }
 
@@ -5019,6 +5097,44 @@ static BOOL WINAPI Hooked_ChangeWindowMessageFilter(UINT msg, DWORD action) {
     if (n > 0) Wrp81LogMessage(line);
     SetLastError(err);
     return ret;
+}
+
+static void Wrp81ProbeModuleShellHookIat(HMODULE module, const char* moduleName, bool patchGetProcAddress) {
+    if (module == nullptr || moduleName == nullptr) return;
+    auto probeOne = [&](const char* apiName, void* hook, void** realStore) {
+        void* previous = nullptr;
+        const BOOL ok = PatchImport(module, nullptr, apiName, 0, false, hook, &previous);
+        if (ok && previous != nullptr && realStore != nullptr && *realStore == nullptr) {
+            if (previous != hook) {
+                *realStore = previous;
+            }
+        }
+        char line[256] = {};
+        if (Wrp81FormatModuleIatStatusLine(moduleName, apiName, ok ? 1 : 0, line, (unsigned)sizeof(line)) > 0) {
+            std::strcat(line, "\r\n");
+            Wrp81LogMessage(line);
+        }
+    };
+    probeOne("RegisterShellHookWindow", reinterpret_cast<void*>(&Hooked_RegisterShellHookWindow), reinterpret_cast<void**>(&g_realRegisterShellHookWindow));
+    probeOne("DeregisterShellHookWindow", reinterpret_cast<void*>(&Hooked_DeregisterShellHookWindow), reinterpret_cast<void**>(&g_realDeregisterShellHookWindow));
+    probeOne("SetTaskmanWindow", reinterpret_cast<void*>(&Hooked_SetTaskmanWindow), reinterpret_cast<void**>(&g_realSetTaskmanWindow));
+    // GetTaskmanWindow/SetShellWindowEx intentionally not IAT-patched here (no matching-signature wrapper); covered by GetProcAddress name logging.
+    probeOne("SetShellWindow", reinterpret_cast<void*>(&Hooked_SetShellWindow), reinterpret_cast<void**>(&g_realSetShellWindow));
+    probeOne("ChangeWindowMessageFilter", reinterpret_cast<void*>(&Hooked_ChangeWindowMessageFilter), reinterpret_cast<void**>(&g_realChangeWindowMessageFilter));
+
+    if (patchGetProcAddress) {
+        void* previous = nullptr;
+        const BOOL ok = PatchImport(module, nullptr, "GetProcAddress", 0, false,
+            reinterpret_cast<void*>(&Wrp81CreateWindowInBandProcAddressShim), &previous);
+        if (ok && previous != nullptr && previous != reinterpret_cast<void*>(&Wrp81CreateWindowInBandProcAddressShim)) {
+            Wrp81StoreRealGetProcAddress(previous);
+        }
+        char line[256] = {};
+        if (Wrp81FormatModuleIatStatusLine(moduleName, "GetProcAddress", ok ? 1 : 0, line, (unsigned)sizeof(line)) > 0) {
+            std::strcat(line, "\r\n");
+            Wrp81LogMessage(line);
+        }
+    }
 }
 
 extern "C" int WINAPI Wrp81FormatTwinuiLoopHoldUpLine(

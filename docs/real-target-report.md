@@ -15861,3 +15861,31 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 - The pass was clean (no AppHangB1) unlike 10bv_p1, but a single pass does not prove the hang is gone.
 - Taskbar icon/button population remains unresolved; this step only narrowed dynamic-resolution visibility.
 - Guest OS is Sandbox image 19041 (`OS_BUILD/OS_CURRENTBUILD=19041`), not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.
+
+## 10bx. Module-load / IAT-probe observability for shell-hook/taskman (1 clean pass) (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `49e07c6e62dcb1c0464d1e532ece270d8cb8c74a` (`main`). Lockstep verified before edits: `wrp81.dll=9A143D966D5FDFA8910D8D1B6AD0B09AA736148BE95E35C9FA922D6BC7A60C8B`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Runners matched. Sandbox/WindowsSandboxClient/vmwp = 0.
+
+### RED -> GREEN (observability only, no taskbar behavior change)
+- RED: added tests for `Wrp81FormatModuleIatStatusLine` and `Wrp81ShouldProbeShellHookModuleW` in `tools/test_taskbar_theme_layout.cpp`. Targeted run: `FAIL module-iat-status-format-symbol hr=0x8007007F`, `FAIL should-probe-shellhook-module-symbol hr=0x8007007F` (RESULT failures=2).
+- GREEN: implemented/exported formatters/helpers; logged all DLL loads (`wrp81: dll-load ...`) from LdrRegisterDllNotification; for probe-worthy modules (twinui.pcshell.dll, twinui.dll, windows.immersiveshell.serviceprovider.dll, explorerframe.dll, shell32.dll) patched/logged named IAT slots for RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow/ChangeWindowMessageFilter (+ GetProcAddress where safe). No wrong-signature wrappers used for GetTaskmanWindow/SetShellWindowEx (covered by GetProcAddress name logging only). Targeted test RESULT failures=0.
+- Build: `make -B tests && make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced dist/payload/runner. Lockstep verified:
+  - `wrp81.dll = 5A4E2D703CF73FF13E5B33533FABF897C4C2D652DCC36794801510792883F6E4` (root/dist/sandbox\payload)
+  - `explorer = 28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### Guarded Sandbox pass (1, killed/verified SB_LEFT=0)
+- **10bx_p1 (`sandbox\output`)**: summary `32D1A219FE70FEEA8858C7BA9381BC855F20BB5570A516EC42FCFCE5986DE0F9` (10379B) `RUN_AT=2026-12-08T15:52:12.6172027+00:00 RUN_COMPLETE=1 LAUNCH_PID=5000 NOTEPAD_PID=5092 TARGET_EXITED=0 WER_FILE_COUNT=0 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `3428B2C6EE8A568C58DDB59C7E41A9F046021723FBD4BAF6DB19CE979D88FEF8` (163974B, 675 lines). Capture `51F1031B9B1150017B6F06B18A8C077A950D6BE64A678FD131EB7929212A713C`.
+
+### Proven facts
+- Host exe IAT (PID 5000): RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow/ChangeWindowMessageFilter slot not found; ChangeWindowMessageFilterEx hooked.
+- DLL loads/probes observed: `explorerframe.dll` loaded -> RegisterShellHookWindow/DeregisterShellHookWindow/SetTaskmanWindow/SetShellWindow/ChangeWindowMessageFilter slot-not-found, GetProcAddress hooked. `twinui.pcshell.dll` loaded -> same five slots not found (GetProcAddress already shimmed). `windows.immersiveshell.serviceprovider.dll` loaded -> same five slots not found. `twinui.dll` loaded -> **RegisterShellHookWindow IAT hooked** (`api-ms-win-rtcore-ntuser-shell-l1-1-0.dll!RegisterShellHookWindow`), **DeregisterShellHookWindow IAT hooked**, SetTaskmanWindow/SetShellWindow/ChangeWindowMessageFilter slot-not-found, GetProcAddress hooked.
+- `SHELLHOOK` (49192) and `TaskbarButtonCreated` (49313) registered. No `shellhook RegisterShellHookWindow ...` call log, no `taskman SetTaskmanWindow ...` call log, no `getprocaddress name=` target lookup lines (count 0).
+- `shell32.dll` dll-load notification not observed in log (likely loaded before LdrRegisterDllNotification registration; not proof absent).
+
+### Clues / limits (not proof)
+- twinui.dll exposes RegisterShellHookWindow/DeregisterShellHookWindow IAT slots and our hooks were installed, but no call was observed in this pass. This is evidence that the hooked twinui.dll path did not invoke RegisterShellHookWindow during the observed run; it does not prove the root cause (could be gating/feature flag/OS-contract mismatch/unreached code path).
+- We did not probe shell32.dll (loaded before notification) or any module not covered by notification/probe list; no proof those modules lack/call the APIs.
+- Taskbar button population remains unresolved. Single clean pass does not prove AppHangB1 is gone.
+- Guest OS is Sandbox image 19041 (`OS_BUILD/OS_CURRENTBUILD=19041`), not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.
