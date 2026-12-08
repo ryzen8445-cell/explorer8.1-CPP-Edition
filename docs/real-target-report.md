@@ -15707,3 +15707,27 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome
 - 6/6 passes on `411E6377` completed with `RUN_COMPLETE=1` and `SB_LEFT=0` after each pass. No `+0x3BBCF` `0xc0000409` crash, no `inRange=1`, no array/r13-candidate/loop-context capture. p2/p4 showed AppHangB1 WER anomalies (p2 exited 0xFF; p4 stayed alive) but no target crash signature and not timeout/no-summary; captured as evidence. Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+## 10bp. Temporary twinui loop hold-up guard (RED->GREEN) + 2 guarded Sandbox passes (2026-12-08, Sandbox)
+
+### Preflight
+- Baseline `5c84e0700ed6067f8c8f5276a8551a2b238152fb`. Lockstep before edits: `wrp81.dll=411E6377F01209142446ACBE415BC2980E7CBE6B2DD8922B492EEDB083B438BD`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### RED -> GREEN (temporary compatibility hold-up guard, not final root-cause fix)
+- RED: added tests for `Wrp81TwinuiLoopElementShouldSkip` and `Wrp81FormatTwinuiLoopHoldUpLine` (suspect/non-canonical/unreadable element/vptr detection; bounded log format). Targeted run: `FAIL twinui-loop-element-should-skip-symbol hr=0x8007007F`, `FAIL twinui-loop-holdup-format-symbol hr=0x8007007F` (RESULT failures=2).
+- GREEN: implemented/exported both in `src/dllmain.cpp`/`wrp81.def`. Wired temporary hold-up in the in-range 0x3BA70/+0x3BBCC DR0 probe path: when an in-range element/vptr is clearly bad (null/non-canonical/unreadable vptr), logs bounded `twinui-loop-holdup ... action=skip` (cap 8) and skips the element (`rsi+=8`, `rip=0x3BBC0`) then continues execution. This is a safety hold-up for iterative tuning only; it does not prove/fix the underlying bad-element source. Preserved existing inRange/r13/array/thread-arm/guard-rearm/loop-context telemetry.
+- Tests: targeted `RESULT failures=0`; `make -B tests` EXIT=0.
+
+### Build / lockstep
+- `make -B all && tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe && make dist`; synced payloads. Verified identical SHA-256:
+  - `wrp81.dll = E7322F1B6D00106F8ADA338AB78F4328EBC8B00A2353AC28C9BFBEA30FCE59FE` (root/dist/sandbox\payload)
+  - `explorer_wrp.exe` / `dist\explorer.exe` / `sandbox\payload\explorer.exe` = `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+- Hold-up guard commit: `8400cdf` (local).
+
+### Guarded Sandbox passes (2, both killed/verified SB_LEFT=0)
+- **10bp_p1 (`sandbox\output_archive_10bp_p1`)**: summary `C7928E637FDF9F9FA63E0ED33BFBEDF4EC41D0377CECB36A3540D36E35852049` (9760B) `RUN_AT=2026-12-08T11:31:11.5605274+00:00 RUN_COMPLETE=1 LAUNCH_PID=4972 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=153635`. Log `CB36D82D411C56C5AB634E7B0B095762D729EE9A22CB518F92084C83CB0A1269` (153635B, 556 lines, pid 4972). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Probe: 4 out-of-range 0x3B514/0x3B51B r13=0x1; thread-arm 8 dr0Failures=0. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+- **10bp_p2 (`sandbox\output_archive_10bp_p2`)**: summary `A1093C242550B2F89F635E491F8DF72B3076735150E34694C731A28F1F68BCB0` (9639B) `RUN_AT=2026-12-08T11:31:59.7530248+00:00 RUN_COMPLETE=1 LAUNCH_PID=4924 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=153075`. Log `DFC22E64B4CA72C3A7BD6F1743A4ABAED5DD53FA850200043501B335E8D2E796` (153075B, 553 lines, pid 4924). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+
+### Outcome
+- Temporary hold-up guard is compiled in and armed on the in-range probe path, but did not trigger (no in-range/bad-element capture in these 2 passes). 2/2 passes clean; no `+0x3BBCF` crash. This is a safety hold-up only, not a confirmed root-cause fix. Sandbox/WindowsSandboxClient/vmwp counts 0.
