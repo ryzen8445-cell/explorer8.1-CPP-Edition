@@ -15972,3 +15972,43 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 - It does **not** retroactively prove the 10by_p1 `hwnd=0x2012C/0x401A0` calls were shell32-sourced (10by_p1 had no caller logging); that remains an inference from same-shaped ordering.
 - 10by_p1's `EXIT_CODE=0x000000FF` / `AppHangB1` did **not** reproduce here (`TARGET_EXITED=0`, `SHUTDOWN_EXIT=0`); the cause remains unknown and is not claimed fixed or explained.
 - Guest `shell32.dll` RVAs (`+0x6A1DA`/`+0x6A1FD`) are guest-build-19041 offsets; they are not mapped to any host binary. Taskbar button/icon population remains unresolved. Guest OS is Sandbox image 19041, not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety hold-up only, not a confirmed root-cause fix.
+
+### 10cb. Audit + 10ca_p1 timeline (no code change, no Sandbox pass) (2026-12-08, Sandbox image 19041)
+
+#### Preflight
+- Baseline `052a872 Attribute shell-hook/taskman calls to caller module` (`main`, local only, not pushed). Working tree clean for tracked project files; remaining deletions are pre-existing unrelated `WIN81SHELL CPP EDITION/` old binaries, left untouched per AGENTS.md. No `shell32.dll` anywhere in the workspace.
+- Lockstep verified identical across root/`dist`/`sandbox\payload`:
+  - `wrp81.dll = 07020DEF3ACF112A4AE6EFF310CCFF5071235AFD21EEB4A71116F320CF2D6DC0`
+  - `explorer_wrp.exe` / `explorer.exe` = `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+  - `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+- Runners match: `sandbox\run_wrp81_sandbox.ps1` vs `sandbox\payload\run_wrp81_sandbox.ps1` — `FC: no differences encountered`.
+- `WindowsSandbox`, `WindowsSandboxClient`, `vmwp` counts all `0` (`SB_LEFT=0`) before and after this audit. No Sandbox pass was run in `10cb`; `10ca_p1` artifacts remain in `sandbox\output`.
+
+#### Exact proven sequence (tid/entry indices into `sandbox\output\wrp81.log`, 1348 entries)
+- `tid=5104` (installer): `preload-probe module=shell32.dll found=1`; `explorerframe.dll found=0`; `windows.immersiveshell.serviceprovider.dll found=0`. shell32.dll IAT slots hooked: `RegisterShellHookWindow`, `DeregisterShellHookWindow`, `SetTaskmanWindow`, `SetShellWindow` (all `writeback=ok` via `USER32.dll` IAT); `GetProcAddress` hooked; `ChangeWindowMessageFilter` slot-not-found.
+- `tid=4228` (main UI): `RegisterClassW class=Shell_TrayWnd ... -> 49310 err=0`; `lifecycle CREATE class=Shell_TrayWnd ... hwnd=000000000003019c ... err=183`; `lifecycle SHOW ... cmd=5 visible=1 -> 0 caller=explorer.exe+0x3BD52`. Child windows created: `MSTaskSwWClass hwnd=0x2016E` and `MSTaskListWClass hwnd=0x20168` (visible, rect set), `TrayNotifyWnd hwnd=0x2019A`, `ReBarWindow32 hwnd=0x20172`.
+- `tid=4228` shell-hook/taskman calls (entries 667-670), both attributed to `SHELL32.dll`:
+  - `taskman SetTaskmanWindow hwnd=0x000000000002016E ret=1 err=0` then `shellhook-caller api=SetTaskmanWindow ... caller=0x00007FFFEE71A1DA module=0x00007FFFEE6B0000 name=SHELL32.dll` (caller RVA `0x6A1DA`).
+  - `shellhook RegisterShellHookWindow hwnd=0x000000000002016E ret=1 err=0` then `shellhook-caller api=RegisterShellHookWindow ... caller=0x00007FFFEE71A1FD module=0x00007FFFEE6B0000 name=SHELL32.dll` (caller RVA `0x6A1FD`).
+  - Exactly 2 `shellhook-caller` lines in the pass; both issued by `SHELL32.dll`, not `twinui.dll`.
+- `tid=4060` (later, AFTER the shellhook calls): `dll-load name=twinui.dll base=0x00007FFFD5B20000`; `loader notification twinui.dll`; `twinui vtable+0x38 probe installed`; `9c670-probe installed`; twinui.dll IAT: `RegisterShellHookWindow`/`DeregisterShellHookWindow` hooked, `SetTaskmanWindow`/`SetShellWindow`/`ChangeWindowMessageFilter` slot-not-found, `GetProcAddress` hooked. **No twinui-sourced shellhook/taskman call logged.**
+- `tid=4060` `CreateWindowInBand`: `ApplicationManager_DesktopShellWindow ... -> 00000000000201bc err=1400`; `ApplicationManager_ImmersiveShellWindow ... -> NULL err=5` (access denied); fallback `-> 00000000000200d6 err=1400`.
+- `tid=4228` shellhook notifications received: 6 `msg=0xC028` dispatches to `hwnd=0x2016E` with lParam hwnds `0x2014A/0x20158/0x2015E/0x20166/0x2014E` (none is Notepad's `0x2012C`); no task-button creation inside `MSTaskListWClass` observed anywhere.
+- COM: `CoCreateInstance CLSID={C2F03A33...Immersive Shell} IID=IServiceProvider hr=0x80040154 ctx=real-CoCreateInstance` (13 times, tid 4228).
+- Pass result: clean — `TARGET_EXITED=0 SHUTDOWN_EXIT=0`; no `AppHangB1`, no explorer crash WER. `WER_FILE_COUNT=1` is an empty WER temp file.
+
+#### Proven vs unproven (taskbar population blocker)
+**Proven:**
+1. `SHELL32.dll` (not twinui.dll) issued both `SetTaskmanWindow` and `RegisterShellHookWindow` for taskband window `0x2016E`; both succeeded (`ret=1 err=0`).
+2. `twinui.dll` loaded later and never issued either call; its IAT hook never fired.
+3. `MSTaskListWClass` (0x20168) and `MSTaskSwWClass` (0x2016E) exist as visible children of `Shell_TrayWnd` (0x3019C).
+4. Shellhook notifications (`0xC028`) ARE received by `0x2016E`, but none carries Notepad's window `0x2012C`; no task button is created inside `MSTaskListWClass`.
+5. `ApplicationManager_ImmersiveShellWindow` creation fails `err=5`; fallback fails `err=1400`. Immersive Shell `CoCreateInstance` fails `hr=0x80040154`.
+
+**Unproven (hypotheses only, no log evidence for causality):**
+- That the immersive-shell/ApplicationManager failures (`err=5`, `0x80040154`) cause the empty task list — correlation only; no stack/wait-chain evidence.
+- That `twinui.dll`'s loop probe / hold-up guard at `+0x3BBCC` affects taskbar population — in this clean pass all guard hits were out-of-range; no in-range crash/log. Guard remains a safety hold-up only, not a root-cause fix.
+- That shellhook notifications being dropped/mismatched is the direct cause — not proven which filter (if any) drops Notepad's window.
+
+#### Smallest `10cc` RED->GREEN observability test (if needed)
+- Add a `Wrp81FormatShellHookNotifyLine(hwnd, msg, wp, lp)` formatter test in `tools/test_taskbar_theme_layout.cpp` asserting the `0xC028` line format, RED (missing symbol `hr=0x8007007F`, `RESULT failures=1`), GREEN (export + format, `RESULT failures=0`), plus a `Wrp81IsNotepadHwnd`-style decision helper returning whether a shellhook lParam HWND equals the tracked Notepad window. No taskbar behavior change, no Sandbox pass required for the targeted test; at most 1 bounded Sandbox pass only if the user requests end-to-end confirmation, with immediate teardown to `SB_LEFT=0`.
