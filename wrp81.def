@@ -126,6 +126,8 @@ EXPORTS
     Wrp81FormatTwinuiThreadArmSummary
     Wrp81TwinuiLoopContextShouldLog
     Wrp81FormatTwinuiLoopContextLine
+    Wrp81TwinuiLoopElementShouldSkip
+    Wrp81FormatTwinuiLoopHoldUpLine
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

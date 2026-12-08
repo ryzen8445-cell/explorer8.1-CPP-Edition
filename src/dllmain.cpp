@@ -4819,6 +4819,37 @@ extern "C" int WINAPI Wrp81FormatTwinuiLoopArraySample(
 static LONG g_twinuiLoopArraySampleLogs = 0;
 
 extern "C" BOOL WINAPI Wrp81TwinuiLoopR13IsNonTrivialCanonical(unsigned long long r13);
+extern "C" BOOL WINAPI Wrp81TwinuiLoopElementShouldSkip(int inRange, unsigned long long elementPtr, int elementReadable, int vptrReadable, unsigned long long vptr) {
+    if (!inRange) return FALSE;
+    const unsigned long long userMax = 0x0000800000000000ull;
+    if (elementPtr == 0 || elementPtr >= userMax) return TRUE;
+    if (!elementReadable) return TRUE;
+    if (!vptrReadable) return TRUE;
+    if (vptr == 0 || vptr >= userMax) return TRUE;
+    return FALSE;
+}
+
+extern "C" int WINAPI Wrp81FormatTwinuiLoopHoldUpLine(
+    unsigned long long r13,
+    unsigned int off,
+    unsigned long long elementPtr,
+    int elementReadable,
+    unsigned long long vptr,
+    int vptrReadable,
+    char* out,
+    unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: twinui-loop-holdup this=0x%016llX off=0x%08X elem=0x%016llX elemReadable=%d vptr=0x%016llX vptrReadable=%d action=skip",
+        r13, off, elementPtr, elementReadable ? 1 : 0, vptr, vptrReadable ? 1 : 0);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) {
+        out[outCap - 1] = '\0';
+        return -1;
+    }
+    return n;
+}
+
 extern "C" BOOL WINAPI Wrp81TwinuiLoopContextShouldLog(int inRange, int r13NonTrivial, int arrayReadable) {
     if (inRange) return TRUE;
     if (r13NonTrivial) return TRUE;
@@ -4883,6 +4914,47 @@ static LONG g_twinuiThreadAttachLogs = 0;
 static LONG g_twinuiLoopProbeArmedState = 0;
 
 static LONG g_twinuiLoopContextLogs = 0;
+
+static LONG g_twinuiLoopHoldUpLogs = 0;
+
+// Temporary compatibility hold-up guard (not a claimed root-cause fix):
+// when the in-range twinui loop probe observes a clearly bad element/vptr at
+// +0x3BBCC, skip the element (rsi+=8, rip=loop-top) to keep the shell alive.
+static bool Wrp81TryTwinuiLoopHoldUp(_EXCEPTION_POINTERS* info, uintptr_t base, unsigned int off, bool inRange) noexcept {
+    if (!inRange || info == nullptr || info->ContextRecord == nullptr) return false;
+    const unsigned long long r13 = static_cast<unsigned long long>(info->ContextRecord->R13);
+    const unsigned long long elementPtr = static_cast<unsigned long long>(info->ContextRecord->Rcx);
+    unsigned long long vptr = 0;
+    int vptrReadable = 0;
+    SIZE_T got = 0;
+    if (elementPtr != 0 && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(elementPtr)),
+            &vptr, sizeof(vptr), &got) && got == sizeof(vptr)) {
+        vptrReadable = 1;
+    }
+    // elementReadable: we could read the vptr slot; treat readable vptr memory as elementReadable.
+    const int elementReadable = vptrReadable ? 1 : 0;
+    if (Wrp81TwinuiLoopElementShouldSkip(1, elementPtr, elementReadable, vptrReadable, vptr) != TRUE) {
+        return false;
+    }
+    if (g_twinuiLoopHoldUpLogs < 8) {
+        const LONG nlog = InterlockedIncrement(&g_twinuiLoopHoldUpLogs) - 1;
+        if (nlog < 8) {
+            char line[320] = {};
+            const int n = Wrp81FormatTwinuiLoopHoldUpLine(r13, off, elementPtr, elementReadable, vptr, vptrReadable, line, static_cast<unsigned int>(sizeof(line)));
+            if (n > 0) {
+                char outLine[360] = {};
+                std::snprintf(outLine, sizeof(outLine), "%s\r\n", line);
+                Wrp81LogMessage(outLine);
+            }
+        } else {
+            InterlockedDecrement(&g_twinuiLoopHoldUpLogs);
+        }
+    }
+    // Skip bad element: advance cursor and restart loop compare.
+    info->ContextRecord->Rsi = info->ContextRecord->Rsi + 8;
+    info->ContextRecord->Rip = static_cast<DWORD64>(base + 0x3BBC0u);
+    return true;
+}
 
 static void Wrp81LogTwinuiLoopContextIfInteresting(
     unsigned long long r13, unsigned int off, int inRange,
@@ -5257,6 +5329,15 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
                 if (dr0Hit || inRange) {
                     if (g_twinuiLoopProbeLogs < 8) {
                         Wrp81TwinuiLoopProbeLog(info, off);
+                    }
+                    // Temporary hold-up guard: skip clearly bad element/vptr in the in-range loop.
+                    if (Wrp81TryTwinuiLoopHoldUp(info, base, off, inRange)) {
+                        info->ContextRecord->Dr0 = 0;
+                        info->ContextRecord->Dr7 = Wrp81Dr7DisableLocalDr0(info->ContextRecord->Dr7);
+                        info->ContextRecord->Dr6 &= ~(1ull);
+                        info->ContextRecord->EFlags |= 0x10000u;
+                        InterlockedExchange(&g_twinuiLoopProbeNeedRearmGuard, 0);
+                        return EXCEPTION_CONTINUE_EXECUTION;
                     }
                     if (g_twinuiLoopProbeSummaryLogs < 12) {
                         InterlockedIncrement(&g_twinuiLoopProbeSummaryLogs);

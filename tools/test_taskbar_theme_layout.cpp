@@ -109,6 +109,9 @@ using TwinuiLoopContextFmtFn = int (WINAPI *)(unsigned long long r13, unsigned i
     int beginReadable, unsigned long long beginPtr, int endReadable, unsigned long long endPtr,
     unsigned long long slotRva, unsigned long long slotValue,
     char* out, unsigned int outCap);
+
+using TwinuiLoopElementShouldSkipFn = BOOL (WINAPI *)(int inRange, unsigned long long elementPtr, int elementReadable, int vptrReadable, unsigned long long vptr);
+using TwinuiLoopHoldUpFmtFn = int (WINAPI *)(unsigned long long r13, unsigned int off, unsigned long long elementPtr, int elementReadable, unsigned long long vptr, int vptrReadable, char* out, unsigned int outCap);
 using SeqMarkerFn = int (WINAPI *)(const char* phase, unsigned long pid, unsigned long tid,
     const char* status, int flushed, char* out, unsigned int outCap);
 
@@ -334,6 +337,16 @@ int main() {
     TwinuiLoopContextFmtFn loopContextFmt = nullptr;
     std::memcpy(&loopContextFmt, &rawLoopContextFmt, sizeof(loopContextFmt));
     Check(loopContextFmt != nullptr, "twinui-loop-context-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawShouldSkip = GetProcAddress(dll, "Wrp81TwinuiLoopElementShouldSkip");
+    TwinuiLoopElementShouldSkipFn shouldSkip = nullptr;
+    std::memcpy(&shouldSkip, &rawShouldSkip, sizeof(shouldSkip));
+    Check(shouldSkip != nullptr, "twinui-loop-element-should-skip-symbol", HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawHoldUpFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopHoldUpLine");
+    TwinuiLoopHoldUpFmtFn holdUpFmt = nullptr;
+    std::memcpy(&holdUpFmt, &rawHoldUpFmt, sizeof(holdUpFmt));
+    Check(holdUpFmt != nullptr, "twinui-loop-holdup-format-symbol", HRESULT_FROM_WIN32(GetLastError()));
 
     FARPROC rawArraySampleFmt = GetProcAddress(dll, "Wrp81FormatTwinuiLoopArraySample");
     TwinuiLoopArraySampleFmtFn arraySampleFmt = nullptr;
@@ -833,6 +846,26 @@ int main() {
         Check(n2 > 0 && std::strcmp(buf2, expected2) == 0, "twinui-loop-context-format-unreadable");
         char small[32] = {};
         Check(loopContextFmt(1,2,3,1,4,1,5,6,7,small,(unsigned)sizeof(small)) < 0, "twinui-loop-context-format-truncates");
+    }
+
+    if (shouldSkip != nullptr) {
+        Check(shouldSkip(1, 0x0ull, 0, 0, 0x0ull) == TRUE, "twinui-loop-element-skip-null");
+        Check(shouldSkip(1, 0x1ull, 0, 0, 0x0ull) == TRUE, "twinui-loop-element-skip-noncanonical");
+        Check(shouldSkip(1, 0x0000020000001000ull, 0, 0, 0x0ull) == TRUE, "twinui-loop-element-skip-unreadable-element");
+        Check(shouldSkip(1, 0x0000020000001000ull, 1, 0, 0x0ull) == TRUE, "twinui-loop-element-skip-unreadable-vptr");
+        Check(shouldSkip(1, 0x0000020000001000ull, 1, 1, 0x0ull) == TRUE, "twinui-loop-element-skip-null-vptr");
+        Check(shouldSkip(1, 0x0000020000001000ull, 1, 1, 0x0000800000000000ull) == TRUE, "twinui-loop-element-skip-kernel-vptr");
+        Check(shouldSkip(1, 0x0000020000001000ull, 1, 1, 0x00007FF712340000ull) == FALSE, "twinui-loop-element-skip-good");
+        Check(shouldSkip(0, 0x0ull, 0, 0, 0x0ull) == FALSE, "twinui-loop-element-skip-out-of-range");
+    }
+
+    if (holdUpFmt != nullptr) {
+        char buf[512] = {};
+        const int n = holdUpFmt(0x00007FFFD651FA00ull, 0x3BBCC, 0x0000020000001000ull, 1, 0x0ull, 0, buf, (unsigned)sizeof(buf));
+        const char* expected = "wrp81: twinui-loop-holdup this=0x00007FFFD651FA00 off=0x0003BBCC elem=0x0000020000001000 elemReadable=1 vptr=0x0000000000000000 vptrReadable=0 action=skip";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "twinui-loop-holdup-format");
+        char small[16] = {};
+        Check(holdUpFmt(1,2,3,4,5,6,small,(unsigned)sizeof(small)) < 0, "twinui-loop-holdup-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {
