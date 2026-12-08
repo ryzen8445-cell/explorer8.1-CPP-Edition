@@ -15756,3 +15756,17 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome
 - Temporary hold-up guard tuned to keep observation alive after a skip; 2/2 clean passes on `A8B02C0E`. No in-range/hold-up trigger and no `+0x3BBCF` crash observed. Still a temporary safety hold-up, not a confirmed root-cause fix. Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+## 10br. Windows 10 22H2-target verification attempt (host 22H2, sandbox image 19041) + 2 guarded passes (2026-12-08, Sandbox)
+
+### Preflight
+- Baseline `41bcd30bae152c12b64b6d859c503b780df197c7`. Lockstep verified identical (root/dist/sandbox\payload): `wrp81.dll=A8B02C0ECFE174C3DFB4776D255C6761E0A6FEFF80DEEE360A0A62C3A33CAF75`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+- Target context (factual): host is Windows 10 22H2 (`Microsoft Windows [Version 10.0.19045.7846]`). `sandbox\wrp81_sandbox.wsb`/runner have no 22H2-specific config; Windows Sandbox uses the host Windows Sandbox image. Runner was minimally patched (both `sandbox\run_wrp81_sandbox.ps1` and `sandbox\payload\run_wrp81_sandbox.ps1` kept in sync) to log `OS_BUILD/OS_DISPLAY/OS_CURRENTBUILD`.
+- Actual sandbox-reported OS for both passes: `OS_BUILD=10.0.19041.0`, `OS_CURRENTBUILD=19041`, `OS_DISPLAY=` (empty). This is **not** a confirmed 19045/22H2 guest image despite the 22H2 host; results are recorded as sandbox-image 19041 verification on a 22H2 host.
+
+### Guarded Sandbox passes (2, both killed/verified SB_LEFT=0)
+- **10br_p1 (`sandbox\output_archive_10br_p1`)**: summary `3878BEE08B78123E979C7A136A61DEDB83A372049A697DAA3EE0D17B5FEA28BA` (9698B) `RUN_AT=2026-12-08T11:47:24.7419725+00:00 RUN_COMPLETE=1 LAUNCH_PID=4932 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=149828 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041`. Log `D6C912B80048510B35E64C5084497B87858F0462B71C7ECC116C0A01F7E9486E` (149828B, 552 lines, pid 4932). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Probe: 4 out-of-range 0x3B514/0x3B51B r13=0x1; thread-arm 8 dr0Failures=0. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+- **10br_p2 (`sandbox\output_archive_10br_p2`)**: summary `1794CB7FBFB52E08AEE8CE242513A4A37EAEC57F01C951510A90E9FA71136B53` (9698B) `RUN_AT=2026-12-08T11:48:18.3903515+00:00 RUN_COMPLETE=1 LAUNCH_PID=4988 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=153076 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041`. Log `5D669A1801E50B7C07B6209894218B315E28DB010E1D0E456E069956B35E57E7` (153076B, 553 lines, pid 4988). Capture `49EE914B5199A4857E7128DB5C08A73709C2FA2FCC0842A7D0EB94D9EDDDBDFF`. Same pattern; thread-arm 8. `INRANGE=0 ARRAY=0 R13_CANDIDATE=0 LOOP_CONTEXT=0 HOLDUP=0 SP_PROBE=0`. C028=5 MSG0428=13. No crash.
+
+### Outcome / tuning decision
+- No 22H2-specific regression signal and no `+0x3BBCF`/`0xc0000409` crash observed in these 2 sandbox-image 19041 passes on a 22H2 host. No hold-up guard tuning needed (no in-range/bad-element capture). The temporary hold-up remains in place (not a root-cause fix). **Not yet a confirmed Windows 10 22H2 (19045) guest verification** because sandbox reported 19041; a real 19045/22H2 target run is still needed before claiming 22H2 coverage.
