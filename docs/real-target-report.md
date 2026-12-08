@@ -15794,3 +15794,20 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 ### Outcome
 - 2/2 clean on sandbox-image 19041 (host 22H2). No `+0x3BBCF` `0xc0000409` crash, no inRange/array/r13-candidate/loop-context/hold-up capture. Temporary hold-up guard (`Wrp81TwinuiLoopElementShouldSkip` / `Wrp81TwinuiLoopHoldUpShouldRearmGuard`) remains a **safety hold-up only, not a confirmed root-cause fix**. Guest OS build reported accurately (19041, not a confirmed 19045/22H2 guest). Sandbox/WindowsSandboxClient/vmwp counts 0.
+
+## 10bu. Taskbar-icon blocker probe: launch Notepad in sandbox harness (2026-12-08, Sandbox image 19041)
+
+### Preflight
+- Baseline `63527edda1662676687da57926f121beede52f7f` (`main`). Lockstep verified identical (root/dist/sandbox\payload): `wrp81.dll=A8B02C0ECFE174C3DFB4776D255C6761E0A6FEFF80DEEE360A0A62C3A33CAF75`, `explorer=28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`, `settingsyncpolicy.dll=03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`. Sandbox count 0.
+
+### Harness change (evidence unblocker)
+- Problem found in Step 1 inspection: 10bt_p2 showed only 3 visible top-level windows (`Shell_TrayWnd`, `Progman`, `ApplicationManager_ImmersiveShellWindow`) and no running app window; `MSTaskListWClass` existed but there was no taskbar-eligible app to produce a button. This means "no icons" could be expected from the harness, not proof of taskband failure.
+- Minimal harness change: updated both `sandbox\run_wrp81_sandbox.ps1` and `sandbox\payload\run_wrp81_sandbox.ps1` (kept in sync) to launch `notepad.exe` after starting the target explorer, log `NOTEPAD_PID`, then continue the normal 8s wait/capture flow. No DLL/code changes.
+
+### Guarded pass (1, killed/verified SB_LEFT=0)
+- **10bu_p1 (`sandbox\output_archive_10bu_p1` holds prior 10bt_p2 leftover; this run is current `sandbox\output`)**: summary `58A8F88F10E1297163AF871AB50424F6DEB67692E9003C30DBA0291489B48988` (10380B) `RUN_AT=2026-12-08T14:35:53.5998790+00:00 RUN_COMPLETE=1 LAUNCH_PID=4948 NOTEPAD_PID=5032 TARGET_EXITED=0 WER_FILE_COUNT=0 LOG_COPY_BYTES=149295 OS_BUILD=10.0.19041.0 OS_CURRENTBUILD=19041 OS_DISPLAY=`. Log `A13BF37122254800796E0DAC461319CB4F32F70FA60A45A28EC49517067FDB4B` (149295B, 555 lines). Capture `F887B945D8154A8BDAF8277121B5B5A3B191A25480DD800933452856A265B134` (4705974B; changed from prior constant `49EE914B...`, consistent with Notepad window present).
+- Window evidence: Notepad was visible top-level (`pid=5032 class=Notepad title=*Untitled - Notepad rect=(104,104)-(1244,634)`). `Shell_TrayWnd`/`Start`/`ReBarWindow32`/`MSTaskSwWClass`/`MSTaskListWClass`/`TrayNotifyWnd` all visible and owned by target (`TRAY_OWNED_BY_TARGET=1`).
+- **Blocker:** no taskbar button/window child appeared under `MSTaskListWClass`/`MSTaskSwWClass` for Notepad (window tree showed only tray controls + empty task list containers). Log showed `RegisterWindowMessageW name=TaskbarButtonCreated` but no observed `RegisterShellHookWindow`/`SetTaskmanWindow`/task button creation evidence. This is window-tree/log evidence only (capture not visually interpreted by agent).
+
+### Outcome
+- Harness now provides a real taskbar-eligible window; 1/1 pass clean (`RUN_COMPLETE=1 EXITED=0 WER=0`). Actual blocker remains: task list not populated for a running app window (no task button children). No DLL behavior change made; temporary hold-up guard remains safety-only (not root-cause fix). Sandbox/WindowsSandboxClient/vmwp counts 0.
