@@ -1829,6 +1829,12 @@ extern "C" LRESULT WINAPI Hooked_CallWindowProcW(WNDPROC previous, HWND window,
     return result;
 }
 
+extern "C" int WINAPI Wrp81FormatShellHookNotifyLine(unsigned long long hwnd,
+    unsigned int msg, unsigned long long wp, unsigned long long lp,
+    char* out, unsigned int outCap);
+extern "C" void WINAPI Wrp81SetNotepadHwnd(unsigned long long hwnd) noexcept;
+extern "C" BOOL WINAPI Wrp81IsNotepadHwnd(unsigned long long hwnd) noexcept;
+
 extern "C" LRESULT WINAPI Hooked_DispatchMessageW(const MSG* message) noexcept {
     LRESULT result = 0;
     if (message != nullptr) {
@@ -1840,6 +1846,33 @@ extern "C" LRESULT WINAPI Hooked_DispatchMessageW(const MSG* message) noexcept {
             static_cast<unsigned long long>(message->wParam),
             static_cast<unsigned long long>(message->lParam));
         Wrp81LogMessage(line);
+        // Shellhook notification observability: only for the shellhook message
+        // dispatched to the taskband window. Pure logging; no return/argument
+        // change and no call-path change.
+        if (message->message == 0xC028) {
+            const unsigned long long lp =
+                static_cast<unsigned long long>(message->lParam);
+            const HWND notepad = FindWindowW(L"Notepad", nullptr);
+            Wrp81SetNotepadHwnd(
+                static_cast<unsigned long long>(
+                    reinterpret_cast<ULONG_PTR>(notepad)));
+            char notify[320] = {0};
+            const int n = Wrp81FormatShellHookNotifyLine(
+                static_cast<unsigned long long>(
+                    reinterpret_cast<ULONG_PTR>(message->hwnd)),
+                static_cast<unsigned int>(message->message),
+                static_cast<unsigned long long>(message->wParam), lp,
+                notify, static_cast<unsigned int>(sizeof(notify)));
+            if (n > 0) {
+                char annotated[384] = {0};
+                std::snprintf(annotated, sizeof(annotated),
+                    "%s notepadMatch=%d notepadHwnd=0x%016llX\r\n",
+                    notify, Wrp81IsNotepadHwnd(lp) ? 1 : 0,
+                    static_cast<unsigned long long>(
+                        reinterpret_cast<ULONG_PTR>(notepad)));
+                Wrp81LogMessage(annotated);
+            }
+        }
     }
     if (g_realDispatchMessageW != nullptr) {
         result = g_realDispatchMessageW(message);
