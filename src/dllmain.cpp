@@ -5011,6 +5011,32 @@ extern "C" int WINAPI Wrp81FormatShellHookCallerLine(
     return n;
 }
 
+// Notified shellhook message (e.g. 0xC028) observability formatter. Pure and
+// non-behavioral: it only formats the observed hwnd/msg/wParam/lParam.
+extern "C" int WINAPI Wrp81FormatShellHookNotifyLine(
+    unsigned long long hwnd, unsigned int msg, unsigned long long wp,
+    unsigned long long lp, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: shellhook-notify hwnd=0x%016llX msg=0x%08X wp=0x%016llX lp=0x%016llX",
+        hwnd, msg, wp, lp);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
+// Tracked Notepad top-level window for shellhook-notify lParam matching.
+// Observable-only decision helper; does not alter any hooked call path.
+static unsigned long long g_notepadHwnd = 0;
+
+extern "C" void WINAPI Wrp81SetNotepadHwnd(unsigned long long hwnd) noexcept {
+    g_notepadHwnd = hwnd;
+}
+
+extern "C" BOOL WINAPI Wrp81IsNotepadHwnd(unsigned long long hwnd) noexcept {
+    return hwnd != 0 && hwnd == g_notepadHwnd ? TRUE : FALSE;
+}
+
 extern "C" int WINAPI Wrp81FormatChangeWindowMessageFilterExLine(
     unsigned long long hwnd, unsigned int msg, unsigned long action, int ret, unsigned long err, char* out, unsigned int outCap) {
     if (out == nullptr || outCap == 0) return -1;

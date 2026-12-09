@@ -140,6 +140,9 @@ EXPORTS
     Wrp81FormatPreloadedModuleProbeLine
     Wrp81FormatShellHookCallerLine
     Wrp81ResolveAddressModule
+    Wrp81FormatShellHookNotifyLine
+    Wrp81SetNotepadHwnd
+    Wrp81IsNotepadHwnd
     Wrp81FormatTwinuiLoopArraySample
     Wrp81TwinuiLoopProbeExpectedBytes
     Wrp81InstallTwinuiLoopProbe

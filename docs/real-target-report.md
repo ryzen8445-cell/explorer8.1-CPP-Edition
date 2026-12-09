@@ -16012,3 +16012,9 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 
 #### Smallest `10cc` RED->GREEN observability test (if needed)
 - Add a `Wrp81FormatShellHookNotifyLine(hwnd, msg, wp, lp)` formatter test in `tools/test_taskbar_theme_layout.cpp` asserting the `0xC028` line format, RED (missing symbol `hr=0x8007007F`, `RESULT failures=1`), GREEN (export + format, `RESULT failures=0`), plus a `Wrp81IsNotepadHwnd`-style decision helper returning whether a shellhook lParam HWND equals the tracked Notepad window. No taskbar behavior change, no Sandbox pass required for the targeted test; at most 1 bounded Sandbox pass only if the user requests end-to-end confirmation, with immediate teardown to `SB_LEFT=0`.
+
+#### `10cc` implementation status (2026-12-09, pre-pass)
+- Implemented/exported `Wrp81FormatShellHookNotifyLine`, `Wrp81SetNotepadHwnd`, `Wrp81IsNotepadHwnd` in `src/dllmain.cpp` / `wrp81.def`; observability-only, no hooked call path changed.
+- TDD RED observed `shellhook-notify-format-symbol`/`set-notepad-hwnd-symbol`/`is-notepad-hwnd-symbol` failures; after implementation one failure remained: `FAIL shellhook-notify-format-content`.
+- Root cause of that failure was a **test-literal typo**, not the implementation: the expected `lp` was written with 18 hex digits (`0x00000000000002012C`) while `%016llX` correctly emits 16 (`0x000000000002012C`). The implementation output was confirmed by an in-process `GetProcAddress` probe. Test literal corrected; `tools\test_taskbar_theme_layout.exe` then reported `RESULT failures=0`.
+- Artifacts rebuilt and lockstep-verified: `wrp81.dll = 8730EA95…98B5F2F0`, `explorer_wrp.exe = 28423A41…999A030`, `settingsyncpolicy.dll = 03C6D5D5…E176F1B` (root/`dist`/`sandbox\payload` identical). No Sandbox pass has run for `10cc` at the time of this note.

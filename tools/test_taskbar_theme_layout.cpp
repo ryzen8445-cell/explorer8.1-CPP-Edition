@@ -131,6 +131,10 @@ using ShellHookCallerFmtFn = int (WINAPI *)(const char* apiName, unsigned long l
     const char* moduleName, char* out, unsigned int outCap);
 using ResolveAddressModuleFn = int (WINAPI *)(unsigned long long addr, char* nameOut,
     unsigned int nameCap, unsigned long long* baseOut);
+using ShellHookNotifyFmtFn = int (WINAPI *)(unsigned long long hwnd, unsigned int msg,
+    unsigned long long wp, unsigned long long lp, char* out, unsigned int outCap);
+using NotepadSetFn = void (WINAPI *)(unsigned long long hwnd);
+using NotepadMatchFn = BOOL (WINAPI *)(unsigned long long hwnd);
 
 void ModuleResolveAnchor() {}
 
@@ -1089,6 +1093,46 @@ int main() {
         Check(resolveMod(1ull, bad, (unsigned)sizeof(bad), &badBase) == 0, "resolve-address-module-invalid-fails");
         Check(badBase == 0, "resolve-address-module-invalid-clears-base");
         Check(resolveMod(0ull, bad, (unsigned)sizeof(bad), &badBase) == 0, "resolve-address-module-null-fails");
+    }
+
+    FARPROC rawNotifyFmt = GetProcAddress(dll, "Wrp81FormatShellHookNotifyLine");
+    ShellHookNotifyFmtFn notifyFmt = nullptr;
+    std::memcpy(&notifyFmt, &rawNotifyFmt, sizeof(notifyFmt));
+    Check(notifyFmt != nullptr, "shellhook-notify-format-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawSetNotepad = GetProcAddress(dll, "Wrp81SetNotepadHwnd");
+    NotepadSetFn setNotepad = nullptr;
+    std::memcpy(&setNotepad, &rawSetNotepad, sizeof(setNotepad));
+    Check(setNotepad != nullptr, "set-notepad-hwnd-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawIsNotepad = GetProcAddress(dll, "Wrp81IsNotepadHwnd");
+    NotepadMatchFn isNotepad = nullptr;
+    std::memcpy(&isNotepad, &rawIsNotepad, sizeof(isNotepad));
+    Check(isNotepad != nullptr, "is-notepad-hwnd-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    if (notifyFmt != nullptr) {
+        char buf[320] = {};
+        const int n = notifyFmt(0x000000000002016Eull, 0xC028u, 0x10ull, 0x000000000002012Cull,
+            buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: shellhook-notify hwnd=0x000000000002016E msg=0x0000C028 "
+            "wp=0x0000000000000010 lp=0x000000000002012C";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "shellhook-notify-format-content");
+        char small[16] = {};
+        Check(notifyFmt(1, 2, 3, 4, small, (unsigned)sizeof(small)) < 0,
+            "shellhook-notify-format-truncates");
+    }
+
+    if (setNotepad != nullptr && isNotepad != nullptr) {
+        setNotepad(0x000000000002012Cull);
+        Check(isNotepad(0x000000000002012Cull) == TRUE, "is-notepad-hwnd-match");
+        Check(isNotepad(0x0000000000030192ull) == FALSE, "is-notepad-hwnd-no-match");
+        Check(isNotepad(0x0ull) == FALSE, "is-notepad-hwnd-null");
+        setNotepad(0x0ull);
+        Check(isNotepad(0x000000000002012Cull) == FALSE, "is-notepad-hwnd-cleared");
     }
 
     if (arraySampleFmt != nullptr) {
