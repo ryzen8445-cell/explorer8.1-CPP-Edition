@@ -141,6 +141,7 @@ EXPORTS
     Wrp81FormatShellHookCallerLine
     Wrp81ResolveAddressModule
     Wrp81FormatShellHookNotifyLine
+    Wrp81FormatWindowBandLine
     Wrp81SetNotepadHwnd
     Wrp81IsNotepadHwnd
     Wrp81FormatTwinuiLoopArraySample

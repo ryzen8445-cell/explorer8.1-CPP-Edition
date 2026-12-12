@@ -135,6 +135,9 @@ using ShellHookNotifyFmtFn = int (WINAPI *)(unsigned long long hwnd, unsigned in
     unsigned long long wp, unsigned long long lp, char* out, unsigned int outCap);
 using NotepadSetFn = void (WINAPI *)(unsigned long long hwnd);
 using NotepadMatchFn = BOOL (WINAPI *)(unsigned long long hwnd);
+using WindowBandFmtFn = int (WINAPI *)(unsigned long long callerRva,
+    const char* callerModule, unsigned long long hwnd, int ret, long long band,
+    char* out, unsigned int outCap);
 
 void ModuleResolveAnchor() {}
 
@@ -1133,6 +1136,32 @@ int main() {
         Check(isNotepad(0x0ull) == FALSE, "is-notepad-hwnd-null");
         setNotepad(0x0ull);
         Check(isNotepad(0x000000000002012Cull) == FALSE, "is-notepad-hwnd-cleared");
+    }
+
+    FARPROC rawBandFmt = GetProcAddress(dll, "Wrp81FormatWindowBandLine");
+    WindowBandFmtFn bandFmt = nullptr;
+    std::memcpy(&bandFmt, &rawBandFmt, sizeof(bandFmt));
+    Check(bandFmt != nullptr, "window-band-format-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    if (bandFmt != nullptr) {
+        char buf[256] = {};
+        const int n = bandFmt(0x1890ull, "explorer.exe", 0x0000000000020134ull, 1, 1,
+            buf, (unsigned)sizeof(buf));
+        const char* expected =
+            "wrp81: band GetWindowBand caller_module=explorer.exe caller_rva=0x1890 "
+            "hwnd=0x0000000000020134 ret=1 band=1";
+        Check(n > 0 && std::strcmp(buf, expected) == 0, "window-band-format-content");
+        char buf2[256] = {};
+        const int n2 = bandFmt(0ull, nullptr, 0x0000000000020134ull, 0, -1, buf2,
+            (unsigned)sizeof(buf2));
+        Check(n2 > 0 && std::strcmp(buf2,
+                  "wrp81: band GetWindowBand caller_module=? caller_rva=0x0 "
+                  "hwnd=0x0000000000020134 ret=0 band=-1") == 0,
+            "window-band-format-failed");
+        char small[16] = {};
+        Check(bandFmt(1, "explorer.exe", 2, 1, 1, small, (unsigned)sizeof(small)) < 0,
+            "window-band-format-truncates");
     }
 
     if (arraySampleFmt != nullptr) {

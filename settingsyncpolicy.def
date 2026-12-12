@@ -1,0 +1,4 @@
+LIBRARY SETTINGSYNCPOLICY
+
+EXPORTS
+    Wrp81SettingSyncPolicyOrdinal3 @3 NONAME

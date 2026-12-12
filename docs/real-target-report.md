@@ -16018,3 +16018,439 @@ Loop stopped after 2 consecutive timeout/no-summary attempts (sandbox instabilit
 - TDD RED observed `shellhook-notify-format-symbol`/`set-notepad-hwnd-symbol`/`is-notepad-hwnd-symbol` failures; after implementation one failure remained: `FAIL shellhook-notify-format-content`.
 - Root cause of that failure was a **test-literal typo**, not the implementation: the expected `lp` was written with 18 hex digits (`0x00000000000002012C`) while `%016llX` correctly emits 16 (`0x000000000002012C`). The implementation output was confirmed by an in-process `GetProcAddress` probe. Test literal corrected; `tools\test_taskbar_theme_layout.exe` then reported `RESULT failures=0`.
 - Artifacts rebuilt and lockstep-verified: `wrp81.dll = 8730EA95…98B5F2F0`, `explorer_wrp.exe = 28423A41…999A030`, `settingsyncpolicy.dll = 03C6D5D5…E176F1B` (root/`dist`/`sandbox\payload` identical). No Sandbox pass has run for `10cc` at the time of this note.
+
+---
+
+## 11. Taskbar button population blocker — root cause found: twinui readiness gate (2026-12-09, Sandbox image 19041)
+
+### 11a. Exact commands and observed output
+
+Canonical chain, all exit 0:
+```
+C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe -B tests
+TESTS_BUILD_EXIT=0
+C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe -B all
+ALL_BUILD_EXIT=0   (only pre-existing -Wmisleading-indentation warnings; no errors)
+tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe
+PATCH: ALL_OK
+C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe dist sandbox-payload
+DIST_EXIT=0
+```
+Lockstep hashes unchanged across root/`dist`/`sandbox\payload`:
+- `wrp81.dll = D4A8E3373EA4354212E304314A3875B4A300806120ACA28067ADE559BED6C9E0`
+- `explorer.exe = 28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030`
+- `settingsyncpolicy.dll = 03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B`
+
+### 11b. Instrumentation added (src/dllmain.cpp, +222 lines / 0 deletions — pure additions)
+
+Three read-only entry probes replaying the 5 overwritten bytes and saving/restoring all volatile GPRs, flags, and XMM0-XMM5, then `jmp [rip+0]` to `site+5` (no register, flag, return-value, or call-path change):
+- `Wrp81TaskbandEntryHook(kind, this, a2, a3, a4, caller)` logs `enable171` = byte at `this+0x171`, with a per-kind counter capped at 400.
+- `PatchTaskbandEntryProbe(host, rva, kind, expected[5])` installs a 5-byte `E9` relative jump through a near stub that calls the hook, replays the original bytes, then jumps to `site+5`.
+- `PatchTaskbandProbes(host)` installs all three:
+  - kind=1 `explorer+0x32060` expected `48 89 5C 24 08` (taskband dispatcher entry)
+  - kind=2 `explorer+0x3547C` expected `48 89 5C 24 10` (ready routine; sets `enable171=1` via `mov BYTE PTR [rbp+0x171],0x1` at `0x1400354ac`)
+  - kind=3 `explorer+0xB094` expected `48 89 5C 24 10` (add-task/button-insert entry; `0x14000b0c9 cmp BYTE PTR [rcx+0x171],dil / je 0x14000b25a` early-returns when `enable171==0`)
+
+All three installed cleanly (no MISMATCH): `code: explorer+0x32060 taskband entry probe kind=1 installed stub installed`; `code: explorer+0x3547C taskband entry probe kind=2 installed stub installed`; `code: explorer+0xB094 taskband entry probe kind=3 installed stub installed`.
+
+### 11c. Sandbox pass p6
+
+Command: `powershell -NoProfile -ExecutionPolicy Bypass -File _run_pass.ps1` (archive `output_archive_taskprobe_p6`).
+
+Observed: `SB_LEFT=0` before and after; `RUN_COMPLETE=1`; `OS_BUILD=10.0.19041.0` `OS_CURRENTBUILD=19041`; `LAUNCH_PID=4596` `NOTEPAD_PID=4712`; `TARGET_EXITED=0`; `EVENTLOG_COUNT=1`; `WER_FILE_COUNT=0`; `LOG_COPY_BYTES=338308`. The runner's instance (`pid=4596`) exited; a restarted instance (`pid=4444`, tid 3704) stayed responsive. Notepad `pid=3740` hwnd `0x0000000000030116` was created after shellhook registration.
+
+### 11d. Probe results (13 `wrp81: tbentry` lines across both instances)
+
+| Kind | Site | Fired | enable171 every time |
+|------|------|-------|----------------------|
+| 1 | dispatcher `0x32060` | 12× (6 per instance) | **0** |
+| 2 | ready routine `0x3547C` | **0× — never fired** | — |
+| 3 | add-task/button-insert `0xB094` | 1× (Notepad `hwnd=0x30116`, `this=0x354f390`) | **0** → rejected |
+
+kind=1 states observed: 4,1,6,6,6,6 (instance 1) and 4,1,6,6,6,5 (instance 2). State 5 appeared once but kind=2 still did not follow.
+
+Representative lines:
+```
+[pid=4444 tid=3704] wrp81: tbentry kind=1 #1 this=000000000354f3d0 ... enable171=0 caller_rva=0x62AC58272
+[pid=4444 tid=3704] wrp81: tbentry kind=3 #1 this=000000000354f390 a2=0000000000030116 a3=0x0 enable171=0 caller_rva=0xB2B3
+```
+(kind=2 never appears in either instance's log.)
+
+### 11e. Disassembly proof of the gate
+
+- `0x14000b0c9: cmp BYTE PTR [rcx+0x171],dil` / `0x14000b0d0: je 0x14000b25a` — inside `explorer+0xB048`/`0xB094` (add-task path): when `enable171==0` (`dil==0`), the jump to `0x14000b25a` early-returns **before any button is added**.
+- `0x1400354ac: mov BYTE PTR [rbp+0x171],0x1` — inside `explorer+0x3547C` (the ready routine): this is the only static writer that sets `enable171=1`, and it is never reached (kind=2 never fires).
+
+### 11f. Root cause (proven) and conclusion
+
+**Root cause:** The taskband's "tasks enabled" flag at `object+0x171` is never set because the ready routine at `explorer+0x3547C` is never invoked — the twinui/immersive-shell initialization path that reaches it does not complete on the Windows 10 sandbox image 19041. With `enable171==0` permanently, every `HSHELL_WINDOWCREATED` → add-task call is silently dropped at the `cmp BYTE PTR [rcx+0x171],dil / je` early-return, so `MSTaskListWClass` never gains a button.
+
+**This proves the standing question:**
+1. `HSHELL_WINDOWCREATED` **IS delivered** to the taskband: the band gate passes (`caller_rva=0x1896`, band=1), the taskband remains responsive (`IsHungAppWindow=0`, `SendMessageTimeoutW(WM_NULL)` succeeds), and Notepad's hwnd appears in `shellhook-notify`.
+2. Injecting that notification (via `PostMessageW` or `SendMessageTimeoutW`) is **NOT sufficient** — the notification is received and the gate passed, but the deeper init gate (`enable171`) blocks button insertion.
+
+**Therefore this is a deeper init gate (twinui readiness → `enable171`), not a notification-sender problem, and not (for the responsive restarted instance) a hung-thread problem.** Adding notification relays will not fix it; the twinui/immersive-shell init chain that reaches `explorer+0x3547C` must be investigated separately if button population is ever to be achieved.
+
+**No Windows 8.1 shell success is claimed.** Guest OS is Sandbox image 19041 (`OS_BUILD=10.0.19041.0`, `OS_CURRENTBUILD=19041`), not a confirmed 19045/22H2 guest. Temporary twinui hold-up guard remains safety-only.
+
+### 11g. Files changed and commit status
+
+- `src/dllmain.cpp`: +222 lines / 0 deletions (the three entry probes + call site). No existing hook, wrapper, or behavior changed.
+- `docs/superpowers/plans/ledger-wrp81.md`: entry 271 appended.
+- This document (section 11).
+- No commits: this workspace is not a git repository; no pushes. Lockstep verified for root/`dist`/`sandbox\payload`.
+
+## 12. Hung taskbar thread: exact blocking frame (one-pass diagnostic, 2026-12-10)
+
+Command (host): `powershell -NoProfile -ExecutionPolicy Bypass -File .\_run_pass_hangstack.ps1`
+Observed: `SB_LEFT_BEFORE=0`, `SANDBOX_LAUNCH_PID=18384`, `RUN_COMPLETE_OBSERVED=True`, `RUN_AT=2026-12-10T10:43:05.7161630+00:00`, `OS_BUILD=10.0.19041.0`, `OS_CURRENTBUILD=19041`, `LAUNCH_PID=4744`, `NOTEPAD_PID=4824`, `TASKPROBE_EXIT=0`, `LOG_COPY_BYTES=526831`, `RUN_COMPLETE=1`; after explicit kill `SANDBOX_PROCS=0`.
+
+Instrumentation (diagnostic only, reverted after this one pass): `[pid=.. tid=..]` tag on the `CoCreateInstance` failure log; a `CoCreateInstance-enter` line written before the real call; `RtlCaptureStackBackTrace` capture at `apvisual +0x30`; and a 2 s watchdog that arms on `apvisual +0x30`, `SuspendThread`s the same tid, unwinds with `RtlLookupFunctionEntry`/`RtlVirtualUnwind`, resumes, then logs `module+RVA` (max 2 captures, logging only after `ResumeThread`).
+
+Result: 6 `watchdog-stack` records, 3 distinct shell instances (`target_tid=4808` pid 4744, `3636` pid 5044, `3968` pid 3344), all with the identical 19-frame stack:
+
+```
+ntdll+0x9E144 KERNELBASE+0x50D10 KERNELBASE+0x50C0E
+windows.immersiveshell.serviceprovider.dll+0x2531A windows.immersiveshell.serviceprovider.dll+0x13CC4
+explorer+0x3AFA9 explorer+0x3222E explorer+0x3B1FC explorer+0x6EFFA explorer+0x6F062 explorer+0x11DA
+USER32+0xEF5C USER32+0xE684 wrp81+0x1C2CC explorer+0x1125 explorer+0x585D8
+SHCORE+0x2BDB9 KERNEL32+0x17124 ntdll+0x4CC91
+```
+
+`explorer+0x11DA` is the `Shell_TrayWnd` window procedure (`vtentry ... caller_rva=0x11DA`); `wrp81+0x1C2CC` is the forwarder frame of the `DispatchMessageW` hook; `explorer+0x1125` is the message loop.
+
+Call site (disassembly of the pristine `explorer.exe`):
+
+```
+14003af94: mov (%rdi),%rax
+14003af97: mov 0x18(%rax),%rbx      ; vtable slot +0x18 of the interface in rdi
+14003af9b: mov %rbx,%rcx
+14003af9e: call *0x140188ea0        ; __guard_dispatch_icall_fptr (CFG)
+14003afa4: mov %rdi,%rcx
+14003afa7: call *%rbx               ; -> windows.immersiveshell.serviceprovider.dll+0x13CC4
+14003afa9: test %eax,%eax
+```
+
+`rdi` is the interface pointer at `[r14+0x138]` (`lea 0x138(%r14),%rsi` / `mov (%rsi),%rdi` at `0x14003AF81`/`0x14003AF88`), i.e. the shell holds a COM object there and calls its first vtable method after `IUnknown`.
+
+Symbolization (nearest exported symbol in the host 19045 binaries, so inference, not guest symbols; guest is 19041):
+`ntdll+0x9E144 -> ZwWaitForMultipleObjects+0x14`, `KERNELBASE+0x50D10 -> WaitForMultipleObjectsEx+0xF0`, `KERNELBASE+0x50C0E -> WaitForMultipleObjects+0xE`, `USER32+0xE684 -> DispatchMessageW+0x4A4`, `USER32+0xEF5C -> CallWindowProcW+0x60C`. `windows.immersiveshell.serviceprovider.dll` exports only `DllGetClassObject`/`DllCanUnloadNow`, so `+0x13CC4`/`+0x2531A` are internal functions of the service object.
+
+**Conclusion:** the shell thread does not stall in `CoCreateInstance` (38 enters / 38 exits for `CLSID={C2F03A33-21F5-47FA-B4BB-156362A2F239}`, all `hr=0x80040154`) and does not stall in `apvisual +0x30` (`E_NOTIMPL`, returned). It blocks in a plain kernel handle wait - `ZwWaitForMultipleObjects` via `KERNELBASE!WaitForMultipleObjectsEx` - inside a synchronous COM method of `windows.immersiveshell.serviceprovider.dll`, called from the 8.1 tray window procedure through the CFG-guarded vtable slot `+0x18` of `[object+0x138]`. Because the wait runs on the UI thread with no message pump, the window is `hung=1` with the busy cursor until the wait gives up; the archived run `output_archive_taskprobe_overtake_prior` shows the same instance recovering after `t_ms=120890` (`hung=1`) -> `t_ms=122906` (`hung=0`), i.e. an ~120 s timeout.
+
+No Windows 8.1 shell success is claimed.
+
+## 13. Tray immersive-sink bypass at `explorer+0x3AF88` - stall removed (2026-12-10, Sandbox image 19041)
+
+Section 12 pinned the ~120 s `hung=1` freeze to the `Shell_TrayWnd` thread entering the COM method at `windows.immersiveshell.serviceprovider.dll+0x13CC4` (`WaitForMultipleObjects`) through the vtable slot `+0x18` of the sink object stored at `tray_ctx+0x138`. The dispatcher that calls it is `explorer+0x32060` (entered as the kind=1 tray context, the same `this` as `enable171`/`+0x130`/`+0x138`); `explorer+0x3AF57` is its "foreign event source" branch, not a separate function:
+
+```
+140032086: mov (%rdx),%rax ; sub <GUID@0x140074720>,%rax ...  ; event GUID*
+1400320a0: jne 0x14003af57                                   ; != {EB0FE172-1A3A-11D0-89B3-00A0C90A90AC}
+14003af57: cmp *rdx, {23650F94-13B8-4F39-B2C3-817E6564A756}   ; CLSID -> windows.immersiveshell.serviceprovider.dll
+14003af71: jne 0x140032122
+14003af77: cmp $0x5,%r8d ; jne 0x140032122                   ; event id 5
+14003af81: lea 0x138(%r14),%rsi
+14003af88: mov (%rsi),%rdi                                   ; sink (patched here)
+14003af8b: test %rdi,%rdi ; je 0x140032120                   ; absent sink -> return S_OK
+14003afa7: call *%rbx                                        ; sink->vtbl[+0x18]  <-- ~120 s wait
+14003afa9: test %eax,%eax
+14003afab: js 0x1400c44c4                                    ; failure -> 0x5FB0 ComPtr::Reset -> 0x32120 S_OK
+```
+
+`explorer` already treats a missing sink as "nothing to do" (`0x3AF8B` jumps to the same `0x140032120` success exit as the `E_FAIL` handler), so the read is forced to null instead of calling into the immersive shell.
+
+**Patch** (`src/dllmain.cpp`, signature-checked, idempotent, same `WriteCheckedCodeBytes` used by the other shims):
+
+```cpp
+static BOOL PatchTrayImmersiveSinkBypass(HMODULE host) {
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(host);
+    if (nt == nullptr || static_cast<DWORD64>(0x3AF88) + 3 >
+            nt->OptionalHeader.SizeOfImage) { ... return FALSE; }
+    BYTE* site = reinterpret_cast<BYTE*>(host) + 0x3AF88;
+    const BYTE expected[3]    = {0x48, 0x8B, 0x3E};    // mov (%rsi),%rdi
+    const BYTE replacement[3] = {0x48, 0x31, 0xFF};    // xor  rdi,rdi
+    ...
+}
+```
+
+called immediately after `PatchTaskbandProbes(host);`. Only this branch changes; the `{EB0FE172-...}` readiness switch (`0x47749`/`0x3544F`/`0x320BE`) and everything that sets `enable171` are untouched, so nothing about taskbar readiness is faked.
+
+**Build:** `make SHELL=cmd.exe dist sandbox-payload` -> exit 0. Lockstep SHA-256 (verified identical in root, `dist\`, `sandbox\payload\`):
+
+```
+6309C007C07DB40B41B940492B0C6BD0F570D7A5CDFF1392D68BAD5AC3C69D32  wrp81.dll
+28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030  explorer.exe / explorer_wrp.exe
+```
+
+**Sandbox pass** (`_run_pass_sinkbypass.ps1`, guest image 19041):
+
+```
+SB_LEFT_BEFORE=0
+RUN_AT=2026-12-10T11:09:56.1340759+00:00
+OS_BUILD=10.0.19041.0
+LAUNCH_PID=4652
+NOTEPAD_PID=4732
+TASKPROBE DONE buttons_best=0 t_ms=26546
+TASKPROBE_EXIT=0
+LOG_COPY_BYTES=477184
+WER_FILE_COUNT=0
+EVENTLOG_COUNT=1
+RUN_COMPLETE=1
+SANDBOX_PROCS=0
+```
+
+Guest log line proving the patch landed:
+
+```
+[pid=4652 tid=4656] code: explorer+0x3AF88 tray sink bypass installed (48 8B 3E -> 48 31 FF)
+```
+
+**Stall gone:** 20 of 20 `TASKPROBE WATCH` samples are `responsive=1 hung=0` (previous pass: 20 of 20 `hung=1`), the log contains zero `watchdog-stack` records and zero `hung=1`, and the tray thread keeps producing records after the `{23650F94-...}` notification (`msg=0x0318` seen 23 times). `WER_FILE_COUNT` went 6 -> 0, i.e. no `AppHang_explorer.exe`. The single `EVENTLOG` entry is the same `Microsoft-Windows-Winlogon id=1002` ("The shell stopped unexpectedly and explorer.exe was restarted") that every earlier pass records ~0.5 s after `RUN_AT`, i.e. the sandbox image's own boot sequence, not this patch.
+
+`buttons_best=0`: this run fixes the freeze only. The taskbar button population blocker from section 11 (twinui readiness never sets `enable171`; `tbentry kind=3 ... enable171=0` still logged) is unchanged. No Windows 8.1 shell success is claimed.
+
+Archive: `sandbox\output_archive_sinkbypass1\` (`wrp81.log`, `sandbox_summary.txt`, `desktop_capture.bmp`).
+## 14. Read-only desktop diagnostic: Progman/DefView/list-view exist, visible, and hold 0 items (2026-12-10, Sandbox image 19041)
+
+The taskbar freeze is gone (section 13), but the desktop shows no icons. This pass adds a read-only probe for the desktop window chain so the missing icons can be attributed with evidence rather than guesswork. Nothing about shell behavior changes: the probe only calls `FindWindowW`/`FindWindowExW`/`EnumWindows`, `GetWindowThreadProcessId`, `GetWindowLongPtrW(GWL_STYLE)` and `SendMessageTimeoutW(LVM_GETITEMCOUNT)`. No `ShowWindow`, no `SetWindowLong`, no item insertion, no new code patch.
+
+**Files**
+
+- `src/desktop_probe.h` (new, header-only): `Wrp81::DesktopProbeState` + `wrp81::FormatDesktopProbeLine()`, tested by `tools/test_desktop_probe.cpp`.
+- `tools/test_desktop_probe.cpp` (new): 5 cases - all windows absent, Progman-hosted visible list with 7 items, WorkerW-hosted hidden list with 0 items, `items=timeout`, undersized buffer. TDD: the test was built first and failed with `No rule to make target 'src/desktop_probe.h'`, then the header was written and the test went green.
+- `Makefile`: added `src/desktop_probe.h` to `wrp81.dll` prerequisites, a `tools/test_desktop_probe.exe` rule, and the target to `tests`/`clean`.
+- `src/dllmain.cpp`: `#include "desktop_probe.h"`, `Wrp81LogDesktopState()` + `Wrp81FindDesktopDefViewUnderWorkerW()` + `Wrp81StartDesktopSampler()`/`Wrp81DesktopSampleThread()`. The sampler starts on the first `tbentry kind=1` (tray dispatcher) and logs `tray-init` once, `tray-task` on each `kind=3`, and `periodic` once per second for 90 s (bounded at 91 lines). Item count is sampled with `SMTO_ABORTIFHUNG | SMTO_BLOCK` and a 100 ms budget, so a hung list owner yields `items=timeout` instead of a stall.
+
+**Build:** `make SHELL=cmd.exe dist sandbox-payload` -> exit 0 (two pre-existing `-Wmisleading-indentation` warnings in the TaskBand2 shim, untouched). `make SHELL=cmd.exe tests` -> exit 0. Lockstep SHA-256:
+
+```
+813925ACFAA7D6009AA178761AB3107278A6439CCABBAF624759EC5F2EF66C4A  wrp81.dll
+28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030  explorer.exe / explorer_wrp.exe
+```
+
+**Sandbox pass** (`_run_pass_desktopprobe.ps1`): `SB_LEFT_BEFORE=0`, `RUN_AT=2026-12-10T11:19:34.6856772+00:00`, `OS_BUILD=10.0.19041.0`, `LAUNCH_PID=4704`, `NOTEPAD_PID=4784`, `TASKPROBE DONE buttons_best=0 t_ms=26593`, `TASKPROBE_EXIT=0`, `LOG_COPY_BYTES=195948`, `WER_FILE_COUNT=0`, `EVENTLOG_COUNT=1`, `TARGET_STOPPED=1`, `RUN_COMPLETE=1`, `SANDBOX_PROCS=0`.
+
+42 desktop lines were emitted:
+
+- `tag=tray-init` (1): `progman=none defview=none listview=none items=n/a` - the sampler starts before the desktop exists.
+- `tag=periodic` (37) and `tag=tray-task` (4). After the first two lines, all 40 report the same chain:
+
+```
+wrp81: desktop tag=periodic progman=0x000000000002014C progman_pid=4704 progman_ours=1
+defview=0x000000000002014E defview_host=progman hostwin=0x000000000002014C
+defview_pid=4704 defview_visible=1
+listview=0x0000000000020150 listview_pid=4704 listview_visible=1 items=0
+```
+
+(one line in the log; wrapped here for width). `items=0` in **all 40** post-creation samples, including every `tray-task` sample taken while the task probe created its Notepad windows. No sample reports `items=timeout`, so the list view answered every query.
+
+The guest's own window enumeration in `sandbox_summary.txt` independently corroborates the chain and the visibility bits:
+
+```
+WIN_ENUM WINDOW level=0 parent=0x0 hwnd=0x2014C pid=4704 class=Progman title=Program Manager visible=1 rect=(0,0)-(1520,774) rect_ok=1
+WIN_ENUM WINDOW level=1 parent=0x2014C hwnd=0x2014E pid=4704 class=SHELLDLL_DefView title= visible=1 rect=(0,0)-(1520,774) rect_ok=1
+WIN_ENUM WINDOW level=1 parent=0x2014C hwnd=0x20150 pid=4704 class=SysListView32 title=FolderView visible=1 rect=(0,0)-(1520,774) rect_ok=1
+```
+
+**Freeze still fixed:** `code: explorer+0x3AF88 tray sink bypass installed (48 8B 3E -> 48 31 FF)` appears once, `TASKPROBE WATCH` is 20/20 `responsive=1 hung=0` (`tb_err=0`, `children=0`), and the log contains 0 `watchdog-stack`, 0 `hung=1`, 0 `0xc0000409`, 0 `AppHang`. `WER_FILE_COUNT=0`; the single event-log entry is the same Winlogon 1002 recorded ~0.5 s after `RUN_AT` in every pass (sandbox boot), not this change.
+
+**Finding:** the desktop chain is *not* missing and is *not* hidden - Progman (`Program Manager`, 1520x774), `SHELLDLL_DefView`, and `SysListView32` (`FolderView`) all exist, are owned by the target `explorer.exe` (pid 4704, `progman_ours=1`), and have `WS_VISIBLE` set. The list view simply holds **0 items** for the whole run. So the empty desktop is an item-population failure, not a window-creation or visibility failure. `buttons_best=0` and `children=0` are unchanged; no Windows 8.1 shell success is claimed.
+
+**Observation, not attributed:** this guest log is smaller than the section-13 pass (`LOG_COPY_BYTES` 477184 -> 195948; `guard DefWindowProcW` 1201 -> 321; `vtentry` 1081 -> 115), while every acceptance check and the desktop chain are identical. The diagnostic only reads state, but run-to-run message-volume variance was not isolated; no behavioural difference is claimed.
+
+Archive: `sandbox\output_archive_desktopprobe1\` (`wrp81.log`, `sandbox_summary.txt`, `desktop_capture.bmp`).
+
+## 15. Stock-vs-payload desktop baseline: stock shell holds 2 items, 8.1 payload holds 0 (2026-12-10, Sandbox image 19041)
+
+Section 14 measured `items=0` only under the wrapped 8.1 `explorer.exe`, so the competing explanation "the sandbox desktop is simply empty" was never excluded. This pass measures the **stock** 19041 shell in the same user session seconds before it is replaced, on the same desktop folders, and records the folder and registry state. It is script-only: no C++ source change, no DLL/EXE rebuild, no change to desktop behaviour or styles.
+
+**Files**
+
+- `sandbox\run_wrp81_sandbox.ps1`: new in-guest `Wrp81DeskProbe` helper (`FindWindowW`/`FindWindowExW`, `GetWindowLongPtrW(GWL_STYLE)`, `SendMessageTimeoutW` with `SMTO_ABORTIFHUNG | SMTO_BLOCK`, 100 ms). One `stock` snapshot is taken **before** `Stop-Process -Name explorer`, five `payload#1..#5` snapshots (500 ms apart) after `WIN_ENUM`. Also logs desktop directory entries and read-only registry values.
+- `sandbox\payload\run_wrp81_sandbox.ps1`: byte-identical mirror (SHA-256 `6B0C9EE1F9706EEE94A761A5F494A894A4AFBBF56AB2320BF0E0060567B0FE00` in both copies).
+- `_run_pass_stockbaseline.ps1` (new): launcher/archiver.
+
+`LVM_GETITEMCOUNT` (0x1004) takes no pointer. `LVM_GETITEMTEXTW` (0x1073) and `LVM_GETITEMRECT` (0x100E) need their `LVITEM`/`RECT` inside the list view's own process, so those two use a scratch `VirtualAllocEx`/`WriteProcessMemory`/`ReadProcessMemory` buffer and free it again. Nothing writes window styles, items, control flow, or registry state.
+
+**Constant correction:** the pass brief labelled `LVS_OWNERDATA` as `0x4000`. Per `commctrl.h`, `LVS_OWNERDATA` is **`0x1000`** and `0x4000` is `LVS_NOCOLUMNHEADER`. Both are logged under their real names; the conclusions below use `0x1000`.
+
+**Build:** none. `wrp81.dll` `813925ACFAA7D6009AA178761AB3107278A6439CCABBAF624759EC5F2EF66C4A` and `explorer.exe` `28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030` are identical before and after the pass.
+
+**Sandbox pass** (`_run_pass_stockbaseline.ps1`): `SB_LEFT_BEFORE=0`, `RUN_AT=2026-12-10T12:29:06.2141305+00:00`, `OS_BUILD=10.0.19041.0`, `OS_CURRENTBUILD=19041`, `SANDBOX_EXPLORER_BEFORE=3844`, `STOCK_DESKTOP_READY_MS=0`, `LAUNCH_PID=4752`, `NOTEPAD_PID=4876`, `TARGET_EXITED=0`, `EVENTLOG_COUNT=1`, `WER_FILE_COUNT=0`, `TASKPROBE DONE buttons_best=0 t_ms=26579`, `TASKPROBE_EXIT=0`, `LOG_COPY_BYTES=385898`, `TARGET_STOPPED=1`, `RUN_COMPLETE=1`. `SANDBOX_PROCS=1` immediately after `Kill-Sandbox` (terminating process), `SANDBOX_PROCS=0` on re-check; payload `wrp81.log` removed.
+
+**Stock vs payload**
+
+| | stock 19041 shell (pid 3844) | 8.1 payload (pid 4752) |
+|---|---|---|
+| chain | `Progman 0x10112` -> `DefView 0x10116` -> `ListView 0x10118` (host `progman`) | `Progman 0x20152` -> `DefView 0x20154` -> `ListView 0x20156` (host `progman`) |
+| `GWL_STYLE` | `0x56003A40` | `0x56003A40` (bit-identical) |
+| decode | ICON, `lvs_ownerdata_0x1000=1`, `lvs_nocolhdr_0x4000=0`, `lvs_alignleft_0x800=1` | same |
+| `LVM_GETITEMCOUNT` | `itemcount_ok=1 items=2 win32err=0` | `itemcount_ok=1 items=0 win32err=0` (5/5) |
+| item 0 | `item0_text_ok=1 item0_text=Recycle Bin` | n/a |
+| empty-view diagnostics | n/a | `empty_view=1 header=0x2015A header_items=4 itemrect=(0,0)-(0,0) itemrect_err=none` |
+
+Verbatim stock lines:
+
+```
+DESKTOP tag=stock progman=0x10112 progman_pid=3844 progman_visible=1 defview=0x10116 defview_host=progman defview_pid=3844 defview_visible=1 listview=0x10118 listview_pid=3844 listview_visible=1
+DESKTOP tag=stock present=1 hwnd=0x10118 class=SysListView32 title=FolderView style=0x56003A40 ws_visible=1 view_type=ICON lvs_ownerdata_0x1000=1 lvs_nocolhdr_0x4000=0 lvs_singlesel_0x4=0 lvs_autoarrange_0x100=0 lvs_alignleft_0x800=1 lvs_nosortheader_0x8000=0
+DESKTOP tag=stock itemcount_ok=1 items=2 win32err=0
+DESKTOP tag=stock item0_text_ok=1 item0_text=Recycle Bin
+```
+
+Verbatim payload lines (`#1` shown; `#2..#5` identical):
+
+```
+DESKTOP tag=payload#1 progman=0x20152 progman_pid=4752 progman_visible=1 defview=0x20154 defview_host=progman defview_pid=4752 defview_visible=1 listview=0x20156 listview_pid=4752 listview_visible=1
+DESKTOP tag=payload#1 present=1 hwnd=0x20156 class=SysListView32 title=FolderView style=0x56003A40 ws_visible=1 view_type=ICON lvs_ownerdata_0x1000=1 lvs_nocolhdr_0x4000=0 lvs_singlesel_0x4=0 lvs_autoarrange_0x100=0 lvs_alignleft_0x800=1 lvs_nosortheader_0x8000=0
+DESKTOP tag=payload#1 itemcount_ok=1 items=0 win32err=0
+DESKTOP tag=payload#1 empty_view=1 header=0x2015A header_items=4 itemrect=(0,0)-(0,0) itemrect_err=none
+```
+
+**Desktop source state (same user, same session)**
+
+```
+DESKTOPDIR path=C:\Users\WDAGUtilityAccount\Desktop exists=1 files=1 dirs=0
+DESKTOPENTRY dir=C:\Users\WDAGUtilityAccount\Desktop name=desktop.ini kind=file bytes=282
+DESKTOPDIR path=C:\Users\Public\Desktop exists=1 files=2 dirs=0
+DESKTOPENTRY dir=C:\Users\Public\Desktop name=desktop.ini kind=file bytes=174
+DESKTOPENTRY dir=C:\Users\Public\Desktop name=Microsoft Edge.lnk kind=file bytes=2278
+DESKTOPDIR path=C:\Users\Default\Desktop exists=1 files=0 dirs=0
+REG HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideIcons=0
+REG HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideFileExt=1
+POLICY HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoDesktop=<absent>
+POLICY HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoDesktop=<absent>
+POLICY HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop\NoDesktop=<absent>
+POLICY HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop\NoDesktop=<absent>
+RESOLVED HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders\Desktop=C:\Users\WDAGUtilityAccount\Desktop
+RESOLVED HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders\Desktop=C:\Users\WDAGUtilityAccount\Desktop
+RESOLVED HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders\Common Desktop=C:\Users\Public\Desktop
+```
+
+**Findings**
+
+- **"Empty source" is refuted.** The stock 19041 shell reports 2 items on the same profile seconds earlier (item 0 = `Recycle Bin`), `HideIcons=0`, no `NoDesktop` policy, and both desktop folders resolve normally. `Microsoft Edge.lnk` exists on the public desktop; `Recycle Bin` is a namespace item.
+- **Window configuration is not the differentiator.** Stock and payload list views have the same class, title, host, owner process and an identical style word `0x56003A40`.
+- **"Rejected insertion" is unlikely.** With `LVS_OWNERDATA` (`0x1000`) set, this control does not receive items through `LVM_INSERTITEM`; it reports the count its owner supplies. The control answers every message (`win32err=0`, `LVM_GETITEMRECT` succeeds, header present) yet reports 0.
+- **The 8.1->10 shell mismatch remains the live hypothesis:** identical window configuration populated under stock 19041 and unpopulated under 8.1 `explorer.exe`. This pass does not identify which shell32 ordinal/context call diverges; that is the next measurement.
+
+**Observation, not attributed:** guest log size continues to vary while behaviour is stable - `LOG_COPY_BYTES` 477184 (section 13) -> 195948 (section 14) -> 385898 (this pass). The probe only reads state; run-to-run message-volume variance is still not isolated.
+
+`buttons_best=0` is unchanged; `TASKPROBE WATCH` remains 20/20 `responsive=1 hung=0`; `WER_FILE_COUNT=0`; 0 `watchdog-stack`, 0 `hung=1`, 0 `0xc0000409`, 0 `AppHang`. **No Windows 8.1 shell success is claimed.**
+
+Archive: `sandbox\output_archive_stockbaseline1\` (`wrp81.log` 385898 B, `sandbox_summary.txt` 18679 B, `desktop_capture.bmp`); prior output preserved in `sandbox\output_archive_stockbaseline_prior\`.
+
+---
+
+## 16. Taskband add-path verified with `bandprobe` — `0xB094` is scheduler registration, not a button insert (alpha-2, 2026-12-12, Sandbox image 19041)
+
+This section **corrects §11**. Section 11 identified `explorer+0xB094` as the "add-task/button-insert" and reported the `enable171` gate as the proven root cause of the empty taskbar. The `enable171` gate is real, but the call that follows it is a COM registration call on the windows.storage Background Task Scheduler, and it **succeeds** on every observed window.
+
+### 16a. Instrumentation (behaviour-preserving call-site probes)
+
+`src/dllmain.cpp` gains `PatchTaskbandAddPathProbes` (+923 lines, 0 deletions), which rewrites only the `rel32` of five direct `call` instructions through a near stub (`FF 25 00 00 00 00` + `mov rax,imm64; jmp rax`) into C wrappers. Each wrapper logs its arguments and result, then calls the original function exactly once with the original arguments and returns its result unchanged; no register, flag, stack or return value is altered.
+
+| Site | Original bytes | Target | Stage |
+|---|---|---|---|
+| `explorer+0xB1F4` | `E8 F7 DF FF FF` | `0x91F0` | `sched` (get-or-create interface at `this+0xE8`) |
+| `explorer+0xB2AE` | `E8 E1 FD FF FF` | `0xB094` | `regtask-A` |
+| `explorer+0xB2C1` | `E8 2A 19 00 00` | `0xCBF0` | `resolve-A` |
+| `explorer+0x3619C` | `E8 F3 4E FD FF` | `0xB094` | `regtask-B` |
+| `explorer+0x361AF` | `E8 3C 6A FD FF` | `0xCBF0` | `resolve-B` |
+
+The existing taskband entry probes (`0x32060`, `0x3547C`, `0xB094`), the `0x3AF88` tray sink bypass, and the `0x35457` / `0x320A0` gate patches are unchanged.
+
+### 16b. Build
+
+```
+cmd /c "C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe SHELL=cmd.exe dist sandbox-payload tests"
+C:/Users/Ryzen/Desktop/w64devkit/bin/g++.exe -std=c++20 -O2 -Wall -Wextra -static-libgcc -static-libstdc++ -shared -o wrp81.dll src/dllmain.cpp src/com_hooks.cpp wrp81.def -lcomctl32
+src/dllmain.cpp:5303:5: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+src/dllmain.cpp:5308:5: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+.\tools\pe_patch.exe wrp81.dll explorer.exe explorer_wrp.exe
+PATCH: TLS_PATCH=OK tls_rva=0x35040 callbacks_rva=0x47000 callbacks_va=0x37A8B7000
+PATCH: FORCE_INTEGRITY old=0xC1C0 new=0xC140 cleared=1
+PATCH: IMPORT_PATCH=OK descriptors=69 new_section_rva=0x261000 file_offset=0x262C00 raw_size=0x600 output=explorer_wrp.exe
+PATCH: ALL_OK
+make: *** No rule to make target 'tools/test_apvisual_stub.exe', needed by 'tests'.  Stop.
+```
+
+The two `-Wmisleading-indentation` warnings are pre-existing and in untouched code. The `tests` failure is the Makefile defect fixed in alpha-2 (see 16g).
+
+Lockstep SHA-256 (root / `dist` / `sandbox\payload` identical):
+
+```
+31FE88474C2BA170DF4AE441FB6146CD818E0EC090E14A111DB1B948791BAC9C  wrp81.dll
+03C6D5D5161349EDD07C033F96C34D8137EED28D468B1327DA4F84781E176F1B  settingsyncpolicy.dll
+28423A41704A1E27A7BF12CBC8DF14C250C4F306F8D0E869C0B1D2760999A030  explorer.exe / explorer_wrp.exe
+72BAC2F0DD3A84E4AA587D6F2DBFCAE485E3CB0E26DDA75BDA206626B2361450  input explorer.exe (unchanged)
+```
+
+### 16c. Sandbox pass
+
+```
+SB_LEFT_BEFORE=0
+SANDBOX_LAUNCH_PID=6924
+RUN_AT=2026-12-12T11:33:39.2736278+00:00
+OS_BUILD=10.0.19041.0
+OS_CURRENTBUILD=19041
+SANDBOX_EXPLORER_BEFORE=3452
+LAUNCH_PID=4644
+NOTEPAD_PID=4756
+TARGET_EXITED=0
+EVENTLOG_COUNT=1
+WER_FILE_COUNT=0
+TASKPROBE DONE buttons_best=0 t_ms=26610
+TASKPROBE_EXIT=0
+LOG_COPY_BYTES=765578
+TARGET_STOPPED=1
+RUN_COMPLETE=1
+SB_LEFT=0
+```
+
+`TASKPROBE WATCH` 20/20 `responsive=1 hung=0`; counts: `hung=1` 0, `watchdog-stack` 0, `0xc0000409` 0, `AppHang` 0, `sink bypass installed` 1, `enable171=1` 4, `WER_FILE_COUNT=0`. The `0x000000FF` freeze fix and the `0xC0000409` stability are intact.
+
+### 16d. Probe results (all five probes installed, no MISMATCH)
+
+```
+code: explorer+0xB1F4 band call probe installed name=sched stub=00007ff81d140000 hook=00007ff81ff13280
+code: explorer+0xB2AE band call probe installed name=regtask-A stub=00007ff7dd140000 hook=00007ff81ff11f90
+code: explorer+0xB2C1 band call probe installed name=resolve-A stub=00007ff805140000 hook=00007ff81ff11e90
+code: explorer+0x3619C band call probe installed name=regtask-B stub=00007ff81d170000 hook=00007ff81ff11f90
+code: explorer+0x361AF band call probe installed name=resolve-B stub=00007ff7dd170000 hook=00007ff81ff11e90
+
+wrp81: bandprobe stage=sched self=0000000002810580 hr=0x00000000 iface=00000000056471a0 vtbl=00007ff827adbdd8 slot3=windows.storage.dll+0xE3EB0
+wrp81: bandprobe stage=regtask self=0000000002810580 hwnd=0000000000020130 hr=0x00000000
+wrp81: bandprobe stage=resolve self=0000000002810580 hwnd=0000000000020130 result=0x0
+wrp81: bandprobe stage=regtask self=0000000002810580 hwnd=00000000000700c8 hr=0x00000000
+wrp81: bandprobe stage=resolve self=0000000002810580 hwnd=00000000000700c8 result=0x0
+   (the sched/regtask/resolve triplet repeats for every kind=3 entry; 12 bandprobe lines)
+```
+
+`kind=3` entry-probe lines in the same pass: `#1 a2=0000000000020130 enable171=1`, `#2..#4 a2=00000000000700c8 enable171=1`. Their `caller_rva=0x0` is expected after this change: the immediate caller of `0xB094` is now the `wrp81.dll` wrapper, i.e. outside `explorer.exe`.
+
+### 16e. What the numbers mean
+
+* `taskband+0xE8` holds an interface whose vtable slot 3 is `windows.storage.dll+0xE3EB0`. `0x91F0` creates it on demand with `CoCreateInstance(CLSID {603D3800-BD81-11D0-A3A5-00C04FD706EC})`, whose registered name is **"Background Task Scheduler"**. `0xB22E` calls that object; it is not a `ToolbarWindow32` insert and it receives no `TBBUTTON`.
+* `0xB094` returns `hr=0x00000000` for both callers (`0xB2B3`, `0x361A1`), so neither takes the `js` skip branch and `0xCBF0` runs every time.
+* `0xCBF0` (`SHGetPropertyStoreForWindow` + `PropVariantClear` + `IUnknown_SetSite`, the AppUserModelID stage) returns `0x0` every time.
+* Therefore the "scheduler registration fails, so the add is skipped" hypothesis is **refuted**. `enable171` is `1` in this pass, the whole registration path completes with success, and the taskbar still shows nothing — the remaining gap is downstream of this path.
+
+**Correction:** §11's statement that `0xB094` is the "add-task/button-insert" and that the `enable171` gate is "the" root cause must be read together with this section. The gate is real (it returns `0x8000FFFF` when `0`), but at `enable171=1` the path still completes without producing a visible button.
+
+### 16f. `buttons_best=0` is a measurement artifact
+
+* `MSTaskListWClass` is a custom-drawn explorer control: `RegisterClassExW class=MSTaskListWClass wndproc=00007ff639211160`, and every `TB_BUTTONCOUNT` (`0x0418`) sent to it is answered by `DefWindowProcW ... msg=0x0418 -> 0`. It has `children_list=0` and paints itself (`msg=0x000F`).
+* The two real `ToolbarWindow32` children of `Shell_TrayWnd` (`0x2018c`, `0x20172` in that run) are only initialised: `TB_BUTTONSTRUCTSIZE` (`0x041E`, `wp=0x20`) and `WM_USER+87` (`0x0457`). Across the whole log there are **0** `TB_ADDBUTTONS` (`0x0414`) and **0** `TB_INSERTBUTTON` (`0x0415`) messages, so `0` is their true count.
+* Consequence: `buttons_best=0` cannot distinguish "no task items" from "task items the metric cannot see". Observing 8.1 task items requires UI Automation / `IAccessible` on `MSTaskListWClass`, or a screenshot.
+
+### 16g. Alpha-2 repository changes
+
+* `Makefile`: restored the deleted `tools/test_apvisual_stub.exe` rule, so `make SHELL=cmd.exe tests` no longer stops with `No rule to make target`. Re-verified: `make ... dist sandbox-payload tests` exit 0, `tools\test_apvisual_stub.exe` rebuilt.
+* `src/com_hooks.h`: removed the unused, unimplemented `Wrp81CreateImmersiveShellStub` declaration (no definition existed in any translation unit; nothing called it). `wrp81.dll` re-linked to the identical hash `31FE8847...`.
+* Added the previously untracked, build-required files `src/desktop_probe.h`, `src/desktop_context_probe.h`, `tools/test_desktop_probe.cpp`, `tools/test_desktop_context_probe.cpp`, `settingsyncpolicy.def`, so the tagged tree builds from a clean clone.
+* Added `sandbox/run_wrp81_sandbox.ps1` and `sandbox/wrp81_sandbox.wsb` (the harness `make sandbox-payload` depends on) and the `release/alpha-2/` runnable bundle with `SHA256SUMS.txt`.
+* Test re-run with the committed sources: `test_taskbar_theme_layout.exe` `RESULT failures=0` (exit 0), `test_desktop_probe.exe` exit 0, `test_desktop_context_probe.exe` exit 0, `test_apvisual_stub.exe` exit 1 with the pre-existing `FAIL: vtable +0x38 writes third argument and returns S_OK`.
+
+Archive: `sandbox\output_archive_bandprobe1\` (`wrp81.log` 765578 B, `sandbox_summary.txt`, desktop capture); prior output preserved in `sandbox\output_archive_bandprobe_prior\`. **No Windows 8.1 shell success is claimed.**

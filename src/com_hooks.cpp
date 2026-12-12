@@ -902,6 +902,7 @@ const wchar_t* SafeClassName(const wchar_t* value) noexcept {
 
 } // namespace
 
+// These functions are called from dllmain.cpp; linkage matches com_hooks.h.
 void Wrp81SetRealLoadStringW(void* real) noexcept {
     StoreRealApi(real, g_realLoadStringW);
 }

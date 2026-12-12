@@ -3,6 +3,8 @@
 #include <tlhelp32.h>
 
 #include "com_hooks.h"
+#include "desktop_context_probe.h"
+#include "desktop_probe.h"
 #include "diagnostic_classes.h"
 
 #include <cstdio>
@@ -3810,6 +3812,858 @@ static BOOL PatchVtableEntryProbe(HMODULE host) {
     return patched ? TRUE : FALSE;
 }
 
+// ---------------------------------------------------------------------------
+// Read-only H1 probe: desktop context slot + shell32 ordinal-only imports.
+//
+// 8.1 explorer.exe keeps its desktop context in the global at explorer+0x171130
+// (single writer: the setter thunk at explorer+0x407F0; 37 readers) and calls
+// three shell32 exports by ordinal only: 200 (desktop getter at
+// explorer+0x3BAA0), 254 (explorer+0xD9104) and 54 (explorer+0xD8BB7). Each of
+// those three call sites sets only rcx, so a one-argument forwarder is ABI
+// exact on x64: the argument and the return value pass through unchanged.
+//
+// The probe logs only:
+//   * [explorer+0x171130] once per desktop sample,
+//   * the context/argument seen at each ordinal, the resolved shell32 target,
+//     and the returned value, bounded to 16 calls per ordinal.
+// It never writes styles, items, control flow, or registry state. Every memory
+// read is guarded by VirtualQuery (committed, readable, not PAGE_GUARD) and the
+// first qword is dereferenced only when it cannot cross a page boundary.
+using Wrp81OrdinalOneArgFn = unsigned long long (WINAPI *)(unsigned long long);
+
+static Wrp81OrdinalOneArgFn g_realOrdinal200 = nullptr;
+static Wrp81OrdinalOneArgFn g_realOrdinal254 = nullptr;
+static Wrp81OrdinalOneArgFn g_realOrdinal54 = nullptr;
+static volatile LONG g_ordinalProbeCalls[4] = {0, 0, 0, 0};
+
+static unsigned int Wrp81OrdinalForKind(int kind) noexcept {
+    if (kind == 1) return 200;
+    if (kind == 2) return 254;
+    return 54;
+}
+
+static void Wrp81DescribeAddress(unsigned long long address, char* module,
+    size_t cap, unsigned long long* rva) noexcept {
+    if (module != nullptr && cap > 0) {
+        module[0] = '\0';
+    }
+    if (rva != nullptr) {
+        *rva = 0;
+    }
+    if (module == nullptr || cap == 0) {
+        return;
+    }
+    if (address == 0) {
+        std::snprintf(module, cap, "null");
+        return;
+    }
+    HMODULE owner = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(static_cast<ULONG_PTR>(address)), &owner) &&
+        owner != nullptr) {
+        char path[MAX_PATH] = {0};
+        if (GetModuleFileNameA(owner, path, static_cast<DWORD>(MAX_PATH)) != 0) {
+            const char* slash = std::strrchr(path, '\\');
+            std::snprintf(module, cap, "%s", slash != nullptr ? slash + 1 : path);
+        } else {
+            std::snprintf(module, cap, "?");
+        }
+        if (rva != nullptr) {
+            *rva = address - static_cast<unsigned long long>(
+                reinterpret_cast<ULONG_PTR>(owner));
+        }
+    } else {
+        std::snprintf(module, cap, "unmapped");
+    }
+}
+
+static int Wrp81ReadFirstQword(unsigned long long address,
+    unsigned long long* value) noexcept {
+    if (value == nullptr || address == 0) {
+        return 0;
+    }
+    // Keep the read inside one page.
+    if ((address & 0xFFFull) > 0xFF8ull) {
+        return 0;
+    }
+    MEMORY_BASIC_INFORMATION info = {};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(static_cast<ULONG_PTR>(address)),
+            &info, sizeof(info)) != sizeof(info)) {
+        return 0;
+    }
+    if (info.State != MEM_COMMIT || (info.Protect & PAGE_GUARD) != 0) {
+        return 0;
+    }
+    const DWORD protect = info.Protect & 0xFFu;
+    if (protect == PAGE_NOACCESS || protect == PAGE_EXECUTE) {
+        return 0;
+    }
+    *value = *reinterpret_cast<const unsigned long long*>(
+        static_cast<ULONG_PTR>(address));
+    return 1;
+}
+
+static void Wrp81ReadDesktopContext(wrp81::DesktopContextState* state) noexcept {
+    if (state == nullptr) {
+        return;
+    }
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    state->hostBase = base;
+    state->slotVa = base != 0 ? base + 0x171130u : 0;
+    state->state = wrp81::kDesktopContextUnknown;
+    state->value = 0;
+    unsigned long long value = 0;
+    if (base != 0 && Wrp81ReadFirstQword(state->slotVa, &value) != 0) {
+        state->value = value;
+        state->state = value == 0 ? wrp81::kDesktopContextNull
+                                  : wrp81::kDesktopContextSet;
+    }
+}
+
+static void Wrp81LogDesktopContext(const char* tag) noexcept {
+    wrp81::DesktopContextState state = {};
+    Wrp81ReadDesktopContext(&state);
+    char line[320] = {0};
+    if (wrp81::FormatDesktopContextLine(line, sizeof(line), tag, state) > 0) {
+        Wrp81LogMessage(line);
+    }
+}
+
+static unsigned long long Wrp81RunOrdinalProbe(int kind,
+    Wrp81OrdinalOneArgFn* realSlot, unsigned long long arg0,
+    void* caller) noexcept {
+    const LONG index = InterlockedIncrement(&g_ordinalProbeCalls[kind]);
+    const bool logIt = index <= 16;
+    const ULONG_PTR imageBase =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR callerAddress = reinterpret_cast<ULONG_PTR>(caller);
+    const unsigned long long callerRva =
+        (callerAddress >= imageBase && imageBase != 0)
+        ? static_cast<unsigned long long>(callerAddress - imageBase) : 0;
+
+    wrp81::OrdinalCallState state = {};
+    if (logIt) {
+        state.phase = wrp81::kOrdinalPhaseEnter;
+        state.ordinal = Wrp81OrdinalForKind(kind);
+        state.callIndex = index;
+        state.callerRva = callerRva;
+        state.arg0 = arg0;
+        state.arg0Read = Wrp81ReadFirstQword(arg0, &state.arg0First);
+        Wrp81DescribeAddress(arg0, state.arg0Module, sizeof(state.arg0Module),
+            &state.arg0Rva);
+        char line[384] = {0};
+        if (wrp81::FormatOrdinalCallLine(line, sizeof(line), state) > 0) {
+            Wrp81LogMessage(line);
+            Wrp81FlushLog();
+        }
+    }
+
+    Wrp81OrdinalOneArgFn real = realSlot != nullptr ? *realSlot : nullptr;
+    const unsigned long long result = real != nullptr ? real(arg0) : 0;
+
+    if (logIt) {
+        wrp81::OrdinalCallState exitState = {};
+        exitState.phase = wrp81::kOrdinalPhaseExit;
+        exitState.ordinal = state.ordinal;
+        exitState.callIndex = index;
+        exitState.callerRva = callerRva;
+        exitState.arg0 = arg0;
+        exitState.arg0Read = state.arg0Read;
+        exitState.arg0First = state.arg0First;
+        std::snprintf(exitState.arg0Module, sizeof(exitState.arg0Module), "%s",
+            state.arg0Module);
+        exitState.arg0Rva = state.arg0Rva;
+        exitState.result = result;
+        exitState.resultRead = Wrp81ReadFirstQword(result, &exitState.resultFirst);
+        Wrp81DescribeAddress(result, exitState.resultModule,
+            sizeof(exitState.resultModule), &exitState.resultRva);
+        wrp81::DesktopContextState context = {};
+        Wrp81ReadDesktopContext(&context);
+        exitState.contextState = context.state;
+        char exitLine[384] = {0};
+        if (wrp81::FormatOrdinalCallLine(exitLine, sizeof(exitLine), exitState) > 0) {
+            Wrp81LogMessage(exitLine);
+            Wrp81FlushLog();
+        }
+    }
+    return result;
+}
+
+extern "C" unsigned long long WINAPI Wrp81Ordinal200Probe(
+    unsigned long long a1) noexcept {
+    return Wrp81RunOrdinalProbe(1, &g_realOrdinal200, a1,
+        __builtin_return_address(0));
+}
+
+extern "C" unsigned long long WINAPI Wrp81Ordinal254Probe(
+    unsigned long long a1) noexcept {
+    return Wrp81RunOrdinalProbe(2, &g_realOrdinal254, a1,
+        __builtin_return_address(0));
+}
+
+extern "C" unsigned long long WINAPI Wrp81Ordinal54Probe(
+    unsigned long long a1) noexcept {
+    return Wrp81RunOrdinalProbe(3, &g_realOrdinal54, a1,
+        __builtin_return_address(0));
+}
+
+static ULONG_PTR* Wrp81FindImportSlot(HMODULE module, const char* dllName,
+    WORD ordinal) noexcept {
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr) {
+        return nullptr;
+    }
+    IMAGE_DATA_DIRECTORY* directory =
+        &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (directory->VirtualAddress == 0 || directory->Size == 0) {
+        return nullptr;
+    }
+    auto* base = reinterpret_cast<BYTE*>(module);
+    auto* descriptor = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
+        base + directory->VirtualAddress);
+    for (; descriptor->Name != 0; ++descriptor) {
+        const char* importedDll =
+            reinterpret_cast<const char*>(base + descriptor->Name);
+        if (dllName != nullptr && _stricmp(importedDll, dllName) != 0) {
+            continue;
+        }
+        const DWORD lookupRva = descriptor->OriginalFirstThunk != 0
+            ? descriptor->OriginalFirstThunk : descriptor->FirstThunk;
+        auto* lookup = reinterpret_cast<IMAGE_THUNK_DATA*>(base + lookupRva);
+        auto* iat = reinterpret_cast<IMAGE_THUNK_DATA*>(base + descriptor->FirstThunk);
+        for (; lookup->u1.AddressOfData != 0; ++lookup, ++iat) {
+            if ((lookup->u1.Ordinal & IMAGE_ORDINAL_FLAG) == 0) {
+                continue;
+            }
+            if (static_cast<WORD>(lookup->u1.Ordinal) != ordinal) {
+                continue;
+            }
+            return &iat->u1.Function;
+        }
+    }
+    return nullptr;
+}
+
+static BOOL Wrp81InstallOrdinalProbe(HMODULE host, WORD ordinal, int kind,
+    void* hook) noexcept {
+    Wrp81OrdinalOneArgFn* target = kind == 1 ? &g_realOrdinal200
+        : kind == 2 ? &g_realOrdinal254 : &g_realOrdinal54;
+    ULONG_PTR* slot = Wrp81FindImportSlot(host, "shell32.dll", ordinal);
+    const unsigned long long resolved = slot != nullptr
+        ? static_cast<unsigned long long>(*slot) : 0;
+    // Publish the real target before the slot can reach the forwarder, so the
+    // hook can never observe a null forward target.
+    if (resolved != 0 && target != nullptr) {
+        *target = reinterpret_cast<Wrp81OrdinalOneArgFn>(resolved);
+    }
+
+    void* previous = nullptr;
+    const BOOL patched = PatchImport(host, "shell32.dll", nullptr, ordinal, true,
+        hook, &previous);
+    if (patched && previous != nullptr && target != nullptr &&
+        reinterpret_cast<unsigned long long>(previous) != resolved) {
+        *target = reinterpret_cast<Wrp81OrdinalOneArgFn>(previous);
+        char drift[224] = {0};
+        std::snprintf(drift, sizeof(drift),
+            "wrp81: ordinal-probe shell32.dll#%u slot drifted pre=%p bound=%p\r\n",
+            static_cast<unsigned>(ordinal),
+            reinterpret_cast<void*>(resolved), previous);
+        Wrp81LogMessage(drift);
+    }
+
+    wrp81::OrdinalInstallState state = {};
+    state.ordinal = ordinal;
+    state.iatSlotVa = static_cast<unsigned long long>(
+        reinterpret_cast<ULONG_PTR>(slot));
+    state.realTarget = resolved;
+    Wrp81DescribeAddress(resolved, state.realModule, sizeof(state.realModule),
+        &state.realRva);
+    state.ok = patched ? 1 : 0;
+    char line[384] = {0};
+    if (wrp81::FormatOrdinalInstallLine(line, sizeof(line), state) > 0) {
+        Wrp81LogMessage(line);
+        Wrp81FlushLog();
+    }
+    return patched;
+}
+
+static void Wrp81InstallOrdinalProbes(HMODULE host) noexcept {
+    static LONG once = 0;
+    if (InterlockedCompareExchange(&once, 1, 0) != 0) {
+        return;
+    }
+    Wrp81InstallOrdinalProbe(host, 200, 1,
+        reinterpret_cast<void*>(&Wrp81Ordinal200Probe));
+    Wrp81InstallOrdinalProbe(host, 254, 2,
+        reinterpret_cast<void*>(&Wrp81Ordinal254Probe));
+    Wrp81InstallOrdinalProbe(host, 54, 3,
+        reinterpret_cast<void*>(&Wrp81Ordinal54Probe));
+    Wrp81LogDesktopContext("install");
+}
+
+// Diagnostic-only taskband entry probes. The Win8.1 taskband refuses to add any
+// toolbar button until its "tasks enabled" byte (object+0x171) is set by the
+// ready routine at explorer+0x3547C, which is only reached from the state
+// dispatcher at explorer+0x32060 with state 5. These probes witness those
+// entries (and the add-task entry at explorer+0xB094) without changing any
+// register, flag, return value, or call path: the overwritten five bytes are
+// ---------------------------------------------------------------------------
+// Read-only desktop diagnostic.
+//
+// Logs whether Progman / SHELLDLL_DefView / SysListView32 exist, which process
+// owns them, their WS_VISIBLE bit, and the list-view item count. It only reads:
+// no ShowWindow, no style writes, no item insertion, no code patch. The desktop
+// view is hosted under Progman or (after the 8.1 desktop moves it) under a
+// top-level WorkerW, so both hosts are checked. LVM_GETITEMCOUNT carries no
+// pointer argument, making a cross-thread SendMessageTimeout safe;
+// SMTO_ABORTIFHUNG plus a 100 ms budget keeps a hung list owner from stalling
+// the sampler.
+struct Wrp81DesktopDefViewSearch {
+    HWND defview;
+    HWND host;
+};
+
+static BOOL CALLBACK Wrp81FindDesktopDefViewUnderWorkerW(HWND window, LPARAM param) {
+    wchar_t className[64] = {0};
+    if (GetClassNameW(window, className, ARRAYSIZE(className)) == 0) {
+        return TRUE;
+    }
+    if (std::wcscmp(className, L"WorkerW") != 0) {
+        return TRUE;
+    }
+    const HWND defview = FindWindowExW(window, nullptr, L"SHELLDLL_DefView", nullptr);
+    if (defview == nullptr) {
+        return TRUE;
+    }
+    auto* search = reinterpret_cast<Wrp81DesktopDefViewSearch*>(param);
+    search->defview = defview;
+    search->host = window;
+    return FALSE;
+}
+
+static void Wrp81LogDesktopState(const char* tag) noexcept {
+    wrp81::DesktopProbeState state = {};
+    state.itemCount = wrp81::kDesktopItemCountAbsent;
+
+    const HWND progman = FindWindowW(L"Progman", nullptr);
+    if (progman != nullptr) {
+        state.progman = reinterpret_cast<unsigned long long>(progman);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(progman, &pid);
+        state.progmanPid = pid;
+        state.progmanOurs = pid == GetCurrentProcessId() ? 1 : 0;
+    }
+
+    HWND defview = nullptr;
+    HWND host = nullptr;
+    int defviewHost = wrp81::kDesktopHostNone;
+    if (progman != nullptr) {
+        defview = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
+        if (defview != nullptr) {
+            host = progman;
+            defviewHost = wrp81::kDesktopHostProgman;
+        }
+    }
+    if (defview == nullptr) {
+        Wrp81DesktopDefViewSearch search = {nullptr, nullptr};
+        EnumWindows(&Wrp81FindDesktopDefViewUnderWorkerW,
+            reinterpret_cast<LPARAM>(&search));
+        if (search.defview != nullptr) {
+            defview = search.defview;
+            host = search.host;
+            defviewHost = wrp81::kDesktopHostWorkerW;
+        }
+    }
+    if (defview != nullptr) {
+        state.defview = reinterpret_cast<unsigned long long>(defview);
+        state.hostWindow = reinterpret_cast<unsigned long long>(host);
+        state.defviewHost = defviewHost;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(defview, &pid);
+        state.defviewPid = pid;
+        state.defviewVisible =
+            (GetWindowLongPtrW(defview, GWL_STYLE) & WS_VISIBLE) != 0 ? 1 : 0;
+
+        const HWND listview =
+            FindWindowExW(defview, nullptr, L"SysListView32", nullptr);
+        if (listview != nullptr) {
+            state.listview = reinterpret_cast<unsigned long long>(listview);
+            GetWindowThreadProcessId(listview, &pid);
+            state.listviewPid = pid;
+            state.listviewVisible =
+                (GetWindowLongPtrW(listview, GWL_STYLE) & WS_VISIBLE) != 0 ? 1 : 0;
+            DWORD_PTR count = 0;
+            const LRESULT answered = SendMessageTimeoutW(listview,
+                LVM_GETITEMCOUNT, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &count);
+            state.itemCount = answered != 0
+                ? static_cast<int>(count)
+                : static_cast<int>(wrp81::kDesktopItemCountTimedOut);
+        }
+    }
+
+    char line[512] = {0};
+    if (wrp81::FormatDesktopProbeLine(line, sizeof(line), tag, state) > 0) {
+        Wrp81LogMessage(line);
+    }
+    Wrp81LogDesktopContext(tag);
+}
+
+// One sample per second for 90 s, started from the first tray dispatcher entry
+// (kind=1) so the loader lock is long gone. Bounded: 91 lines at most.
+static DWORD WINAPI Wrp81DesktopSampleThread(void*) {
+    for (int i = 0; i < 90; ++i) {
+        Sleep(i == 0 ? 200 : 1000);
+        Wrp81LogDesktopState("periodic");
+    }
+    Wrp81LogDesktopState("final");
+    return 0;
+}
+
+static void Wrp81StartDesktopSampler() noexcept {
+    static volatile LONG started = 0;
+    if (InterlockedCompareExchange(&started, 1, 0) != 0) {
+        return;
+    }
+    Wrp81LogDesktopState("tray-init");
+    HANDLE thread = CreateThread(nullptr, 0, &Wrp81DesktopSampleThread,
+        nullptr, 0, nullptr);
+    if (thread != nullptr) {
+        CloseHandle(thread);
+    } else {
+        Wrp81LogMessage("desktop: sampler thread not created\r\n");
+    }
+}
+
+// replayed verbatim before jumping back to the next instruction.
+static volatile LONG g_taskbandEntryCount[4] = {0, 0, 0, 0};
+
+extern "C" void WINAPI Wrp81TaskbandEntryHook(int kind, void* a1, void* a2,
+    void* a3, void* a4, unsigned long long caller) noexcept {
+    if (kind < 1 || kind > 3) return;
+    const LONG n = InterlockedIncrement(&g_taskbandEntryCount[kind]);
+    if (n > 400) return;
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    // Validate caller is within explorer.exe image (SizeOfImage ~0x261000).
+    // The dispatcher at 0x32060 is entered via callback, not CALL, so the
+    // stack slot at [rsp+0x128] contains garbage. Clamp to 0 if out of range.
+    unsigned long long rva = 0;
+    if (base != 0 && caller >= base && caller < base + 0x300000ULL) {
+        rva = caller - base;
+    }
+    unsigned long flag171 = 0;
+    if (a1 != nullptr) {
+        flag171 = *reinterpret_cast<unsigned char*>(
+            reinterpret_cast<unsigned char*>(a1) + 0x171);
+    }
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: tbentry kind=%d #%ld this=%p a2=%p a3=0x%llX a4=%p "
+        "enable171=%lu caller_rva=0x%llX\r\n",
+        kind, static_cast<long>(n), a1, a2,
+        static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(a3)),
+        a4, flag171, static_cast<unsigned long long>(rva));
+    Wrp81LogMessage(line);
+    if (kind == 1) {
+        Wrp81StartDesktopSampler();
+    } else if (kind == 3) {
+        Wrp81LogDesktopState("tray-task");
+    }
+}
+
+static BOOL PatchTaskbandEntryProbe(HMODULE host, DWORD rva, int kind,
+    const BYTE expected[5]) {
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(host);
+    if (nt == nullptr || static_cast<DWORD64>(rva) + 5 > nt->OptionalHeader.SizeOfImage) {
+        Wrp81LogMessage("code: host image too small for taskband entry probe\r\n");
+        return FALSE;
+    }
+    const ULONG_PTR site = reinterpret_cast<ULONG_PTR>(host) + rva;
+    BYTE* stub = AllocateNearStub(site);
+    if (stub == nullptr) {
+        Wrp81LogMessage("code: taskband entry probe no near stub allocation\r\n");
+        return FALSE;
+    }
+    const ULONG_PTR hook = reinterpret_cast<ULONG_PTR>(&Wrp81TaskbandEntryHook);
+    const ULONG_PTR resume = site + 5;
+
+    BYTE code[256] = {0};
+    size_t used = 0;
+    auto put = [&code, &used](BYTE byte) { code[used++] = byte; };
+    auto putDword = [&put](DWORD value) {
+        for (int i = 0; i < 4; ++i) {
+            put(static_cast<BYTE>(value >> (8 * i)));
+        }
+    };
+    auto putUlongPtr = [&put](ULONG_PTR value) {
+        for (int i = 0; i < 8; ++i) {
+            put(static_cast<BYTE>(value >> (8 * i)));
+        }
+    };
+
+    put(0x50); put(0x51); put(0x52);                 // push rax, rcx, rdx
+    put(0x41); put(0x50);                            // push r8
+    put(0x41); put(0x51);                            // push r9
+    put(0x41); put(0x52);                            // push r10
+    put(0x41); put(0x53);                            // push r11
+    put(0x9C);                                       // pushfq
+    put(0x48); put(0x81); put(0xEC);                 // sub rsp,0xE8
+    putDword(0xE8);
+    for (int i = 0; i < 6; ++i) {
+        put(0xF3); put(0x0F); put(0x7F);             // movdqu [rsp+off],xmmN
+        put(static_cast<BYTE>(0x84 | (i << 3)));
+        put(0x24);
+        putDword(0x30 + 16 * i);
+    }
+    put(0xB9); putDword(static_cast<DWORD>(kind));   // mov ecx,kind
+    put(0x48); put(0x8B); put(0x94); put(0x24); putDword(0x118); // mov rdx,[rsp+0x118] this
+    put(0x4C); put(0x8B); put(0x84); put(0x24); putDword(0x110); // mov r8,[rsp+0x110] a2
+    put(0x4C); put(0x8B); put(0x8C); put(0x24); putDword(0x108); // mov r9,[rsp+0x108] a3
+    put(0x48); put(0x8B); put(0x84); put(0x24); putDword(0x100); // mov rax,[rsp+0x100] a4
+    put(0x48); put(0x89); put(0x44); put(0x24); put(0x20);       // mov [rsp+20],rax
+    put(0x48); put(0x8B); put(0x84); put(0x24); putDword(0x128); // mov rax,[rsp+0x128] caller
+    put(0x48); put(0x89); put(0x44); put(0x24); put(0x28);       // mov [rsp+28],rax
+    put(0x48); put(0xB8); putUlongPtr(hook);         // mov rax,hook
+    put(0xFF); put(0xD0);                            // call rax
+    for (int i = 0; i < 6; ++i) {
+        put(0xF3); put(0x0F); put(0x6F);             // movdqu xmmN,[rsp+off]
+        put(static_cast<BYTE>(0x84 | (i << 3)));
+        put(0x24);
+        putDword(0x30 + 16 * i);
+    }
+    put(0x48); put(0x81); put(0xC4);                 // add rsp,0xE8
+    putDword(0xE8);
+    put(0x9D);                                       // popfq
+    put(0x41); put(0x5B);                            // pop r11
+    put(0x41); put(0x5A);                            // pop r10
+    put(0x41); put(0x59);                            // pop r9
+    put(0x41); put(0x58);                            // pop r8
+    put(0x5A); put(0x59); put(0x58);                 // pop rdx, rcx, rax
+    for (int i = 0; i < 5; ++i) {                    // replay overwritten bytes
+        put(expected[i]);
+    }
+    put(0xFF); put(0x25); putDword(0);               // jmp [rip+0]
+    putUlongPtr(resume);
+
+    if (used > 256) {
+        Wrp81LogMessage("code: taskband entry probe stub too large\r\n");
+        return FALSE;
+    }
+    DWORD stubProtection = 0;
+    if (!VirtualProtect(stub, 256, PAGE_READWRITE, &stubProtection)) {
+        Wrp81LogMessage("code: taskband entry probe stub protect FAILED\r\n");
+        return FALSE;
+    }
+    std::memset(stub, 0x90, 256);
+    DWORD ignoredProtection = 0;
+    VirtualProtect(stub, 256, stubProtection, &ignoredProtection);
+    BYTE expectedStub[256];
+    std::memset(expectedStub, 0x90, sizeof(expectedStub));
+    const bool stubPatched = WriteCheckedCodeBytes(stub, expectedStub, code, used);
+    if (!stubPatched) {
+        Wrp81LogMessage("code: taskband entry probe stub signature MISMATCH\r\n");
+        return FALSE;
+    }
+    FlushInstructionCache(GetCurrentProcess(), stub, used);
+
+    const long long delta = static_cast<long long>(reinterpret_cast<ULONG_PTR>(stub)) -
+        static_cast<long long>(site + 5);
+    if (delta < -2147483648LL || delta > 2147483647LL) {
+        Wrp81LogMessage("code: taskband entry probe stub out of range\r\n");
+        return FALSE;
+    }
+    const INT32 rel = static_cast<INT32>(delta);
+    const BYTE replacement[5] = {
+        0xE9,
+        static_cast<BYTE>(rel & 0xFF),
+        static_cast<BYTE>((rel >> 8) & 0xFF),
+        static_cast<BYTE>((rel >> 16) & 0xFF),
+        static_cast<BYTE>((rel >> 24) & 0xFF)};
+    const bool patched = WriteCheckedCodeBytes(
+        reinterpret_cast<BYTE*>(site), expected, replacement, sizeof(replacement));
+    char line[240] = {0};
+    std::snprintf(line, sizeof(line),
+        "code: explorer+0x%X taskband entry probe kind=%d %s stub %s\r\n",
+        static_cast<unsigned>(rva), kind,
+        patched ? "installed" : "signature MISMATCH",
+        stubPatched ? "installed" : "signature MISMATCH");
+    Wrp81LogMessage(line);
+    return patched ? TRUE : FALSE;
+}
+
+static BOOL PatchTaskbandProbes(HMODULE host) {
+    const BYTE dispatcher[5] = {0x48, 0x89, 0x5C, 0x24, 0x08};   // 0x32060
+    const BYTE ready[5] = {0x48, 0x89, 0x5C, 0x24, 0x10};        // 0x3547C
+    const BYTE addTask[5] = {0x48, 0x89, 0x5C, 0x24, 0x10};      // 0xB094
+    BOOL ok = FALSE;
+    if (PatchTaskbandEntryProbe(host, 0x32060, 1, dispatcher)) ok = TRUE;
+    if (PatchTaskbandEntryProbe(host, 0x3547C, 2, ready)) ok = TRUE;
+    if (PatchTaskbandEntryProbe(host, 0xB094, 3, addTask)) ok = TRUE;
+    return ok;
+}
+
+// ---- taskband add-path call-site probes (log-and-forward, no behaviour change)
+//
+// 0xB094 is not a toolbar insert. It allocates a 0x68-byte task object
+// (0xC12C stores the HWND at object+0x48), sets its site to taskband+0x1E0,
+// and then calls vtable slot 3 (vtable+0x18) of the interface stored at
+// taskband+0xE8 with (taskObject, &GUID{2D7AA53C-61FA-4A86-8D0C-9E4C226533E5},
+// 0, 0x10000000). 0x91F0 creates that interface on demand with
+// CoCreateInstance(CLSID {603D3800-BD81-11D0-A3A5-00C04FD706EC}
+// = "Background Task Scheduler", windows.storage.dll). The callers at 0xB2B3
+// and 0x361A1 test the returned HRESULT and skip 0xCBF0 when it is negative.
+//
+// The probes only rewrite the rel32 of five direct calls; the original
+// function is still executed once with the original arguments and its result
+// is returned unchanged.
+static volatile LONG g_bandProbeCount[3] = {0, 0, 0};
+
+static void Wrp81FormatFnOrigin(ULONG_PTR fn, char* out, size_t outSize) noexcept {
+    if (out == nullptr || outSize == 0) return;
+    out[0] = '\0';
+    HMODULE module = nullptr;
+    if (fn == 0) return;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(fn), &module) ||
+        module == nullptr) {
+        return;
+    }
+    char path[MAX_PATH] = {0};
+    const DWORD length = GetModuleFileNameA(module, path, ARRAYSIZE(path));
+    const char* leaf = path;
+    for (DWORD i = 0; i < length; ++i) {
+        if (path[i] == '\\' || path[i] == '/') leaf = path + i + 1;
+    }
+    std::snprintf(out, outSize, "%s+0x%llX", length > 0 ? leaf : "?",
+        static_cast<unsigned long long>(fn - reinterpret_cast<ULONG_PTR>(module)));
+}
+
+// stage=sched: wraps explorer+0x91F0 (get-or-create scheduler at this+0xE8).
+static LONG WINAPI Wrp81BandSchedulerProbe(void* self) noexcept {
+    using Fn = LONG(WINAPI*)(void*);
+    const auto host = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const LONG hr = reinterpret_cast<Fn>(host + 0x91F0)(self);
+    if (InterlockedIncrement(&g_bandProbeCount[0]) > 24) return hr;
+    ULONG_PTR iface = 0;
+    ULONG_PTR vtable = 0;
+    ULONG_PTR slot3 = 0;
+    if (self != nullptr) {
+        std::memcpy(&iface, static_cast<BYTE*>(self) + 0xE8, sizeof(iface));
+    }
+    if (iface != 0) {
+        std::memcpy(&vtable, reinterpret_cast<const void*>(iface), sizeof(vtable));
+        if (vtable != 0) {
+            std::memcpy(&slot3, reinterpret_cast<const void*>(vtable + 0x18),
+                sizeof(slot3));
+        }
+    }
+    char origin[96] = {0};
+    Wrp81FormatFnOrigin(slot3, origin, sizeof(origin));
+    char line[320] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: bandprobe stage=sched self=%p hr=0x%08lX iface=%p vtbl=%p "
+        "slot3=%s\r\n",
+        self, static_cast<unsigned long>(static_cast<unsigned int>(hr)),
+        reinterpret_cast<void*>(iface), reinterpret_cast<void*>(vtable),
+        origin[0] != '\0' ? origin : "?");
+    Wrp81LogMessage(line);
+    return hr;
+}
+
+// stage=regtask: wraps calls to explorer+0xB094 and logs the HRESULT the
+// callers examine before running 0xCBF0.
+static LONG WINAPI Wrp81BandAddTaskProbe(void* self, void* hwnd, void* a3,
+    void* a4, void* a5) noexcept {
+    using Fn = LONG(WINAPI*)(void*, void*, void*, void*, void*);
+    const auto host = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const LONG hr = reinterpret_cast<Fn>(host + 0xB094)(self, hwnd, a3, a4, a5);
+    if (InterlockedIncrement(&g_bandProbeCount[1]) > 24) return hr;
+    char line[256] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: bandprobe stage=regtask self=%p hwnd=%p hr=0x%08lX\r\n",
+        self, hwnd, static_cast<unsigned long>(static_cast<unsigned int>(hr)));
+    Wrp81LogMessage(line);
+    return hr;
+}
+
+// stage=resolve: wraps calls to explorer+0xCBF0 (SHGetPropertyStoreForWindow /
+// AppUserModelID stage) to prove whether the task-list add is reached at all.
+static ULONG_PTR WINAPI Wrp81BandResolveProbe(void* self, void* hwnd) noexcept {
+    using Fn = ULONG_PTR(WINAPI*)(void*, void*);
+    const auto host = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR result = reinterpret_cast<Fn>(host + 0xCBF0)(self, hwnd);
+    if (InterlockedIncrement(&g_bandProbeCount[2]) > 24) return result;
+    char line[256] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: bandprobe stage=resolve self=%p hwnd=%p result=0x%llX\r\n",
+        self, hwnd, static_cast<unsigned long long>(result));
+    Wrp81LogMessage(line);
+    return result;
+}
+
+static BOOL PatchTaskbandCallProbe(HMODULE host, DWORD rva, DWORD targetRva,
+    const void* hook, const char* name) {
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(host);
+    if (nt == nullptr ||
+        static_cast<DWORD64>(rva) + 5 > nt->OptionalHeader.SizeOfImage) {
+        Wrp81LogMessage("code: host image too small for band call probe\r\n");
+        return FALSE;
+    }
+    const ULONG_PTR site = reinterpret_cast<ULONG_PTR>(host) + rva;
+    const ULONG_PTR target = reinterpret_cast<ULONG_PTR>(host) + targetRva;
+    const long long want = static_cast<long long>(target) -
+        static_cast<long long>(site + 5);
+    if (want < -2147483648LL || want > 2147483647LL) {
+        Wrp81LogMessage("code: band call probe target out of rel32 range\r\n");
+        return FALSE;
+    }
+    const INT32 wantRel = static_cast<INT32>(want);
+    const BYTE expected[5] = {0xE8,
+        static_cast<BYTE>(wantRel & 0xFF),
+        static_cast<BYTE>((wantRel >> 8) & 0xFF),
+        static_cast<BYTE>((wantRel >> 16) & 0xFF),
+        static_cast<BYTE>((wantRel >> 24) & 0xFF)};
+
+    BYTE* stub = AllocateNearStub(site);
+    if (stub == nullptr) {
+        Wrp81LogMessage("code: band call probe no near stub allocation\r\n");
+        return FALSE;
+    }
+    const ULONG_PTR fn = reinterpret_cast<ULONG_PTR>(hook);
+    const BYTE jump[14] = {
+        0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
+        static_cast<BYTE>(fn & 0xFF),
+        static_cast<BYTE>((fn >> 8) & 0xFF),
+        static_cast<BYTE>((fn >> 16) & 0xFF),
+        static_cast<BYTE>((fn >> 24) & 0xFF),
+        static_cast<BYTE>((fn >> 32) & 0xFF),
+        static_cast<BYTE>((fn >> 40) & 0xFF),
+        static_cast<BYTE>((fn >> 48) & 0xFF),
+        static_cast<BYTE>((fn >> 56) & 0xFF)};
+    std::memcpy(stub, jump, sizeof(jump));
+    FlushInstructionCache(GetCurrentProcess(), stub, sizeof(jump));
+
+    const long long delta = static_cast<long long>(reinterpret_cast<ULONG_PTR>(stub)) -
+        static_cast<long long>(site + 5);
+    if (delta < -2147483648LL || delta > 2147483647LL) {
+        Wrp81LogMessage("code: band call probe stub out of range\r\n");
+        return FALSE;
+    }
+    const INT32 rel = static_cast<INT32>(delta);
+    const BYTE replacement[5] = {0xE8,
+        static_cast<BYTE>(rel & 0xFF),
+        static_cast<BYTE>((rel >> 8) & 0xFF),
+        static_cast<BYTE>((rel >> 16) & 0xFF),
+        static_cast<BYTE>((rel >> 24) & 0xFF)};
+    const bool patched = WriteCheckedCodeBytes(
+        reinterpret_cast<BYTE*>(site), expected, replacement, sizeof(replacement));
+    char line[256] = {0};
+    std::snprintf(line, sizeof(line),
+        "code: explorer+0x%X band call probe %s name=%s stub=%p hook=%p\r\n",
+        static_cast<unsigned>(rva), patched ? "installed" : "signature MISMATCH",
+        name, reinterpret_cast<void*>(stub), reinterpret_cast<void*>(fn));
+    Wrp81LogMessage(line);
+    return patched ? TRUE : FALSE;
+}
+
+static BOOL PatchTaskbandAddPathProbes(HMODULE host) {
+    BOOL ok = FALSE;
+    if (PatchTaskbandCallProbe(host, 0xB1F4, 0x91F0,
+            reinterpret_cast<const void*>(&Wrp81BandSchedulerProbe), "sched")) ok = TRUE;
+    if (PatchTaskbandCallProbe(host, 0xB2AE, 0xB094,
+            reinterpret_cast<const void*>(&Wrp81BandAddTaskProbe), "regtask-A")) ok = TRUE;
+    if (PatchTaskbandCallProbe(host, 0xB2C1, 0xCBF0,
+            reinterpret_cast<const void*>(&Wrp81BandResolveProbe), "resolve-A")) ok = TRUE;
+    if (PatchTaskbandCallProbe(host, 0x3619C, 0xB094,
+            reinterpret_cast<const void*>(&Wrp81BandAddTaskProbe), "regtask-B")) ok = TRUE;
+    if (PatchTaskbandCallProbe(host, 0x361AF, 0xCBF0,
+            reinterpret_cast<const void*>(&Wrp81BandResolveProbe), "resolve-B")) ok = TRUE;
+    return ok;
+}
+
+// The tray's shell-event dispatcher (explorer+0x32060) answers the
+// {23650F94-13B8-4F39-B2C3-817E6564A756} / event 5 notification - the CLSID
+// registered to windows.immersiveshell.serviceprovider.dll - by calling the
+// immersive sink it stored at ctx+0x138. On this image that sink blocks in
+// KERNELBASE!WaitForMultipleObjectsEx for ~120 s, which freezes Shell_TrayWnd
+// (hung=1, busy cursor). explorer already treats an absent sink as "nothing to
+// do" at 0x3AF8B (test rdi,rdi / je 0x140032120), so the read at 0x3AF88 is
+// forced to null instead of calling into the immersive shell.
+//
+//   explorer+0x3AF81  lea  0x138(%r14),%rsi
+//   explorer+0x3AF88  mov  (%rsi),%rdi     48 8B 3E   ->  48 31 FF  xor rdi,rdi
+//   explorer+0x3AF8B  test %rdi,%rdi / je 0x140032120   (unchanged)
+//
+// Only this branch changes: the {EB0FE172-1A3A-11D0-89B3-00A0C90A90AC} switch
+// that drives the readiness states stays untouched.
+static BOOL PatchTrayImmersiveSinkBypass(HMODULE host) {
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(host);
+    if (nt == nullptr || static_cast<DWORD64>(0x3AF88) + 3 >
+            nt->OptionalHeader.SizeOfImage) {
+        Wrp81LogMessage("code: host image too small for tray sink bypass\r\n");
+        return FALSE;
+    }
+    BYTE* site = reinterpret_cast<BYTE*>(host) + 0x3AF88;
+    const BYTE expected[3] = {0x48, 0x8B, 0x3E};    // mov (%rsi),%rdi
+    const BYTE replacement[3] = {0x48, 0x31, 0xFF}; // xor rdi,rdi
+    const BOOL patched = WriteCheckedCodeBytes(site, expected, replacement, 3);
+    char line[224] = {0};
+    std::snprintf(line, sizeof(line),
+        "code: explorer+0x3AF88 tray sink bypass %s (%s)\r\n",
+        patched ? "installed" : "signature MISMATCH",
+        patched ? "48 8B 3E -> 48 31 FF" : "expected 48 8B 3E");
+    Wrp81LogMessage(line);
+    return patched;
+}
+
+// Patch the gate-byte check at explorer+0x35457 (je 0x32120) to NOP.
+// This allows state 5 to proceed to the ready routine at 0x3547C even if
+// the gate byte at this+0x130 is 0 (which happens when ImmersiveShell
+// validation at 0x3207D-0x320A0 fails and state 4 never sets the gate).
+// The je is 6 bytes: 0F 84 C3 CC FF FF. Replace with 6 NOPs (90).
+static BOOL PatchTaskbandGateByteCheck(HMODULE host) {
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(host);
+    if (nt == nullptr || static_cast<DWORD64>(0x35457) + 6 >
+            nt->OptionalHeader.SizeOfImage) {
+        Wrp81LogMessage("code: host image too small for gate byte patch\r\n");
+        return FALSE;
+    }
+    BYTE* site = reinterpret_cast<BYTE*>(host) + 0x35457;
+    const BYTE expected[6] = {0x0F, 0x84, 0xC3, 0xCC, 0xFF, 0xFF}; // je 0x32120
+    const BYTE replacement[6] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    const BOOL patched = WriteCheckedCodeBytes(site, expected, replacement, 6);
+    char line[224] = {0};
+    std::snprintf(line, sizeof(line),
+        "code: explorer+0x35457 gate byte check %s (je -> 6 NOP)\r\n",
+        patched ? "patched" : "signature MISMATCH");
+    Wrp81LogMessage(line);
+    return patched;
+}
+
+// Patch the dispatcher's validation at explorer+0x320A0 (jne 0x3AF57) to NOP.
+// This allows state 4 to pass the ImmersiveShell struct validation and
+// proceed to 0x47749 which sets the gate byte at this+0x130=1.
+// The jne is 6 bytes: 0F 85 B1 8E 00 00. Replace with 6 NOPs (90).
+static BOOL PatchTaskbandDispatcherValidation(HMODULE host) {
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(host);
+    if (nt == nullptr || static_cast<DWORD64>(0x320A0) + 6 >
+            nt->OptionalHeader.SizeOfImage) {
+        Wrp81LogMessage("code: host image too small for dispatcher validation patch\r\n");
+        return FALSE;
+    }
+    BYTE* site = reinterpret_cast<BYTE*>(host) + 0x320A0;
+    const BYTE expected[6] = {0x0F, 0x85, 0xB1, 0x8E, 0x00, 0x00}; // jne 0x3AF57
+    const BYTE replacement[6] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    const BOOL patched = WriteCheckedCodeBytes(site, expected, replacement, 6);
+    char line[224] = {0};
+    std::snprintf(line, sizeof(line),
+        "code: explorer+0x320A0 dispatcher validation %s (jne -> 6 NOP)\r\n",
+        patched ? "patched" : "signature MISMATCH");
+    Wrp81LogMessage(line);
+    return patched;
+}
+
 // Log-only probe: explorer's tray init calls D3D11CreateDevice(NULL,
 // D3D_DRIVER_TYPE_WARP, ...). The hook records the HRESULT without changing
 // the call, so a failing/non-failing D3D11 check can be distinguished.
@@ -5025,6 +5879,23 @@ extern "C" int WINAPI Wrp81FormatShellHookNotifyLine(
     return n;
 }
 
+// GetWindowBand observer formatter. Pure formatting of the caller module/RVA
+// plus the observed hwnd/return/band values; used by the taskband shellhook band
+// gate (explorer.exe+0x1890) and the initial EnumWindows population path.
+extern "C" int WINAPI Wrp81FormatWindowBandLine(
+    unsigned long long callerRva, const char* callerModule,
+    unsigned long long hwnd, int ret, long long band, char* out, unsigned int outCap) {
+    if (out == nullptr || outCap == 0) return -1;
+    out[0] = '\0';
+    const int n = std::snprintf(out, static_cast<size_t>(outCap),
+        "wrp81: band GetWindowBand caller_module=%s caller_rva=0x%llX "
+        "hwnd=0x%016llX ret=%d band=%lld",
+        callerModule != nullptr ? callerModule : "?", callerRva, hwnd,
+        ret ? 1 : 0, band);
+    if (n < 0 || static_cast<unsigned int>(n) >= outCap) { out[outCap - 1] = '\0'; return -1; }
+    return n;
+}
+
 // Tracked Notepad top-level window for shellhook-notify lParam matching.
 // Observable-only decision helper; does not alter any hooked call path.
 static unsigned long long g_notepadHwnd = 0;
@@ -5095,6 +5966,8 @@ using Fn_SetTaskmanWindow = BOOL (WINAPI *)(HWND);
 using Fn_SetShellWindow = BOOL (WINAPI *)(HWND);
 using Fn_ChangeWindowMessageFilterEx = BOOL (WINAPI *)(HWND, UINT, DWORD, void*);
 using Fn_ChangeWindowMessageFilter = BOOL (WINAPI *)(UINT, DWORD);
+using Fn_GetWindowBand = BOOL (WINAPI *)(HWND, PDWORD);
+static Fn_GetWindowBand g_realGetWindowBand = nullptr;
 static Fn_RegisterShellHookWindow g_realRegisterShellHookWindow = nullptr;
 static Fn_DeregisterShellHookWindow g_realDeregisterShellHookWindow = nullptr;
 static Fn_SetTaskmanWindow g_realSetTaskmanWindow = nullptr;
@@ -5168,6 +6041,39 @@ static BOOL WINAPI Hooked_SetShellWindow(HWND hwnd) {
     const int n = std::snprintf(line, sizeof(line), "wrp81: shellwindow SetShellWindow hwnd=0x%016llX ret=%d err=%lu\r\n",
         (unsigned long long)(uintptr_t)hwnd, ret ? 1 : 0, (unsigned long)err);
     if (n > 0) Wrp81LogMessage(line);
+    SetLastError(err);
+    return ret;
+}
+
+// Observability only: logs the caller RVA plus the observed band for every
+// GetWindowBand call. Calls the real API unchanged and returns its result.
+// This witnesses the taskband shellhook band gate (explorer.exe+0x1890) and the
+// initial EnumWindows population path (explorer.exe+0x35190) without altering
+// any argument, return value, or call path.
+static BOOL WINAPI Hooked_GetWindowBand(HWND hwnd, PDWORD band) {
+    void* const callerRaw = __builtin_return_address(0);
+    DWORD localBand = 0xFFFFFFFFul;
+    PDWORD out = band != nullptr ? band : &localBand;
+    SetLastError(0);
+    const BOOL ret = g_realGetWindowBand ? g_realGetWindowBand(hwnd, out) : FALSE;
+    const DWORD err = GetLastError();
+    char moduleName[96] = {};
+    unsigned long long moduleBase = 0;
+    const unsigned long long callerAddr =
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(callerRaw));
+    Wrp81ResolveAddressModule(callerAddr, moduleName,
+        static_cast<unsigned>(sizeof(moduleName)), &moduleBase);
+    const unsigned long long callerRva =
+        moduleBase != 0 && callerAddr >= moduleBase ? callerAddr - moduleBase : 0;
+    char line[256] = {};
+    if (Wrp81FormatWindowBandLine(callerRva,
+            moduleName[0] != '\0' ? moduleName : "?",
+            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hwnd)),
+            ret ? 1 : 0, ret ? static_cast<long long>(*out) : -1LL,
+            line, static_cast<unsigned>(sizeof(line))) > 0) {
+        std::strcat(line, "\r\n");
+        Wrp81LogMessage(line);
+    }
     SetLastError(err);
     return ret;
 }
@@ -6274,6 +7180,11 @@ extern "C" BOOL InstallWrp81Hooks() {
         Wrp81LogMessage("iat: SHCoCreateInstance slot not found\r\n");
     }
 
+    // Read-only H1 probe: desktop context slot + shell32 ordinals 200/254/54.
+    // Log-and-forward only; installed after the COM shims so the ordinals are
+    // already bound to their real shell32 targets.
+    Wrp81InstallOrdinalProbes(host);
+
     // Diagnostic log-and-forward hooks for the shell-creation guards. They
     // record exactly which conditions explorer evaluates on the primary path
     // without changing any argument or return value.
@@ -6397,6 +7308,13 @@ extern "C" BOOL InstallWrp81Hooks() {
         std::memcpy(&g_realSetShellWindow, &realSetShellWindow, sizeof(g_realSetShellWindow));
     }
     logIatStatus("SetShellWindow", guardSetShellWindow);
+    void* realGetWindowBand = nullptr;
+    const BOOL guardGetWindowBand = PatchImport(host, "user32.dll", "GetWindowBand",
+        0, false, reinterpret_cast<void*>(&Hooked_GetWindowBand), &realGetWindowBand);
+    if (guardGetWindowBand) {
+        std::memcpy(&g_realGetWindowBand, &realGetWindowBand, sizeof(g_realGetWindowBand));
+    }
+    logIatStatus("GetWindowBand", guardGetWindowBand);
     void* realCwmfEx = nullptr;
     const BOOL guardCwmfEx = PatchImport(host, "user32.dll", "ChangeWindowMessageFilterEx",
         0, false, reinterpret_cast<void*>(&Hooked_ChangeWindowMessageFilterEx), &realCwmfEx);
@@ -6513,6 +7431,11 @@ extern "C" BOOL InstallWrp81Hooks() {
     PatchDispatchCallbacks(host);
     PatchDestroyMessageProbe(host);
     PatchVtableEntryProbe(host);
+    PatchTaskbandProbes(host);
+    PatchTaskbandAddPathProbes(host);
+    PatchTrayImmersiveSinkBypass(host);
+    PatchTaskbandGateByteCheck(host);
+    PatchTaskbandDispatcherValidation(host);
 
     // Diagnostic-only: observe win32k destroy requests made through USER32.
     HMODULE user32Module = GetModuleHandleW(L"user32.dll");
