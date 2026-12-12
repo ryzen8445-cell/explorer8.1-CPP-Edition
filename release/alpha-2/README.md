@@ -14,22 +14,27 @@ compiler.
 
 ## Run
 
-1. Copy this folder to the host.
-2. Create an empty folder for output.
-3. Use a `.wsb` that maps this folder to `C:\wrp81_test` (writable), the output folder to
-   `C:\wrp81_out` (writable), and runs:
+1. Copy this folder anywhere on the host (e.g. `C:\wrp81\alpha-2`).
+2. From that folder, generate the sandbox config. Every host path is resolved from the
+   script's own location, so nothing here depends on where it was extracted:
 
+   ```powershell
+   cd <this folder>
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\run_wrp81_sandbox.ps1 -GenerateWsb
    ```
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\wrp81_test\run_wrp81_sandbox.ps1
-   ```
 
-   A ready template is `sandbox\wrp81_sandbox.wsb` in the repository; edit its two
-   `<HostFolder>` paths.
-4. Read `C:\wrp81_out\sandbox_summary.txt` and `C:\wrp81_out\wrp81.log` on the host.
+   `WSB_WRITTEN=...\wrp81_sandbox.generated.wsb` is printed; it maps this folder to
+   `C:\wrp81_test` (read-write) and `.\out` to `C:\wrp81_out` (read-write). Windows Sandbox
+   requires absolute `<HostFolder>` paths (environment variables work only on Windows 11
+   23H2+), so the `.wsb` is generated rather than shipped.
 
-Optional: map `sandbox\taskprobe_script\` to `C:\wrp81_taskprobe` (read-only) to get the
-`TASKPROBE` live-window poller. Without it the run still completes and records
-`TASKPROBE_MISSING=1`.
+3. Double-click the generated `.wsb`, or re-run step 2 with `-GenerateWsb -Launch`.
+4. Read `out\sandbox_summary.txt` and `out\wrp81.log` on the host.
+
+Optional: add `-TaskProbeDir C:\path\to\sandbox\taskprobe_script` (from a source clone) to map
+the `TASKPROBE` live-window poller read-only to `C:\wrp81_taskprobe`. Without it the run still
+completes and records `TASKPROBE_MISSING=1`. `-ShowPaths` prints the resolved paths and exits
+without writing anything; `-TestDir`, `-OutDir` and `-WsbPath` override the defaults.
 
 ## Expected result (alpha-2)
 

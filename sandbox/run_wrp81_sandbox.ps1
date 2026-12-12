@@ -1,12 +1,145 @@
 #requires -Version 5.1
+[CmdletBinding()]
+param(
+    # Payload directory (explorer.exe, wrp81.dll, settingsyncpolicy.dll, wrp81.log).
+    # Defaults to .\payload if this script sits beside one, otherwise to this script's folder.
+    [string]$TestDir,
+    # Directory for sandbox_summary.txt, wrp81.log copy, desktop_capture.bmp and dumps.
+    [string]$OutDir,
+    # Where -GenerateWsb writes the .wsb file.
+    [string]$WsbPath,
+    # Optional read-only taskprobe_script folder to map to C:\wrp81_taskprobe.
+    [string]$TaskProbeDir,
+    # Host-side mode: write a .wsb whose host folders are absolute paths resolved from
+    # this script's own directory, then exit. Relative .wsb paths are not supported by
+    # Windows Sandbox, so the file must be generated where the bundle actually lives.
+    [switch]$GenerateWsb,
+    # With -GenerateWsb: start the generated .wsb immediately.
+    [switch]$Launch,
+    # Print resolved paths and exit without creating or writing anything.
+    [switch]$ShowPaths
+)
+
 $ErrorActionPreference = 'Continue'
 
-$testDir = 'C:\wrp81_test'
-$outDir  = 'C:\wrp81_out'
-$exe     = Join-Path $testDir 'explorer.exe'
-$log     = Join-Path $testDir 'wrp81.log'
-$summary = Join-Path $outDir 'sandbox_summary.txt'
-$capture = Join-Path $outDir 'desktop_capture.bmp'
+# Nothing below depends on the author's profile or a fixed drive. In-guest this
+# resolves to C:\wrp81_test because that is where the script is mapped.
+$scriptRoot = if ($PSScriptRoot) {
+    $PSScriptRoot
+} elseif ($PSCommandPath) {
+    Split-Path -Parent $PSCommandPath
+} else {
+    (Get-Location).Path
+}
+
+if (-not $TestDir) {
+    $payloadCandidate = Join-Path $scriptRoot 'payload'
+    if (Test-Path -LiteralPath (Join-Path $payloadCandidate 'explorer.exe')) {
+        $TestDir = $payloadCandidate
+    } else {
+        $TestDir = $scriptRoot
+    }
+}
+if (-not $OutDir)  { $OutDir  = Join-Path $scriptRoot 'out' }
+if (-not $WsbPath) { $WsbPath = Join-Path $scriptRoot 'wrp81_sandbox.generated.wsb' }
+
+$TestDir = [System.IO.Path]::GetFullPath($TestDir)
+$OutDir  = [System.IO.Path]::GetFullPath($OutDir)
+$WsbPath = [System.IO.Path]::GetFullPath($WsbPath)
+
+if ($ShowPaths) {
+    Write-Output ('SCRIPT_ROOT=' + $scriptRoot)
+    Write-Output ('TEST_DIR=' + $TestDir)
+    Write-Output ('OUT_DIR=' + $OutDir)
+    Write-Output ('WSB_PATH=' + $WsbPath)
+    Write-Output ('GENERATE_WSB=' + [int]$GenerateWsb.IsPresent)
+    exit 0
+}
+
+function ConvertTo-WsbXmlText([string]$Value) {
+    return $Value.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace('"', '&quot;')
+}
+
+if ($GenerateWsb) {
+    $exePath = Join-Path $TestDir 'explorer.exe'
+    if (-not (Test-Path -LiteralPath $TestDir)) {
+        Write-Output ('MISSING_PATH=' + $TestDir)
+        exit 3
+    }
+    if (-not (Test-Path -LiteralPath $exePath)) {
+        Write-Output ('MISSING_EXE=' + $exePath)
+        exit 4
+    }
+    if (-not (Test-Path -LiteralPath $OutDir)) {
+        New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+    }
+
+    $mapped = New-Object System.Collections.Generic.List[string]
+    $mapped.Add(@"
+    <MappedFolder>
+      <HostFolder>$(ConvertTo-WsbXmlText $TestDir)</HostFolder>
+      <SandboxFolder>C:\wrp81_test</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>$(ConvertTo-WsbXmlText $OutDir)</HostFolder>
+      <SandboxFolder>C:\wrp81_out</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+"@)
+    if ($TaskProbeDir) {
+        $TaskProbeDir = [System.IO.Path]::GetFullPath($TaskProbeDir)
+        if (-not (Test-Path -LiteralPath $TaskProbeDir)) {
+            Write-Output ('MISSING_TASKPROBE=' + $TaskProbeDir)
+            exit 5
+        }
+        $mapped.Add(@"
+    <MappedFolder>
+      <HostFolder>$(ConvertTo-WsbXmlText $TaskProbeDir)</HostFolder>
+      <SandboxFolder>C:\wrp81_taskprobe</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+"@)
+    }
+
+    $wsb = @"
+<Configuration>
+  <MappedFolders>
+$($mapped -join "`r`n")
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\wrp81_test\run_wrp81_sandbox.ps1 -TestDir C:\wrp81_test -OutDir C:\wrp81_out</Command>
+  </LogonCommand>
+</Configuration>
+"@
+
+    [System.IO.File]::WriteAllText($WsbPath, $wsb, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Output ('WSB_WRITTEN=' + $WsbPath)
+    Write-Output ('WSB_PAYLOAD=' + $TestDir)
+    Write-Output ('WSB_OUTPUT=' + $OutDir)
+    Write-Output ('WSB_TASKPROBE=' + $(if ($TaskProbeDir) { $TaskProbeDir } else { '(not mapped)' }))
+    if ($Launch) {
+        Start-Process -FilePath $WsbPath
+        Write-Output 'WSB_LAUNCHED=1'
+    } else {
+        Write-Output 'NEXT: double-click the .wsb, or re-run with -GenerateWsb -Launch'
+    }
+    exit 0
+}
+
+if (-not (Test-Path -LiteralPath $OutDir)) {
+    New-Item -ItemType Directory -Path $OutDir -Force -ErrorAction SilentlyContinue | Out-Null
+}
+if (-not (Test-Path -LiteralPath $OutDir)) {
+    Write-Output ('MISSING_OUTDIR=' + $OutDir)
+    Write-Output 'RUN_ABORTED=1'
+    exit 3
+}
+
+$exe     = Join-Path $TestDir 'explorer.exe'
+$log     = Join-Path $TestDir 'wrp81.log'
+$summary = Join-Path $OutDir 'sandbox_summary.txt'
+$capture = Join-Path $OutDir 'desktop_capture.bmp'
 
 function Write-Line([string]$Text) {
     Add-Content -LiteralPath $summary -Value $Text -Encoding UTF8
@@ -20,7 +153,10 @@ Set-Content -LiteralPath $summary -Encoding UTF8 -Value @(
     ('COMPUTER=' + $env:COMPUTERNAME),
     ('OS_BUILD=' + [Environment]::OSVersion.Version.ToString()),
     ('OS_DISPLAY=' + ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).DisplayVersion)),
-    ('OS_CURRENTBUILD=' + ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuild))
+    ('OS_CURRENTBUILD=' + ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuild)),
+    ('TEST_DIR=' + $TestDir),
+    ('OUT_DIR=' + $OutDir),
+    ('SCRIPT_ROOT=' + $scriptRoot)
 )
 
 if ($env:USERNAME -ne 'WDAGUtilityAccount') {
@@ -29,12 +165,10 @@ if ($env:USERNAME -ne 'WDAGUtilityAccount') {
     exit 2
 }
 
-foreach ($p in @($testDir, $outDir)) {
-    if (-not (Test-Path -LiteralPath $p)) {
-        Write-Line ('MISSING_PATH=' + $p)
-        Write-Line 'RUN_ABORTED=1'
-        exit 3
-    }
+if (-not (Test-Path -LiteralPath $TestDir)) {
+    Write-Line ('MISSING_PATH=' + $TestDir)
+    Write-Line 'RUN_ABORTED=1'
+    exit 3
 }
 if (-not (Test-Path -LiteralPath $exe)) {
     Write-Line 'MISSING_EXE=1'
@@ -493,10 +627,10 @@ Write-Line ('SANDBOX_EXPLORER_AFTER=' + ($after -join ','))
 try {
     $werKey = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe'
     New-Item -Path $werKey -Force | Out-Null
-    Set-ItemProperty -LiteralPath $werKey -Name 'DumpFolder' -Value 'C:\wrp81_out' -Type ExpandString
+    Set-ItemProperty -LiteralPath $werKey -Name 'DumpFolder' -Value $OutDir -Type ExpandString
     Set-ItemProperty -LiteralPath $werKey -Name 'DumpType' -Value 2 -Type DWord
     Set-ItemProperty -LiteralPath $werKey -Name 'DumpCount' -Value 20 -Type DWord
-    Write-Line 'WER_LOCALDUMPS=enabled type=full(2) folder=C:\wrp81_out count=20'
+    Write-Line ('WER_LOCALDUMPS=enabled type=full(2) folder=' + $OutDir + ' count=20')
 } catch {
     Write-Line ('WER_LOCALDUMPS_ERROR=' + $_.Exception.Message)
 }

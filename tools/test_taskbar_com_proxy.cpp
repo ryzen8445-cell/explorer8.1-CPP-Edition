@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace {
 
@@ -20,10 +21,48 @@ const CLSID kExplorerLauncherClsid = {0x1F849CCE, 0x2546, 0x4B9F,
 const GUID kExplorerLauncherIid81 = {0x5AC8C8F7, 0x1CC7, 0x46CB,
     {0x8D, 0x7D, 0x3C, 0xF1, 0x4B, 0x64, 0x86, 0x8C}};
 
-const wchar_t kDllPath[] =
-    L"C:\\Users\\Ryzen\\Desktop\\WIN81SHELL CPP EDITION\\wrp81.dll";
-const wchar_t kLogPath[] =
-    L"C:\\Users\\Ryzen\\Desktop\\WIN81SHELL CPP EDITION\\wrp81.log";
+// The test lives in tools\ beside the repository root. Resolve wrp81.dll from the
+// directory holding this executable, then from its parent, so the tool works from any
+// checkout location instead of a hardcoded absolute path.
+std::wstring ExeDirectory() {
+    wchar_t buffer[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return std::wstring();
+    }
+    std::wstring path(buffer, length);
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+}
+
+std::wstring ResolveBesideExe(const wchar_t* name) {
+    const std::wstring directory = ExeDirectory();
+    if (directory.empty()) {
+        return std::wstring(name);
+    }
+    const std::wstring local = directory + L"\\" + name;
+    if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return local;
+    }
+    const size_t slash = directory.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+        const std::wstring parent = directory.substr(0, slash) + L"\\" + name;
+        if (GetFileAttributesW(parent.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            return parent;
+        }
+    }
+    return std::wstring(name);
+}
+
+// The log always sits beside the DLL that is actually loaded.
+std::wstring ResolveLogPath() {
+    const std::wstring dll = ResolveBesideExe(L"wrp81.dll");
+    const size_t slash = dll.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return std::wstring(L"wrp81.log");
+    }
+    return dll.substr(0, slash) + L"\\wrp81.log";
+}
 
 int g_failures = 0;
 
@@ -37,7 +76,8 @@ void Check(bool condition, const char* name, HRESULT hr = S_OK) {
 }
 
 DWORD LogSize() {
-    HANDLE file = CreateFileW(kLogPath, GENERIC_READ,
+    const std::wstring logPath = ResolveLogPath();
+    HANDLE file = CreateFileW(logPath.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -49,7 +89,8 @@ DWORD LogSize() {
 }
 
 int CountSince(DWORD offset, const char* needle) {
-    HANDLE file = CreateFileW(kLogPath, GENERIC_READ,
+    const std::wstring logPath = ResolveLogPath();
+    HANDLE file = CreateFileW(logPath.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -90,7 +131,8 @@ int main() {
     HRESULT hr = CoInitialize(nullptr);
     Check(SUCCEEDED(hr), "coinit", hr);
 
-    HMODULE dll = LoadLibraryW(kDllPath);
+    const std::wstring dllPath = ResolveBesideExe(L"wrp81.dll");
+    HMODULE dll = LoadLibraryW(dllPath.c_str());
     Check(dll != nullptr, "load-dll", HRESULT_FROM_WIN32(GetLastError()));
     if (dll == nullptr) {
         std::printf("RESULT failures=%d\n", g_failures);

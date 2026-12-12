@@ -113,13 +113,15 @@ docs/superpowers/plans/ledger-wrp81.md   chronological engineering ledger
 
 ### 4.1 Build from source
 
-Requirements: Windows x64, `C:\Users\Ryzen\Desktop\w64devkit` (GCC 16.2.0 + GNU Make 4.4.1),
-and a Windows 8.1 x64 `explorer.exe` (`6.3.9600.17415`) placed in the repository root.
+Requirements: Windows x64, a `w64devkit` install (GCC 16.2.0 + GNU Make 4.4.1; `AGENTS.md`
+pins the reference toolchain to `C:\Users\Ryzen\Desktop\w64devkit` — substitute your own path
+on other machines), and a Windows 8.1 x64 `explorer.exe` (`6.3.9600.17415`) placed in the
+repository root.
 
 ```cmd
 cd /d "C:\path\to\explorer8.1-CPP-Edition"
-C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe SHELL=cmd.exe all
-C:\Users\Ryzen\Desktop\w64devkit\bin\make.exe SHELL=cmd.exe dist sandbox-payload
+C:\path\to\w64devkit\bin\make.exe SHELL=cmd.exe all
+C:\path\to\w64devkit\bin\make.exe SHELL=cmd.exe dist sandbox-payload
 ```
 
 `make all` builds `wrp81.dll` and `settingsyncpolicy.dll`; `dist` builds
@@ -135,43 +137,37 @@ The only warnings emitted by a clean build are two pre-existing
 Do **not** run this on your daily-driver desktop. Use Windows Sandbox, Hyper-V, or a virtual
 machine you can throw away, with a snapshot taken first.
 
-1. Copy the runnable bundle (`release\alpha-2\`) to a folder on the host.
-2. Create an empty writable output folder on the host.
-3. Save this as `wrp81_sandbox.wsb`, replacing the two host paths with yours:
+1. Copy the runnable bundle (`release\alpha-2\`) to any folder on the host.
+2. Generate the sandbox config from that folder. All paths are resolved from the script's own
+   location, so this works wherever you extracted the bundle:
 
-```xml
-<Configuration>
-  <MappedFolders>
-    <MappedFolder>
-      <HostFolder>C:\path\to\release\alpha-2</HostFolder>
-      <SandboxFolder>C:\wrp81_test</SandboxFolder>
-      <ReadOnly>false</ReadOnly>
-    </MappedFolder>
-    <MappedFolder>
-      <HostFolder>C:\path\to\wrp81-out</HostFolder>
-      <SandboxFolder>C:\wrp81_out</SandboxFolder>
-      <ReadOnly>false</ReadOnly>
-    </MappedFolder>
-    <MappedFolder>
-      <HostFolder>C:\path\to\sandbox\taskprobe_script</HostFolder>
-      <SandboxFolder>C:\wrp81_taskprobe</SandboxFolder>
-      <ReadOnly>true</ReadOnly>
-    </MappedFolder>
-  </MappedFolders>
-  <LogonCommand>
-    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\wrp81_test\run_wrp81_sandbox.ps1</Command>
-  </LogonCommand>
-</Configuration>
+```powershell
+cd <bundle>
+powershell -NoProfile -ExecutionPolicy Bypass -File .\run_wrp81_sandbox.ps1 -GenerateWsb
 ```
 
-4. Double-click the `.wsb`. The script stops the stock shell, launches the patched 8.1
-   `explorer.exe`, starts Notepad as a test window, polls the task list, and writes
-   `sandbox_summary.txt` plus `wrp81.log` into `C:\wrp81_out`.
-5. Read `wrp81_out\sandbox_summary.txt`; `RUN_COMPLETE=1`, `WER_FILE_COUNT=0`,
+   This writes `wrp81_sandbox.generated.wsb` beside the script, mapping the bundle to
+   `C:\wrp81_test` (read-write) and `<bundle>\out` to `C:\wrp81_out` (read-write). Windows
+   Sandbox does not accept relative `<HostFolder>` paths (environment variables only work from
+   Windows 11 23H2), so the `.wsb` must be generated on the machine that will run it.
+
+3. Double-click the generated `.wsb` (or add `-Launch` to step 2). The script stops the stock
+   shell, launches the patched 8.1 `explorer.exe`, starts Notepad as a test window, polls the
+   task list, and writes `sandbox_summary.txt` plus `wrp81.log` into `<bundle>\out\`.
+4. Read `out\sandbox_summary.txt`; `RUN_COMPLETE=1`, `WER_FILE_COUNT=0`,
    `TASKPROBE_WATCH_HUNG=0` are the healthy markers.
 
-The third mapped folder only feeds the optional `TASKPROBE` poller; if it is absent the run
-still completes and records `TASKPROBE_MISSING=1`.
+Optional: add `-TaskProbeDir C:\path\to\sandbox\taskprobe_script` to map the `TASKPROBE`
+poller read-only to `C:\wrp81_taskprobe`; without it the run still completes and records
+`TASKPROBE_MISSING=1`. Other parameters: `-TestDir`, `-OutDir`, `-WsbPath`, `-ShowPaths`
+(prints the resolved paths and exits without writing anything).
+
+From a source tree, build the payload first (`make sandbox-payload`), then run the same script
+from `sandbox\`, overriding the output folder to keep the historical location:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\sandbox\run_wrp81_sandbox.ps1 -GenerateWsb -OutDir .\sandbox\output
+```
 
 ### 4.3 What you should expect to see
 
