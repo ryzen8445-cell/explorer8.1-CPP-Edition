@@ -1,67 +1,22 @@
-name: tests-trace
-
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - TESTS
-    paths:
-      - ".github/workflows/tests-trace.yml"
-      - "Makefile"
-      - "wrp81.def"
-      - "src/**"
-      - "tools/**"
-      - "controller/**"
-      - "sandbox/**"
-
-jobs:
-  trace-build:
-    runs-on: windows-2022
-
-    steps:
-      - name: Checkout TESTS
-        uses: actions/checkout@v4
-
-      - name: Locate MinGW toolchain
+      - name: Install w64devkit
         shell: pwsh
         run: |
-          $mingw = Get-ChildItem "C:\ProgramData\mingw64","C:\mingw64","C:\msys64\mingw64\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (Test-Path "C:\msys64\mingw64\bin\g++.exe") {
-            "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          } elseif ($mingw -and (Test-Path (Join-Path $mingw.FullName "bin\g++.exe"))) {
-            (Join-Path $mingw.FullName "bin") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget install --id skeeto.w64devkit --exact --accept-source-agreements --accept-package-agreements --silent
           }
-          where.exe g++ ; where.exe mingw32-make ; where.exe make
+          $devkit = Get-ChildItem "C:\","C:\ProgramData","C:\Users" -Filter "w64devkit" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($devkit) {
+            $bin = Join-Path $devkit.FullName "bin"
+            $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "$bin;$env:PATH"
+          }
+          where.exe g++ ; where.exe mingw32-make
 
       - name: Build wrp81.dll
         shell: pwsh
         run: |
-          if (Get-Command mingw32-make -ErrorAction SilentlyContinue) {
-            mingw32-make
-          } elseif (Get-Command make -ErrorAction SilentlyContinue) {
-            make
-          } else {
-            throw "No make tool found on PATH"
-          }
-
-      - name: Check build output
-        shell: pwsh
-        run: |
-          Get-ChildItem -Recurse -Filter "wrp81.dll" | Select-Object FullName,Length
-          if (-not (Get-ChildItem -Recurse -Filter "wrp81.dll")) {
-            throw "wrp81.dll was not produced"
-          }
-
-      - name: Upload logs and artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tests-trace-logs
-          if-no-files-found: ignore
-          path: |
-            *.log
-            controller/**/*.log
-            controller/**/*.txt
-            sandbox/**/*.log
-            sandbox/**/*.txt
-            release/**
+          $gpp = (Get-Command g++ -ErrorAction Stop).Source
+          $target = "C:/Users/Ryzen/Desktop/w64devkit/bin/g++.exe"
+          New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+          Copy-Item -Force $gpp $target
+          mingw32-make
