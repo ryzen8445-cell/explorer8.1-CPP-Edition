@@ -1,4 +1,28 @@
-      name: Install w64devkit
+name: tests-trace
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - TESTS
+    paths:
+      - ".github/workflows/tests-trace.yml"
+      - "Makefile"
+      - "wrp81.def"
+      - "src/**"
+      - "tools/**"
+      - "controller/**"
+      - "sandbox/**"
+
+jobs:
+  trace-build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout TESTS
+        uses: actions/checkout@v4
+
+      - name: Install w64devkit
         shell: pwsh
         run: |
           if (Get-Command winget -ErrorAction SilentlyContinue) {
@@ -20,3 +44,17 @@
           New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
           Copy-Item -Force $gpp $target
           mingw32-make
+
+      - name: Upload logs and artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-trace-logs
+          if-no-files-found: ignore
+          path: |
+            *.log
+            controller/**/*.log
+            controller/**/*.txt
+            sandbox/**/*.log
+            sandbox/**/*.txt
+            release/**
