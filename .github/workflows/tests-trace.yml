@@ -20,34 +20,60 @@ jobs:
 
     steps:
       - name: Checkout TESTS
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Install w64devkit
+      - name: Install full w64devkit
         shell: pwsh
         run: |
-          if (Get-Command winget -ErrorAction SilentlyContinue) {
-            winget install --id skeeto.w64devkit --exact --accept-source-agreements --accept-package-agreements --silent
+          $devkitRoot = "C:/Users/Ryzen/Desktop/w64devkit"
+          $zipPath = "$env:RUNNER_TEMP/w64devkit.zip"
+          $extractDir = "$env:RUNNER_TEMP/w64devkit_extract"
+
+          # Fetch latest skeeto/w64devkit release zip
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/skeeto/w64devkit/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -like "w64devkit-*.zip" } | Select-Object -First 1
+          if (-not $asset) {
+            throw "Could not find w64devkit zip asset on latest release"
           }
-          $devkit = Get-ChildItem "C:\","C:\ProgramData","C:\Users" -Filter "w64devkit" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($devkit) {
-            $bin = Join-Path $devkit.FullName "bin"
-            $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            $env:PATH = "$bin;$env:PATH"
-          }
-          where.exe g++ ; where.exe mingw32-make
+
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $inner = Get-ChildItem -Path $extractDir -Directory | Select-Object -First 1
+          $sourceDir = if ($inner) { $inner.FullName } else { $extractDir }
+
+          New-Item -ItemType Directory -Force -Path (Split-Path $devkitRoot) | Out-Null
+          if (Test-Path $devkitRoot) { Remove-Item -Recurse -Force $devkitRoot }
+          Copy-Item -Path $sourceDir -Destination $devkitRoot -Recurse -Force
+
+          $binDir = Join-Path $devkitRoot "bin"
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$binDir;$env:PATH"
+
+          & (Join-Path $binDir "g++.exe") --version
+          where.exe mingw32-make
 
       - name: Build wrp81.dll
         shell: pwsh
         run: |
-          $gpp = (Get-Command g++ -ErrorAction Stop).Source
-          $target = "C:/Users/Ryzen/Desktop/w64devkit/bin/g++.exe"
-          New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
-          Copy-Item -Force $gpp $target
-          mingw32-make
+          $make = "C:/Users/Ryzen/Desktop/w64devkit/bin/mingw32-make.exe"
+          if (-not (Test-Path $make)) {
+            $make = (Get-Command mingw32-make -ErrorAction Stop).Source
+          }
+          & $make
+
+      - name: Check build output
+        shell: pwsh
+        run: |
+          $dlls = Get-ChildItem -Recurse -Filter "wrp81.dll"
+          $dlls | Select-Object FullName, Length
+          if (-not $dlls) {
+            throw "wrp81.dll was not produced"
+          }
 
       - name: Upload logs and artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: tests-trace-logs
           if-no-files-found: ignore
