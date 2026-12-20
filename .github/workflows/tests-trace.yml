@@ -22,7 +22,7 @@ jobs:
       - name: Checkout TESTS
         uses: actions/checkout@v6
 
-            - name: Install full w64devkit
+      - name: Install full w64devkit
         shell: pwsh
         run: |
           $devkitRoot = "C:/Users/Ryzen/Desktop/w64devkit"
