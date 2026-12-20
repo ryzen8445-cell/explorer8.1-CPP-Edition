@@ -1,4 +1,4 @@
-      - name: Install w64devkit
+      name: Install w64devkit
         shell: pwsh
         run: |
           if (Get-Command winget -ErrorAction SilentlyContinue) {
