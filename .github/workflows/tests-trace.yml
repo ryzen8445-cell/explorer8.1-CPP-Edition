@@ -22,22 +22,30 @@ jobs:
       - name: Checkout TESTS
         uses: actions/checkout@v6
 
-      - name: Install full w64devkit
+            - name: Install full w64devkit
         shell: pwsh
         run: |
           $devkitRoot = "C:/Users/Ryzen/Desktop/w64devkit"
-          $zipPath = "$env:RUNNER_TEMP/w64devkit.zip"
           $extractDir = "$env:RUNNER_TEMP/w64devkit_extract"
 
-          # Fetch latest skeeto/w64devkit release zip
           $release = Invoke-RestMethod -Uri "https://api.github.com/repos/skeeto/w64devkit/releases/latest"
-          $asset = $release.assets | Where-Object { $_.name -like "w64devkit-*.zip" } | Select-Object -First 1
+          $asset = $release.assets | Where-Object { $_.name -like "w64devkit-x64-*.7z.exe" } | Select-Object -First 1
           if (-not $asset) {
-            throw "Could not find w64devkit zip asset on latest release"
+            throw "Could not find w64devkit-x64 7z.exe asset on latest release"
           }
 
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $archivePath = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath
+
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+
+          $sevenZip = Get-Command 7z, 7zr -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sevenZip) {
+            & $sevenZip.Source x $archivePath "-o$extractDir" -y | Out-Null
+          } else {
+            & $archivePath "-o$extractDir" -y | Out-Null
+          }
 
           $inner = Get-ChildItem -Path $extractDir -Directory | Select-Object -First 1
           $sourceDir = if ($inner) { $inner.FullName } else { $extractDir }
