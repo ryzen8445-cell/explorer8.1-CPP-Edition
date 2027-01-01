@@ -123,7 +123,7 @@ public:
 
         hwnd_ = CreateWindowExW(
             0, kWindowClass,
-            L"Explorer8.1 Controller Alpha 3 - Experimental Shell Alpha 2 "
+            L"Explorer8.1 Controller Alpha 4 - Experimental Shell Alpha 4 "
             L"(Non-Final)", style,
             x < 0 ? 0 : x, y < 0 ? 0 : y, width, height, nullptr, nullptr,
             instance, this);
@@ -299,8 +299,8 @@ private:
 
         banner_ = CreateWindowExW(
             0, L"STATIC",
-            L"EXPERIMENTAL \u2014 Explorer8.1 Alpha 2 shell (non-final), "
-            L"controller Alpha 3. Per-session shell only.\r\nNever modifies "
+            L"EXPERIMENTAL \u2014 Explorer8.1 Alpha 4 shell (non-final), "
+            L"controller Alpha 4. Per-session shell only.\r\nNever modifies "
             L"%WINDIR%, HKLM, or Winlogon\\Shell. Keep this window open while "
             L"active; Restore Native Explorer is always one click away.",
             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 16, 12, 888, 52,
@@ -543,20 +543,19 @@ private:
             return;
         }
         const std::wstring warning =
-            L"Experimental Windows 8.1 Explorer (Alpha 2, non-final)\r\n\r\n"
+            L"Experimental Windows 8.1 Explorer (Alpha 4, non-final)\r\n\r\n"
             L"This controller changes the Explorer shell only for your current "
             L"signed-in session. It never modifies %WINDIR%, HKLM, or "
             L"Winlogon\\Shell.\r\n\r\n"
-            L"This build is experimental and non-final: known alpha-2 "
-            L"behavior leaves the taskbar/tray without normal buttons and the "
-            L"desktop without icons. You may lose normal desktop controls "
-            L"until recovery completes.\r\n\r\n"
+            L"This build is experimental and non-final: taskbar/tray items or "
+            L"desktop icons may be incomplete, and the shell may crash. You "
+            L"may lose normal desktop controls until recovery completes.\r\n\r\n"
             L"Recovery is one click: Restore Native Explorer. Keep this "
             L"controller open while experimental Explorer is active.\r\n\r\n"
             L"Use the experimental Windows 8.1 Explorer for this session?";
         const int answer = MessageBoxW(
             hwnd_, warning.c_str(),
-            L"Confirm Experimental Explorer 8.1 (Alpha 2, Non-Final)",
+            L"Confirm Experimental Explorer 8.1 (Alpha 4, Non-Final)",
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
         if (answer != IDYES) {
             logger_.info(L"Experimental Explorer switch cancelled by user");
@@ -747,7 +746,7 @@ private:
                              L"reported success without a shell PID");
             }
             result.message =
-                L"Experimental Explorer 8.1 active (Alpha 2, non-final). Keep "
+                L"Experimental Explorer 8.1 active (Alpha 4, non-final). Keep "
                 L"this controller open; Restore Native Explorer is available.";
             logger_.info(L"Use experimental Explorer: switch succeeded");
             return;
@@ -828,7 +827,7 @@ private:
         if (experimentalActive_) {
             const int answer = MessageBoxW(
                 hwnd_,
-                L"Experimental Explorer 8.1 (Alpha 2, non-final) is active.\r\n"
+                L"Experimental Explorer 8.1 (Alpha 4, non-final) is active.\r\n"
                 L"\r\nClosing this controller removes one-click recovery for "
                 L"this session. Keep it open unless you have another way to "
                 L"restore native Explorer.\r\n\r\nClose anyway?",
@@ -932,7 +931,7 @@ void showUsage(const wchar_t* error)
             L"  cache             = %LocalAppData%\\Explorer8.1\\cache\r\n"
             L"  log               = %LocalAppData%\\Explorer8.1\\controller.log\r\n"
             L"  experimental-name = explorer.exe";
-    MessageBoxW(nullptr, text.c_str(), L"Explorer8.1 Controller Alpha 3",
+    MessageBoxW(nullptr, text.c_str(), L"Explorer8.1 Controller Alpha 4",
                 MB_OK | (error != nullptr ? MB_ICONERROR : MB_ICONINFORMATION));
 }
 

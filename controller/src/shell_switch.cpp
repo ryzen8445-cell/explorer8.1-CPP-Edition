@@ -702,7 +702,7 @@ bool ShellSwitcher::switchToExperimental(uint32_t* launchedPid)
     if (isExperimental) {
         logger_.info(L"SwitchShell: experimental Explorer already owns the "
                      L"shell (PID " + std::to_wstring(current.pid) + L")");
-        setStatus(L"Experimental Explorer already active (Alpha 2, non-final)");
+        setStatus(L"Experimental Explorer already active (Alpha 4, non-final)");
         if (launchedPid != nullptr) {
             *launchedPid = current.pid;
         }
@@ -719,7 +719,7 @@ bool ShellSwitcher::switchToExperimental(uint32_t* launchedPid)
 
     uint32_t experimentalPid = 0;
     std::wstring error;
-    setStatus(L"Launching private experimental Explorer (Alpha 2)...");
+    setStatus(L"Launching private experimental Explorer (Alpha 4)...");
     if (!system_.launchProcess(experimentalExplorerPath_,
                                parentPath(experimentalExplorerPath_),
                                experimentalPid, error)) {
@@ -736,8 +736,8 @@ bool ShellSwitcher::switchToExperimental(uint32_t* launchedPid)
                                       kOwnershipWaitMs, error)) {
         logger_.info(L"SwitchShell complete: experimental Explorer PID " +
                      std::to_wstring(experimentalPid) +
-                     L" owns the shell (Alpha 2, non-final)");
-        setStatus(L"Experimental Explorer active (Alpha 2, non-final) - keep "
+                     L" owns the shell (Alpha 4, non-final)");
+        setStatus(L"Experimental Explorer active (Alpha 4, non-final) - keep "
                   L"controller open");
         if (launchedPid != nullptr) {
             *launchedPid = experimentalPid;
