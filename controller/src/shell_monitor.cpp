@@ -25,17 +25,6 @@ std::wstring hex32(uint32_t value)
     return std::wstring(buffer);
 }
 
-std::wstring describeOwner(ShellSystem& system)
-{
-    ShellProcessInfo owner;
-    std::wstring error;
-    if (system.resolveCurrentShell(owner, error)) {
-        return L"pid=" + std::to_wstring(owner.pid) + L" image='" +
-               owner.imagePath + L"'";
-    }
-    return L"unknown (" + error + L")";
-}
-
 } // namespace
 
 WinProcessWatcher::~WinProcessWatcher()
@@ -103,11 +92,13 @@ void WinProcessWatcher::close()
 }
 
 ShellMonitor::ShellMonitor(ShellSystem& system, ProcessWatcher& watcher,
-                           Logger& logger, StatusCallback status)
+                           Logger& logger, StatusCallback status,
+                           StateCallback state)
     : system_(system),
       watcher_(watcher),
       logger_(logger),
-      status_(std::move(status))
+      status_(std::move(status)),
+      state_(std::move(state))
 {
 }
 
@@ -117,7 +108,8 @@ ShellMonitor::~ShellMonitor()
 }
 
 bool ShellMonitor::start(uint32_t pid, std::wstring imagePath,
-                         uint32_t readinessDelayMs, std::wstring* error)
+                         uint32_t readinessDelayMs, std::wstring* error,
+                         std::wstring nativeExplorerPath)
 {
     stop();
     if (pid == 0) {
@@ -144,8 +136,10 @@ bool ShellMonitor::start(uint32_t pid, std::wstring imagePath,
                  L" image='" + imagePath + L"' readiness_delay_ms=" +
                  std::to_wstring(readinessDelayMs));
     try {
-        thread_ = std::thread([this, pid, imagePath, readinessDelayMs]() {
-            run(pid, imagePath, readinessDelayMs);
+        thread_ = std::thread([this, pid, imagePath = std::move(imagePath),
+                               readinessDelayMs,
+                               nativeExplorerPath = std::move(nativeExplorerPath)]() {
+            run(pid, imagePath, readinessDelayMs, nativeExplorerPath);
         });
     } catch (const std::exception& ex) {
         bool ok = false;
@@ -176,11 +170,13 @@ void ShellMonitor::stop()
 }
 
 void ShellMonitor::run(uint32_t pid, std::wstring imagePath,
-                       uint32_t readinessDelayMs)
+                       uint32_t readinessDelayMs,
+                       std::wstring nativeExplorerPath)
 {
     const ULONGLONG started = GetTickCount64();
     const ULONGLONG readinessAt = started + readinessDelayMs;
     bool readinessReported = false;
+    bool everReady = false;
 
     logger_.info(L"SHELL_MONITOR_WAIT pid=" + std::to_wstring(pid) +
                  L" image='" + imagePath + L"'");
@@ -196,16 +192,24 @@ void ShellMonitor::run(uint32_t pid, std::wstring imagePath,
         if (!readinessReported && GetTickCount64() >= readinessAt) {
             readinessReported = true;
             const ShellReadiness readiness = system_.probeReadiness();
+            for (const ShellTextInputWindowDiagnostic& diagnostic :
+                 readiness.textInputDiagnostics) {
+                logger_.info(L"SHELL_TEXTINPUT_WINDOW " +
+                             diagnostic.describe());
+            }
             const std::wstring detail = readiness.describe();
             if (readiness.ready()) {
+                everReady = true;
                 logger_.info(L"SHELL_READY pid=" + std::to_wstring(pid) +
                              L" " + detail);
+                setState(State::Ready, pid);
             } else {
                 const std::wstring message =
                     L"SHELL_PARTIAL_INIT pid=" + std::to_wstring(pid) + L" " +
                     detail + L" recovery=Restore Native Explorer";
                 logger_.warn(message);
                 setStatus(message);
+                setState(State::PartialInit, pid);
             }
         }
 
@@ -215,6 +219,7 @@ void ShellMonitor::run(uint32_t pid, std::wstring imagePath,
             logger_.error(L"SHELL_MONITOR_ERROR pid=" +
                           std::to_wstring(pid) + L": " + waitError);
             setStatus(L"SHELL_MONITOR_ERROR pid=" + std::to_wstring(pid));
+            setState(State::MonitorError, pid);
             break;
         }
         if (exited) {
@@ -232,13 +237,97 @@ void ShellMonitor::run(uint32_t pid, std::wstring imagePath,
             } else {
                 codeText = L"unknown (" + codeError + L")";
             }
-            const std::wstring message =
+
+            // Re-check GetShellWindow() through the ShellSystem seam. When no
+            // valid shell owner exists (the usual case after the experimental
+            // explorer crashed), auto-launch native Explorer so recovery does
+            // not depend on a manual Restore click that can become a no-op.
+            ShellProcessInfo owner;
+            std::wstring ownerError;
+            const bool ownerKnown =
+                system_.resolveCurrentShell(owner, ownerError);
+            std::wstring shellOwnerText;
+            if (ownerKnown) {
+                shellOwnerText = L"pid=" + std::to_wstring(owner.pid) +
+                                 L" image='" + owner.imagePath + L"'";
+            } else {
+                shellOwnerText = L"unknown (" + ownerError + L")";
+            }
+
+            const std::wstring childExitMessage =
                 L"SHELL_CHILD_EXIT pid=" + std::to_wstring(pid) +
                 L" exit_code=" + codeText + L" elapsed_ms=" +
                 std::to_wstring(GetTickCount64() - started) +
-                L" shell_owner=" + describeOwner(system_);
-            logger_.warn(message);
-            setStatus(message);
+                L" shell_owner=" + shellOwnerText;
+            logger_.warn(childExitMessage);
+
+            const std::wstring statePrefix =
+                everReady
+                    ? (L"SHELL_CRASHED pid=" + std::to_wstring(pid))
+                    : (L"SHELL_PARTIAL_INIT pid=" + std::to_wstring(pid) +
+                       L" exited_before_ready=1");
+            std::wstring recoveryText = L"manual_restore_required";
+            if (ownerKnown) {
+                recoveryText = L"not_required_owner_present";
+            } else if (!nativeExplorerPath.empty()) {
+                logger_.info(L"SHELL_RECOVERY_BEGIN pid=" +
+                             std::to_wstring(pid) +
+                             L" reason=shell_owner_unknown native='" +
+                             nativeExplorerPath + L"'");
+                uint32_t nativePid = 0;
+                std::wstring recoveryError;
+                if (!system_.fileExists(nativeExplorerPath)) {
+                    logger_.error(L"SHELL_RECOVERY_FAILED pid=" +
+                                  std::to_wstring(pid) +
+                                  L" reason=native_missing path='" +
+                                  nativeExplorerPath + L"'");
+                    recoveryText = L"failed_missing_native";
+                } else if (!system_.launchProcess(
+                               nativeExplorerPath,
+                               parentPath(nativeExplorerPath), nativePid,
+                               recoveryError)) {
+                    logger_.error(L"SHELL_RECOVERY_FAILED pid=" +
+                                  std::to_wstring(pid) +
+                                  L" reason=launch_failed: " +
+                                  recoveryError);
+                    recoveryText = L"failed_launch";
+                } else {
+                    logger_.info(L"SHELL_RECOVERY_LAUNCHED pid=" +
+                                 std::to_wstring(pid) +
+                                 L" native_pid=" +
+                                 std::to_wstring(nativePid));
+                    if (system_.waitForShellOwnership(
+                            nativePid, nativeExplorerPath,
+                            kRecoveryOwnershipWaitMs, recoveryError)) {
+                        logger_.info(L"SHELL_RECOVERY_OK native_pid=" +
+                                     std::to_wstring(nativePid) +
+                                     L" native='" + nativeExplorerPath +
+                                     L"'");
+                        recoveryText =
+                            L"auto_native_pid=" +
+                            std::to_wstring(nativePid);
+                    } else {
+                        logger_.error(L"SHELL_RECOVERY_FAILED pid=" +
+                                      std::to_wstring(pid) +
+                                      L" reason=ownership_timeout: " +
+                                      recoveryError);
+                        recoveryText =
+                            L"failed_ownership_pid=" +
+                            std::to_wstring(nativePid);
+                    }
+                }
+            }
+
+            const std::wstring finalStatus =
+                statePrefix + L" exit_code=" + codeText + L" elapsed_ms=" +
+                std::to_wstring(GetTickCount64() - started) +
+                L" shell_owner=" + shellOwnerText + L" recovery=" +
+                recoveryText;
+            logger_.warn(finalStatus);
+            setStatus(finalStatus);
+            setState(everReady ? State::CrashedAfterReady
+                               : State::ExitedBeforeReady,
+                     pid);
             break;
         }
     }
@@ -252,6 +341,13 @@ void ShellMonitor::setStatus(const std::wstring& status)
 {
     if (status_) {
         status_(status);
+    }
+}
+
+void ShellMonitor::setState(State state, uint32_t pid)
+{
+    if (state_) {
+        state_(state, pid);
     }
 }
 

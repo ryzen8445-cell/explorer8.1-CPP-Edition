@@ -87,7 +87,7 @@ int main() {
         "vtable +0x30 dummy does not claim success");
     int out = 0x7fffffff;
     Check(obj->Method07(1, 2, reinterpret_cast<ULONG_PTR>(&out)) == S_OK &&
-        out == 0, "vtable +0x38 writes third argument and returns S_OK");
+        out == 54, "vtable +0x38 writes the shimmed Start width and returns S_OK");
 
     Check(obj->Release() == 0, "final Release brings refcount to zero");
 

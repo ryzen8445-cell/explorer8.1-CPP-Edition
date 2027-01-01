@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace wrp81 {
 
@@ -13,12 +14,30 @@ struct ShellProcessInfo {
     std::wstring imagePath;
 };
 
+// Diagnostic-only snapshot of a shell-hosted CoreWindow (for example the
+// "Microsoft Text Input Application" window owned by TextInputHost.exe).
+struct ShellTextInputWindowDiagnostic {
+    uint32_t pid = 0;
+    std::wstring imagePath;
+    std::wstring className;
+    std::wstring title;
+    bool visible = false;
+    bool toolWindow = false;
+    bool cloaked = false;
+    bool cloakedKnown = false;
+
+    bool isTextInputHost() const;
+    bool isCoreWindow() const;
+    std::wstring describe() const;
+};
+
 struct ShellReadiness {
     bool startButton = false;
     bool trayClock = false;
     bool desktopIcons = false;
     bool taskbarPresent = false;
     int taskbarWindowCount = 0;
+    std::vector<ShellTextInputWindowDiagnostic> textInputDiagnostics;
 
     bool ready() const
     {

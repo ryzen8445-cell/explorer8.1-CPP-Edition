@@ -38,6 +38,7 @@ EXPORTS
     Wrp81TryCreateStartMenuCacheProxy
     Wrp81TryCreateTaskbarProxy
     Wrp81TryCreateExplorerLauncherProxy
+    Wrp81ForwardPinnedList2Slot6
     Wrp81PatchDelayImportSlot
     Wrp81SqmLanguageProfileDataStub
     Wrp81PatchDesktopCreationCheck
@@ -153,8 +154,21 @@ EXPORTS
     Wrp81FormatThemePartSizeDiagnostic
     Wrp81FormatThemeMarginsDiagnostic
     Wrp81FormatThemeColorDiagnostic
+    Wrp81ForwardGetThemeColor
     Wrp81FormatDrawThemeTextDiagnostic
     Wrp81FormatDrawThemeTextExDiagnostic
     Wrp81FormatOpenThemeDataDiagnostic
     Wrp81FormatSetWindowPosDiagnostic
     Wrp81FormatMoveWindowDiagnostic
+    ; Aero Lite reversible per-session override (EXPLORER81_FORCE_AEROLITE=1)
+    Wrp81ForceAeroliteEnabled
+    Wrp81BuildTheme81PathForMode
+    Wrp81AeroliteThemePartSizeShim
+    Wrp81AeroliteThemeMarginsShim
+    ; Alpha 4: legacy namespace shim, action markers, crash telemetry
+    Wrp81RewriteLegacyNamespaceShim
+    Wrp81IsKnownActionMarker
+    Wrp81SetActionMarker
+    Wrp81GetActionMarker
+    Wrp81CrashExceptionKind
+    Wrp81FormatCrashTelemetry

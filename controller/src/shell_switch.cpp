@@ -8,11 +8,124 @@
 #include <windows.h>
 #include <commctrl.h>
 
+#include <algorithm>
+#include <cstring>
+#include <cwchar>
+#include <filesystem>
+#include <utility>
 #include <vector>
 
 namespace wrp81 {
 
 namespace {
+
+constexpr DWORD kWrp81DwmwaCloaked = 14;
+
+bool queryProcessImage(HANDLE process, std::wstring& image,
+                       std::wstring& error);
+
+using DwmGetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
+
+DwmGetWindowAttributeFn resolveDwmGetWindowAttribute()
+{
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (dwm == nullptr) {
+        dwm = LoadLibraryW(L"dwmapi.dll");
+    }
+    if (dwm == nullptr) {
+        return nullptr;
+    }
+    FARPROC proc = GetProcAddress(dwm, "DwmGetWindowAttribute");
+    DwmGetWindowAttributeFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(proc), "function pointer size");
+    std::memcpy(&fn, &proc, sizeof(fn));
+    return fn;
+}
+
+struct TextInputEnumContext {
+    std::vector<ShellTextInputWindowDiagnostic>* out = nullptr;
+    DwmGetWindowAttributeFn dwmGetWindowAttribute = nullptr;
+};
+
+BOOL CALLBACK EnumTextInputWindowsProc(HWND window, LPARAM lParam)
+{
+    auto* context = reinterpret_cast<TextInputEnumContext*>(lParam);
+    if (context == nullptr || context->out == nullptr) {
+        return TRUE;
+    }
+    if (context->out->size() >= 8) {
+        return FALSE;
+    }
+    wchar_t className[128] = {};
+    const int classLength =
+        GetClassNameW(window, className, ARRAYSIZE(className));
+    if (classLength <= 0) {
+        return TRUE;
+    }
+    wchar_t title[256] = {};
+    const int titleLength =
+        GetWindowTextW(window, title, ARRAYSIZE(title));
+
+    const bool coreClass =
+        toLowerAscii(className) == L"windows.ui.core.corewindow";
+    const bool titleMatch =
+        titleLength > 0 &&
+        toLowerAscii(std::wstring(title, titleLength)) ==
+            L"microsoft text input application";
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == 0) {
+        return TRUE;
+    }
+    std::wstring image;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process != nullptr) {
+        std::wstring queryError;
+        if (!queryProcessImage(process, image, queryError)) {
+            image.clear();
+        }
+        CloseHandle(process);
+    }
+    const bool hostImage =
+        !image.empty() && toLowerAscii(fileNameOf(image)) == L"textinputhost.exe";
+
+    // Log only the TextInputHost CoreWindow or the exact Text Input
+    // Application title so unrelated CoreWindows do not flood the log.
+    if (!titleMatch && !hostImage) {
+        return TRUE;
+    }
+
+    ShellTextInputWindowDiagnostic diagnostic;
+    diagnostic.pid = static_cast<uint32_t>(pid);
+    diagnostic.imagePath = image;
+    diagnostic.className.assign(className, static_cast<size_t>(classLength));
+    if (titleLength > 0) {
+        diagnostic.title.assign(title, static_cast<size_t>(titleLength));
+    }
+    diagnostic.visible = IsWindowVisible(window) != FALSE;
+    const LONG_PTR exStyle = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    diagnostic.toolWindow = (exStyle & WS_EX_TOOLWINDOW) != 0;
+    if (context->dwmGetWindowAttribute != nullptr) {
+        DWORD cloaked = 0;
+        if (SUCCEEDED(context->dwmGetWindowAttribute(
+                window, kWrp81DwmwaCloaked, &cloaked, sizeof(cloaked)))) {
+            diagnostic.cloakedKnown = true;
+            diagnostic.cloaked = cloaked != 0;
+        }
+    }
+    context->out->push_back(std::move(diagnostic));
+    (void)coreClass;
+    return TRUE;
+}
+
+void appendDiagnostics(std::vector<ShellTextInputWindowDiagnostic>& out)
+{
+    TextInputEnumContext context;
+    context.out = &out;
+    context.dwmGetWindowAttribute = resolveDwmGetWindowAttribute();
+    EnumWindows(&EnumTextInputWindowsProc, reinterpret_cast<LPARAM>(&context));
+}
 
 bool isVisibleWindow(HWND window)
 {
@@ -108,13 +221,36 @@ bool queryProcessImage(HANDLE process, std::wstring& image,
 
 } // namespace
 
+bool ShellTextInputWindowDiagnostic::isTextInputHost() const
+{
+    return !imagePath.empty() &&
+           toLowerAscii(fileNameOf(imagePath)) == L"textinputhost.exe";
+}
+
+bool ShellTextInputWindowDiagnostic::isCoreWindow() const
+{
+    return toLowerAscii(className) == L"windows.ui.core.corewindow";
+}
+
+std::wstring ShellTextInputWindowDiagnostic::describe() const
+{
+    return L"pid=" + std::to_wstring(pid) + L" image='" + imagePath +
+           L"' class='" + className + L"' title='" + title + L"' visible=" +
+           (visible ? L"1" : L"0") + L" toolwindow=" +
+           (toolWindow ? L"1" : L"0") + L" cloaked=" +
+           (cloaked ? L"1" : L"0") + L" cloaked_known=" +
+           (cloakedKnown ? L"1" : L"0");
+}
+
 std::wstring ShellReadiness::describe() const
 {
     return L"start=" + std::wstring(startButton ? L"1" : L"0") +
            L" tray_clock=" + std::wstring(trayClock ? L"1" : L"0") +
            L" desktop_icons=" + std::wstring(desktopIcons ? L"1" : L"0") +
            L" taskbar=" + std::wstring(taskbarPresent ? L"1" : L"0") +
-           L" taskbar_windows=" + std::to_wstring(taskbarWindowCount);
+           L" taskbar_windows=" + std::to_wstring(taskbarWindowCount) +
+           L" textinput_windows=" +
+           std::to_wstring(textInputDiagnostics.size());
 }
 
 bool WinShellSystem::resolveCurrentShell(ShellProcessInfo& shell,
@@ -257,6 +393,68 @@ bool WinShellSystem::terminateVerifiedProcess(
     return true;
 }
 
+namespace {
+
+std::vector<wchar_t> buildExperimentalEnvBlock(const std::wstring& workingDirectory)
+{
+    auto hasKey = [](const std::vector<std::wstring>& entries,
+                     const std::wstring& key) -> bool {
+        const std::wstring prefix = key + L"=";
+        for (const auto& e : entries) {
+            if (e.size() >= prefix.size() &&
+                _wcsnicmp(e.c_str(), prefix.c_str(), prefix.size()) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::vector<std::wstring> entries;
+    if (LPWCH raw = GetEnvironmentStringsW()) {
+        const wchar_t* p = raw;
+        while (*p != L'\0') {
+            std::wstring entry(p);
+            p += entry.size() + 1;
+            entries.push_back(std::move(entry));
+        }
+        FreeEnvironmentStringsW(raw);
+    }
+
+    auto ensureDefault = [&](const wchar_t* key, const std::wstring& value) {
+        if (!hasKey(entries, key)) {
+            entries.push_back(std::wstring(key) + L"=" + value);
+        }
+    };
+
+    ensureDefault(L"EXPLORER81_CLOCK_LIVE_DRAW", L"1");
+    ensureDefault(L"EXPLORER81_CLOCK_ALPHA_DRAW", L"1");
+    ensureDefault(L"EXPLORER81_START_BUTTON_DRAW", L"1");
+    ensureDefault(L"EXPLORER81_LOG_BUFFERED", L"1");
+    ensureDefault(L"EXPLORER81_TASKBAR_BLUR", L"1");
+    if (!workingDirectory.empty()) {
+        const std::filesystem::path themeDir =
+            std::filesystem::path(workingDirectory) / L"themes" / L"win81";
+        const std::wstring aeroPath = (themeDir / L"aero.msstyles").wstring();
+        const std::wstring aerolitePath =
+            (themeDir / L"aerolite.msstyles").wstring();
+        if (fileExistsRegular(aeroPath)) {
+            ensureDefault(L"EXPLORER81_THEME_PATH", aeroPath);
+        } else if (fileExistsRegular(aerolitePath)) {
+            ensureDefault(L"EXPLORER81_THEME_PATH", aerolitePath);
+        }
+    }
+
+    std::vector<wchar_t> block;
+    for (const auto& e : entries) {
+        block.insert(block.end(), e.begin(), e.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
+}  // namespace
+
 bool WinShellSystem::launchProcess(const std::wstring& imagePath,
                                    const std::wstring& workingDirectory,
                                    uint32_t& pid, std::wstring& error)
@@ -270,6 +468,17 @@ bool WinShellSystem::launchProcess(const std::wstring& imagePath,
         return false;
     }
 
+    const bool isNative =
+        _wcsicmp(imagePath.c_str(), L"C:\\Windows\\explorer.exe") == 0;
+    std::vector<wchar_t> envBlock;
+    LPVOID envPtr = nullptr;
+    if (!isNative) {
+        envBlock = buildExperimentalEnvBlock(workingDirectory);
+        if (!envBlock.empty()) {
+            envPtr = envBlock.data();
+        }
+    }
+
     std::wstring commandLine = L"\"" + imagePath + L"\"";
     STARTUPINFOW startup = {};
     startup.cb = sizeof(startup);
@@ -277,7 +486,7 @@ bool WinShellSystem::launchProcess(const std::wstring& imagePath,
     const wchar_t* workingDir =
         workingDirectory.empty() ? nullptr : workingDirectory.c_str();
     if (!CreateProcessW(imagePath.c_str(), commandLine.data(), nullptr, nullptr,
-                        FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr, workingDir,
+                        FALSE, CREATE_UNICODE_ENVIRONMENT, envPtr, workingDir,
                         &startup, &process)) {
         error = L"CreateProcessW failed for '" + imagePath + L"': " +
                 win32ErrorText(GetLastError());
@@ -355,6 +564,7 @@ ShellReadiness WinShellSystem::probeReadiness()
     readiness.trayClock = isVisibleWindow(findTrayClock(taskbar));
     readiness.desktopIcons = isVisibleWindow(findDesktopIconView());
     readiness.taskbarWindowCount = countTaskbarWindows(taskbar);
+    appendDiagnostics(readiness.textInputDiagnostics);
     return readiness;
 }
 

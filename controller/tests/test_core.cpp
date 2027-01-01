@@ -851,6 +851,7 @@ public:
     int exitAfterWait = 0; // 0 means never exit
     uint32_t exitCodeValue = 0;
     bool failWait = false;
+    std::function<void()> onExit;
 
     bool open(uint32_t, std::wstring&) override
     {
@@ -866,6 +867,9 @@ public:
             return false;
         }
         if (exitAfterWait > 0 && waitCalls >= exitAfterWait) {
+            if (onExit) {
+                onExit();
+            }
             exited = true;
             return true;
         }
@@ -983,6 +987,200 @@ void testShellMonitor()
         check(watcher.closeCalls >= 1,
               "ShellMonitor closes hProcess watcher after child exit");
     }
+
+    const std::wstring nativePath = L"C:\\Windows\\explorer.exe";
+    const std::wstring experimentalPath =
+        L"C:\\Users\\Test\\AppData\\Local\\Explorer8.1\\cache\\explorer.exe";
+
+    {
+        Logger logger(temp.path() / L"monitor_crash_recover.log");
+        FakeShellSystem system;
+        system.addExisting(nativePath);
+        system.addProcess(777, experimentalPath);
+        system.shellPid = 777;
+        system.readiness = ShellReadiness{true, true, true, true, 1};
+        system.ownershipSuccessPaths.insert(nativePath);
+        FakeProcessWatcher watcher;
+        watcher.exitAfterWait = 2;
+        watcher.exitCodeValue = 0xC0000005u;
+        watcher.onExit = [&system]() {
+            system.processes[777].alive = false;
+            system.shellPid = 0; // GetShellWindow() now returns NULL
+        };
+        std::vector<ShellMonitorState> states;
+        std::vector<uint32_t> statePids;
+        std::vector<std::wstring> statuses;
+        ShellMonitor monitor(
+            system, watcher, logger,
+            [&](const std::wstring& status) { statuses.push_back(status); },
+            [&](ShellMonitorState state, uint32_t pid) {
+                states.push_back(state);
+                statePids.push_back(pid);
+            });
+        std::wstring error;
+        const bool started = monitor.start(777, experimentalPath, 0, &error,
+                                           nativePath);
+        const auto logPath = temp.path() / L"monitor_crash_recover.log";
+        check(started &&
+                  waitForFileText(logPath, L"SHELL_CRASHED pid=777"),
+              "SHELL_CHILD_EXIT after SHELL_READY logs SHELL_CRASHED");
+        for (int i = 0; i < 200 && monitor.running(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const std::string crashLog = readFileBytes(logPath);
+        check(containsText(crashLog,
+                           "SHELL_CHILD_EXIT pid=777 exit_code=3221225477 "
+                           "(0xC0000005)") &&
+                  containsText(crashLog, "shell_owner=unknown"),
+              "SHELL_CRASHED re-checks shell ownership and records unknown");
+        check(containsText(crashLog, "SHELL_RECOVERY") &&
+                  containsText(crashLog, "native_pid=1000"),
+              "SHELL_CRASHED auto-recovery logs native Explorer launch");
+        check(system.launchedImages.size() == 1 &&
+                  samePath(system.launchedImages[0], nativePath) &&
+                  shellImageIs(system, nativePath),
+              "SHELL_CRASHED with unknown owner auto-launches native Explorer");
+        check(system.ownershipWaitTimeouts.size() == 1 &&
+                  system.ownershipWaitTimeouts[0] == 10000,
+              "auto-recovery waits up to 10000 ms for native ownership");
+        check(!states.empty() &&
+                  states.back() == ShellMonitorState::CrashedAfterReady &&
+                  statePids.back() == 777,
+              "StateCallback reports CrashedAfterReady for the exited PID");
+        bool sawCrashStatus = false;
+        for (const auto& status : statuses) {
+            if (status.find(L"SHELL_CRASHED") != std::wstring::npos) {
+                sawCrashStatus = true;
+            }
+        }
+        check(sawCrashStatus,
+              "StatusCallback transitions UI text to SHELL_CRASHED");
+        monitor.stop();
+    }
+
+    {
+        Logger logger(temp.path() / L"monitor_crash_owner.log");
+        FakeShellSystem system;
+        system.addExisting(nativePath);
+        system.addProcess(500, nativePath);
+        system.shellPid = 500; // shell already owned by another process
+        system.readiness = ShellReadiness{true, true, true, true, 1};
+        system.ownershipSuccessPaths.insert(nativePath);
+        FakeProcessWatcher watcher;
+        watcher.exitAfterWait = 2;
+        watcher.exitCodeValue = 0xC000041Du;
+        std::vector<ShellMonitorState> states;
+        ShellMonitor monitor(system, watcher, logger, {},
+                             [&](ShellMonitorState state, uint32_t) {
+                                 states.push_back(state);
+                             });
+        std::wstring error;
+        const bool started = monitor.start(778, experimentalPath, 0, &error,
+                                           nativePath);
+        const auto logPath = temp.path() / L"monitor_crash_owner.log";
+        check(started &&
+                  waitForFileText(logPath, L"SHELL_CRASHED pid=778"),
+              "SHELL_CHILD_EXIT with known owner still logs SHELL_CRASHED");
+        for (int i = 0; i < 200 && monitor.running(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const std::string logText = readFileBytes(logPath);
+        check(containsText(logText, "exit_code=3221226525 (0xC000041D)") &&
+                  containsText(logText, "shell_owner=pid=500"),
+              "SHELL_CRASHED distinguishes callback AV and records owner PID");
+        check(system.launchedImages.empty(),
+              "SHELL_CRASHED does not auto-launch when owner is not unknown");
+        check(!states.empty() &&
+                  states.back() == ShellMonitorState::CrashedAfterReady,
+              "CrashedAfterReady state reported when owner is present");
+        monitor.stop();
+    }
+
+    {
+        Logger logger(temp.path() / L"monitor_exit_before_ready.log");
+        FakeShellSystem system;
+        system.addProcess(779, experimentalPath);
+        system.shellPid = 779;
+        FakeProcessWatcher watcher;
+        watcher.exitAfterWait = 2;
+        watcher.exitCodeValue = 0xC0000005u;
+        watcher.onExit = [&system]() {
+            system.processes[779].alive = false;
+            system.shellPid = 0;
+        };
+        std::vector<ShellMonitorState> states;
+        ShellMonitor monitor(system, watcher, logger, {},
+                             [&](ShellMonitorState state, uint32_t) {
+                                 states.push_back(state);
+                             });
+        std::wstring error;
+        const bool started = monitor.start(779, experimentalPath, 60000, &error);
+        const auto logPath = temp.path() / L"monitor_exit_before_ready.log";
+        check(started &&
+                  waitForFileText(
+                      logPath,
+                      L"SHELL_PARTIAL_INIT pid=779 exited_before_ready=1"),
+              "exit before SHELL_READY logs SHELL_PARTIAL_INIT not SHELL_CRASHED");
+        for (int i = 0; i < 200 && monitor.running(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const std::string logText = readFileBytes(logPath);
+        check(!containsText(logText, "SHELL_CRASHED"),
+              "pre-ready child exit never reports SHELL_CRASHED");
+        check(!states.empty() &&
+                  states.back() == ShellMonitorState::ExitedBeforeReady,
+              "ExitedBeforeReady state reported for pre-ready child exit");
+        monitor.stop();
+    }
+}
+
+void testShellTextInputDiagnostics()
+{
+    TestDirectory temp;
+
+    ShellTextInputWindowDiagnostic diag;
+    diag.pid = 5555;
+    diag.imagePath = L"C:\\Windows\\System32\\TextInputHost.exe";
+    diag.className = L"Windows.UI.Core.CoreWindow";
+    diag.title = L"Microsoft Text Input Application";
+    diag.visible = true;
+    diag.toolWindow = true;
+    diag.cloaked = true;
+    diag.cloakedKnown = true;
+    check(diag.isTextInputHost() && diag.isCoreWindow(),
+          "TextInput diagnostic helpers classify TextInputHost CoreWindow");
+    const std::wstring described = diag.describe();
+    check(described.find(L"TextInputHost.exe") != std::wstring::npos &&
+              described.find(L"Windows.UI.Core.CoreWindow") !=
+                  std::wstring::npos &&
+              described.find(L"toolwindow=1") != std::wstring::npos &&
+              described.find(L"cloaked=1") != std::wstring::npos,
+          "TextInput diagnostic description includes process, class, "
+          "toolwindow and cloaked state");
+
+    Logger logger(temp.path() / L"monitor_textinput.log");
+    FakeShellSystem system;
+    system.readiness = ShellReadiness{true, true, true, true, 1};
+    system.readiness.textInputDiagnostics.push_back(diag);
+    FakeProcessWatcher watcher;
+    ShellMonitor monitor(system, watcher, logger);
+    std::wstring error;
+    const bool started = monitor.start(4322, L"C:\\cache\\explorer.exe", 0,
+                                       &error);
+    const auto logPath = temp.path() / L"monitor_textinput.log";
+    check(started &&
+              waitForFileText(logPath, L"SHELL_TEXTINPUT_WINDOW pid=5555"),
+          "ShellMonitor logs SHELL_TEXTINPUT_WINDOW diagnostics");
+    const std::string logText = readFileBytes(logPath);
+    check(containsText(logText, "image='C:\\Windows\\System32\\TextInputHost.exe'") &&
+              containsText(logText, "class='Windows.UI.Core.CoreWindow'") &&
+              containsText(logText, "title='Microsoft Text Input Application'") &&
+              containsText(logText, "visible=1 toolwindow=1") &&
+              containsText(logText, "cloaked=1") &&
+              containsText(logText, "textinput_windows=1"),
+          "SHELL_TEXTINPUT_WINDOW records process, class, visibility, "
+          "toolwindow and cloaked state");
+    monitor.stop();
 }
 
 void testCrashLoggerInstall()
@@ -1069,6 +1267,7 @@ int main()
     testShellFallbackAndRollback();
     testRetryBackedLogger();
     testShellMonitor();
+    testShellTextInputDiagnostics();
     testCrashLoggerInstall();
     testCrashLoggerCrashCapture();
 

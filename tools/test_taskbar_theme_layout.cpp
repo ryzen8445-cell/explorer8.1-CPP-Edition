@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <uxtheme.h>
 
 #include <cstdio>
 #include <cstring>
@@ -170,6 +171,50 @@ using WindowBandFmtFn = int (WINAPI *)(unsigned long long callerRva,
     const char* callerModule, unsigned long long hwnd, int ret, long long band,
     char* out, unsigned int outCap);
 
+using GetThemeColorFn = HRESULT (WINAPI *)(HTHEME, int, int, int, COLORREF*);
+using ForwardGetThemeColorFn = HRESULT (WINAPI *)(GetThemeColorFn, HTHEME,
+    int, int, int, COLORREF*);
+
+struct GetThemeColorMockState {
+    int calls;
+    HTHEME hTheme;
+    int iPartId;
+    int iStateId;
+    int iPropId;
+    COLORREF* pColor;
+    HRESULT result;
+    bool writeColor;
+    COLORREF color;
+};
+
+GetThemeColorMockState g_getThemeColorMock = {};
+
+HRESULT WINAPI MockGetThemeColor(HTHEME hTheme, int iPartId, int iStateId,
+    int iPropId, COLORREF* pColor) noexcept {
+    ++g_getThemeColorMock.calls;
+    g_getThemeColorMock.hTheme = hTheme;
+    g_getThemeColorMock.iPartId = iPartId;
+    g_getThemeColorMock.iStateId = iStateId;
+    g_getThemeColorMock.iPropId = iPropId;
+    g_getThemeColorMock.pColor = pColor;
+    if (g_getThemeColorMock.writeColor && pColor != nullptr) {
+        *pColor = g_getThemeColorMock.color;
+    }
+    return g_getThemeColorMock.result;
+}
+
+void ResetGetThemeColorMock(HRESULT result) {
+    g_getThemeColorMock.calls = 0;
+    g_getThemeColorMock.hTheme = nullptr;
+    g_getThemeColorMock.iPartId = 0;
+    g_getThemeColorMock.iStateId = 0;
+    g_getThemeColorMock.iPropId = 0;
+    g_getThemeColorMock.pColor = nullptr;
+    g_getThemeColorMock.result = result;
+    g_getThemeColorMock.writeColor = false;
+    g_getThemeColorMock.color = 0;
+}
+
 void ModuleResolveAnchor() {}
 
 using TwinuiLoopHoldUpShouldRearmGuardFn = BOOL (WINAPI *)(int skipped);
@@ -210,6 +255,62 @@ int main() {
     std::memcpy(&fmtColor, &rawFmtColor, sizeof(fmtColor));
     Check(fmtColor != nullptr, "fmt-color-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
+
+    FARPROC rawForwardGetThemeColor = GetProcAddress(dll, "Wrp81ForwardGetThemeColor");
+    ForwardGetThemeColorFn forwardGetThemeColor = nullptr;
+    std::memcpy(&forwardGetThemeColor, &rawForwardGetThemeColor,
+        sizeof(forwardGetThemeColor));
+    Check(forwardGetThemeColor != nullptr, "forward-get-theme-color-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+
+    if (forwardGetThemeColor != nullptr) {
+        const HTHEME expectedTheme =
+            reinterpret_cast<HTHEME>(static_cast<ULONG_PTR>(0x0000000000020008ull));
+        COLORREF color = 0x00DEADBEEFul;
+        ResetGetThemeColorMock(E_FAIL);
+        HRESULT hr = forwardGetThemeColor(&MockGetThemeColor, expectedTheme,
+            5, 0, 1627, nullptr);
+        Check(hr == E_POINTER, "forward-get-theme-color-null-color-e-pointer", hr);
+        Check(g_getThemeColorMock.calls == 0,
+            "forward-get-theme-color-null-color-does-not-call-real");
+
+        ResetGetThemeColorMock(E_FAIL);
+        hr = forwardGetThemeColor(nullptr, expectedTheme, 5, 0, 1627, &color);
+        Check(hr == E_FAIL, "forward-get-theme-color-null-real-e-fail", hr);
+        Check(g_getThemeColorMock.calls == 0,
+            "forward-get-theme-color-null-real-does-not-call");
+        Check(color == 0x00DEADBEEFul,
+            "forward-get-theme-color-null-real-leaves-color");
+
+        ResetGetThemeColorMock(S_OK);
+        g_getThemeColorMock.writeColor = true;
+        g_getThemeColorMock.color = 0x00123456ul;
+        color = CLR_INVALID;
+        hr = forwardGetThemeColor(&MockGetThemeColor, expectedTheme, 5, 0, 1627,
+            &color);
+        Check(hr == S_OK, "forward-get-theme-color-success-hresult", hr);
+        Check(g_getThemeColorMock.calls == 1,
+            "forward-get-theme-color-success-calls-real-once");
+        Check(g_getThemeColorMock.hTheme == expectedTheme &&
+            g_getThemeColorMock.iPartId == 5 &&
+            g_getThemeColorMock.iStateId == 0 &&
+            g_getThemeColorMock.iPropId == 1627,
+            "forward-get-theme-color-success-forwards-inputs");
+        Check(g_getThemeColorMock.pColor == &color,
+            "forward-get-theme-color-success-forwards-fifth-argument");
+        Check(color == 0x00123456ul,
+            "forward-get-theme-color-success-propagates-output-color");
+
+        ResetGetThemeColorMock(E_INVALIDARG);
+        color = 0x00ABCDEFul;
+        hr = forwardGetThemeColor(&MockGetThemeColor, expectedTheme, 5, 0, 1627,
+            &color);
+        Check(hr == E_INVALIDARG, "forward-get-theme-color-propagates-failure", hr);
+        Check(g_getThemeColorMock.calls == 1,
+            "forward-get-theme-color-failure-calls-real-once");
+        Check(color == 0x00ABCDEFul,
+            "forward-get-theme-color-failure-does-not-overwrite-color");
+    }
 
     FARPROC rawFmtDrawText = GetProcAddress(dll, "Wrp81FormatDrawThemeTextDiagnostic");
     FmtDrawThemeText fmtDrawText = nullptr;

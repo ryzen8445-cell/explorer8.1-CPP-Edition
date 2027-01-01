@@ -34,6 +34,7 @@ constexpr UINT kMsgLog = WM_APP + 1;
 constexpr UINT kMsgStatus = WM_APP + 2;
 constexpr UINT kMsgProgress = WM_APP + 3;
 constexpr UINT kMsgDone = WM_APP + 4;
+constexpr UINT kMsgShellState = WM_APP + 5;
 
 constexpr int kIdBanner = 1001;
 constexpr int kIdPathInfo = 1002;
@@ -62,15 +63,20 @@ class ControllerWindow {
 public:
     ControllerWindow(std::filesystem::path manifestPath,
                      std::filesystem::path cacheDir,
-                     std::filesystem::path logPath)
+                     std::filesystem::path logPath,
+                     std::wstring experimentalName = L"explorer.exe")
         : logger_(logPath),
           monitorSystem_(),
           monitorWatcher_(),
           shellMonitor_(monitorSystem_, monitorWatcher_, logger_,
-                        [this](const std::wstring& text) { postStatus(text); }),
+                        [this](const std::wstring& text) { postStatus(text); },
+                        [this](ShellMonitor::State state, uint32_t pid) {
+                            postShellState(state, pid);
+                        }),
           manifestPath_(std::move(manifestPath)),
           cacheDir_(std::move(cacheDir)),
-          logPath_(std::move(logPath))
+          logPath_(std::move(logPath)),
+          experimentalName_(std::move(experimentalName))
     {
     }
 
@@ -251,6 +257,16 @@ private:
                 delete result;
             }
             return 0;
+        case kMsgShellState: {
+            const auto state = static_cast<ShellMonitor::State>(wParam);
+            if (state == ShellMonitor::State::CrashedAfterReady ||
+                state == ShellMonitor::State::ExitedBeforeReady) {
+                experimentalActive_ = false;
+                setProgress(0);
+                updateButtons();
+            }
+            return 0;
+        }
         case WM_CLOSE:
             return handleClose();
         case WM_DESTROY:
@@ -389,7 +405,7 @@ private:
 
     std::wstring experimentalExplorerPath() const
     {
-        return (cacheDir_ / L"explorer.exe").wstring();
+        return (cacheDir_ / experimentalName_).wstring();
     }
 
     void setStatus(const std::wstring& text)
@@ -462,6 +478,15 @@ private:
             !PostMessageW(hwnd_, kMsgStatus, 0,
                           reinterpret_cast<LPARAM>(copy))) {
             delete copy;
+        }
+    }
+
+    void postShellState(ShellMonitor::State state, uint32_t pid)
+    {
+        if (hwnd_ != nullptr) {
+            PostMessageW(hwnd_, kMsgShellState,
+                         static_cast<WPARAM>(state),
+                         static_cast<LPARAM>(pid));
         }
     }
 
@@ -712,7 +737,7 @@ private:
                 std::wstring monitorError;
                 if (!shellMonitor_.start(experimentalPid, experimentalPath,
                                          ShellMonitor::kReadinessDelayMs,
-                                         &monitorError)) {
+                                         &monitorError, nativePath)) {
                     logger_.warn(L"SHELL_MONITOR_START_FAILED pid=" +
                                  std::to_wstring(experimentalPid) + L": " +
                                  monitorError);
@@ -867,6 +892,7 @@ private:
     std::filesystem::path manifestPath_;
     std::filesystem::path cacheDir_;
     std::filesystem::path logPath_;
+    std::wstring experimentalName_;
 
     bool cacheVerified_ = false;
     bool experimentalActive_ = false;
@@ -899,11 +925,13 @@ void showUsage(const wchar_t* error)
         text += L"\r\n\r\n";
     }
     text += L"Usage: explorer81_controller.exe [--manifest <file>] "
-            L"[--cache <dir>] [--log <file>]\r\n\r\n"
+            L"[--cache <dir>] [--log <file>] "
+            L"[--experimental-name <file>]\r\n\r\n"
             L"Defaults:\r\n"
-            L"  manifest = <exe folder>\\manifest.txt\r\n"
-            L"  cache    = %LocalAppData%\\Explorer8.1\\cache\r\n"
-            L"  log      = %LocalAppData%\\Explorer8.1\\controller.log";
+            L"  manifest          = <exe folder>\\manifest.txt\r\n"
+            L"  cache             = %LocalAppData%\\Explorer8.1\\cache\r\n"
+            L"  log               = %LocalAppData%\\Explorer8.1\\controller.log\r\n"
+            L"  experimental-name = explorer.exe";
     MessageBoxW(nullptr, text.c_str(), L"Explorer8.1 Controller Alpha 3",
                 MB_OK | (error != nullptr ? MB_ICONERROR : MB_ICONINFORMATION));
 }
@@ -927,6 +955,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     std::filesystem::path logPath =
         std::filesystem::path(getLocalAppDataDirectory()) /
         L"Explorer8.1" / L"controller.log";
+    std::wstring experimentalName = L"explorer.exe";
 
     if (argv != nullptr) {
         for (int i = 1; i < argc; ++i) {
@@ -936,7 +965,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
                 LocalFree(argv);
                 return 0;
             }
-            if (arg == L"--manifest" || arg == L"--cache" || arg == L"--log") {
+            if (arg == L"--manifest" || arg == L"--cache" ||
+                arg == L"--log" || arg == L"--experimental-name") {
                 if (i + 1 >= argc) {
                     showUsage((L"Missing value for " + arg).c_str());
                     LocalFree(argv);
@@ -947,8 +977,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
                     manifestPath = absolutePath(value);
                 } else if (arg == L"--cache") {
                     cacheDir = absolutePath(value);
-                } else {
+                } else if (arg == L"--log") {
                     logPath = absolutePath(value);
+                } else {
+                    if (value.empty() ||
+                        value.find_first_of(L"\\/:") != std::wstring::npos ||
+                        value == L"." || value == L"..") {
+                        showUsage(L"Invalid value for --experimental-name "
+                                  L"(expected a plain filename)");
+                        LocalFree(argv);
+                        return 2;
+                    }
+                    experimentalName = value;
                 }
                 continue;
             }
@@ -959,7 +999,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         LocalFree(argv);
     }
 
-    ControllerWindow controller(manifestPath, cacheDir, logPath);
+    ControllerWindow controller(manifestPath, cacheDir, logPath,
+                                std::move(experimentalName));
     if (!controller.create(instance, showCommand)) {
         MessageBoxW(nullptr,
                     L"Failed to create the Explorer8.1 controller window.",

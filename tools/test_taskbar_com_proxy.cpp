@@ -124,6 +124,60 @@ using InstallFn = BOOL (*)();
 using FactoryFn = HRESULT (STDMETHODCALLTYPE *)(
     REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
 
+// Fake Win10 IPinnedList3 used to prove Win8.1 IPinnedList2 slot 6 routes to
+// the inner object's slot 4 (GetPinnableInfo), not its slot 6 (Resolve).
+struct FakePinnedObject {
+    void** vptr;
+};
+
+struct PinnedSlotCapture {
+    int slot4Calls = 0;
+    int slot6Calls = 0;
+    void* self = nullptr;
+    void* dataObject = nullptr;
+    ULONG flags = 0;
+    void** out1 = nullptr;
+    void** out2 = nullptr;
+    wchar_t** out3 = nullptr;
+    int* out4 = nullptr;
+};
+
+PinnedSlotCapture g_pinnedCapture;
+
+HRESULT STDMETHODCALLTYPE FakePinnedSlot4(void* self, void* dataObject,
+    ULONG flags, void** out1, void** out2, wchar_t** out3, int* out4) {
+    ++g_pinnedCapture.slot4Calls;
+    g_pinnedCapture.self = self;
+    g_pinnedCapture.dataObject = dataObject;
+    g_pinnedCapture.flags = flags;
+    g_pinnedCapture.out1 = out1;
+    g_pinnedCapture.out2 = out2;
+    g_pinnedCapture.out3 = out3;
+    g_pinnedCapture.out4 = out4;
+    if (out1 != nullptr) {
+        *out1 = nullptr;
+    }
+    if (out2 != nullptr) {
+        *out2 = nullptr;
+    }
+    if (out3 != nullptr) {
+        *out3 = nullptr;
+    }
+    if (out4 != nullptr) {
+        *out4 = 0;
+    }
+    return 1; // S_FALSE-with-info result observed from Win10 shell32 slot 4.
+}
+
+HRESULT STDMETHODCALLTYPE FakePinnedSlot6(void*, void*, ULONG,
+    void**, void**, wchar_t**, int*) {
+    ++g_pinnedCapture.slot6Calls;
+    return E_FAIL;
+}
+
+void* g_fakePinnedVtbl[21] = {};
+FakePinnedObject g_fakePinnedObject = {g_fakePinnedVtbl};
+
 } // namespace
 
 int main() {
@@ -152,6 +206,55 @@ int main() {
     std::memcpy(&factory, &rawFactory, sizeof(factory));
     Check(factory != nullptr, "taskbar-factory-symbol",
         HRESULT_FROM_WIN32(GetLastError()));
+
+    // Win8.1 IPinnedList2 slot 6 (GetPinnableInfo) must dispatch to the Win10
+    // IPinnedList3 slot 4 implementation with all six arguments preserved.
+    FARPROC rawPinnedSlot6 = GetProcAddress(dll, "Wrp81ForwardPinnedList2Slot6");
+    Check(rawPinnedSlot6 != nullptr, "pinned-slot6-symbol",
+        HRESULT_FROM_WIN32(GetLastError()));
+    if (rawPinnedSlot6 != nullptr) {
+        using PinnedSlot6Fn = HRESULT (STDMETHODCALLTYPE *)(
+            void*, void*, ULONG, void**, void**, wchar_t**, int*);
+        PinnedSlot6Fn pinnedSlot6 = nullptr;
+        std::memcpy(&pinnedSlot6, &rawPinnedSlot6, sizeof(pinnedSlot6));
+        g_fakePinnedVtbl[4] =
+            reinterpret_cast<void*>(&FakePinnedSlot4);
+        g_fakePinnedVtbl[6] =
+            reinterpret_cast<void*>(&FakePinnedSlot6);
+        g_pinnedCapture = PinnedSlotCapture{};
+        int outInt = 1234;
+        ULONG_PTR marker = 0;
+        const HRESULT slotHr = pinnedSlot6(&g_fakePinnedObject,
+            &marker, 2, nullptr, nullptr, nullptr, &outInt);
+        Check(slotHr == 1, "pinned-slot6-return", slotHr);
+        Check(g_pinnedCapture.slot4Calls == 1 &&
+              g_pinnedCapture.slot6Calls == 0, "pinned-slot6-routes-slot4",
+            E_FAIL);
+        Check(g_pinnedCapture.self == &g_fakePinnedObject &&
+              g_pinnedCapture.dataObject == &marker &&
+              g_pinnedCapture.flags == 2 &&
+              g_pinnedCapture.out4 == &outInt && outInt == 0,
+            "pinned-slot6-abi-args", E_FAIL);
+
+        // Non-null optional outputs must be forwarded verbatim.
+        g_pinnedCapture = PinnedSlotCapture{};
+        void* out1 = reinterpret_cast<void*>(1);
+        void* out2 = reinterpret_cast<void*>(2);
+        wchar_t* out3 = reinterpret_cast<wchar_t*>(3);
+        outInt = 55;
+        const HRESULT slotHr2 = pinnedSlot6(&g_fakePinnedObject, &marker, 3,
+            &out1, &out2, &out3, &outInt);
+        Check(slotHr2 == 1 && g_pinnedCapture.out1 == &out1 &&
+              g_pinnedCapture.out2 == &out2 &&
+              g_pinnedCapture.out3 == &out3 &&
+              g_pinnedCapture.out4 == &outInt &&
+              out1 == nullptr && out2 == nullptr && out3 == nullptr &&
+              outInt == 0, "pinned-slot6-optional-outputs", E_FAIL);
+
+        const HRESULT nullInnerHr = pinnedSlot6(nullptr, &marker, 2,
+            nullptr, nullptr, nullptr, &outInt);
+        Check(FAILED(nullInnerHr), "pinned-slot6-null-inner", nullInnerHr);
+    }
 
     void* pv = nullptr;
     hr = CoCreateInstance(kTaskbarClsid, nullptr, CLSCTX_INPROC_SERVER,

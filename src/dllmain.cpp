@@ -3,6 +3,7 @@
 #include <tlhelp32.h>
 
 #include "com_hooks.h"
+#include "clock_probe.h"
 #include "desktop_context_probe.h"
 #include "desktop_probe.h"
 #include "diagnostic_classes.h"
@@ -23,7 +24,12 @@ const GUID kIidClassFactoryForTest = {
 HMODULE g_vehHostModule = nullptr;
 PVOID g_vehHandle = nullptr;
 
+static thread_local bool g_wrp81InVehHandler = false;
+
 LONG CALLBACK Wrp81VectoredExceptionHandler(EXCEPTION_POINTERS* info) {
+    if (g_wrp81InVehHandler) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     if (info == nullptr || info->ExceptionRecord == nullptr) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -47,6 +53,17 @@ LONG CALLBACK Wrp81VectoredExceptionHandler(EXCEPTION_POINTERS* info) {
     if (!fatal) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
+
+    struct VehReentrancyGuard {
+        bool& flag;
+        explicit VehReentrancyGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~VehReentrancyGuard() noexcept { flag = false; }
+    } vehGuard(g_wrp81InVehHandler);
+
+    // Allocation-free crash record through the pre-opened log handle. Runs
+    // before the richer formatter below so a failure in that path still leaves
+    // code, faulting module and last action on disk.
+    Wrp81WriteCrashTelemetry(info);
 
     const auto* rec = info->ExceptionRecord;
     const auto* ctx = info->ContextRecord;
@@ -217,8 +234,11 @@ bool WriteCheckedCodeBytes(BYTE* target, const BYTE* expected,
 // Walks one module's import table and swaps a slot. When newFunction is null,
 // the original value is written back through VirtualProtect unchanged (used to
 // prove ordinal slots are patchable without changing what they call).
+// Optional sourceModule/matchedDllName annotate wide-scan hits (descriptor DLL
+// and owning module) so API-set and cross-module slots are traceable in the log.
 BOOL PatchImport(HMODULE module, const char* dllName, const char* functionName,
-    WORD ordinal, bool byOrdinal, void* newFunction, void** previousFunction) {
+    WORD ordinal, bool byOrdinal, void* newFunction, void** previousFunction,
+    const char* sourceModule = nullptr, const char** matchedDllName = nullptr) {
     IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
     if (nt == nullptr) {
         return FALSE;
@@ -274,10 +294,25 @@ BOOL PatchImport(HMODULE module, const char* dllName, const char* functionName,
             if (previousFunction != nullptr) {
                 *previousFunction = reinterpret_cast<void*>(previous);
             }
+            if (matchedDllName != nullptr) {
+                *matchedDllName = importedDll;
+            }
 
-            char line[360] = {0};
+            char line[480] = {0};
             const char* result = writeOk ? "ok" : "FAIL";
-            if (byOrdinal) {
+            if (sourceModule != nullptr && sourceModule[0] != '\0') {
+                if (byOrdinal) {
+                    std::snprintf(line, sizeof(line),
+                        "iat: slot module=%s import=%s#%u old=%p new=%p writeback=%s\r\n",
+                        sourceModule, importedDll, static_cast<unsigned>(ordinal),
+                        reinterpret_cast<void*>(previous), newFunction, result);
+                } else {
+                    std::snprintf(line, sizeof(line),
+                        "iat: slot module=%s import=%s!%s old=%p new=%p writeback=%s\r\n",
+                        sourceModule, importedDll, functionName,
+                        reinterpret_cast<void*>(previous), newFunction, result);
+                }
+            } else if (byOrdinal) {
                 std::snprintf(line, sizeof(line),
                     "iat: %s#%u old=%p writeback=%s\r\n",
                     importedDll, static_cast<unsigned>(ordinal),
@@ -420,6 +455,45 @@ extern "C" size_t WINAPI Wrp81FormatPcshellGlobalDiagnostic(
         ? static_cast<size_t>(used) : outSize - 1;
 }
 
+static bool Wrp81IsReadableRange(ULONG_PTR address, SIZE_T bytes) noexcept {
+    if (address == 0 || bytes == 0 || address + bytes < address) {
+        return false;
+    }
+    ULONG_PTR cur = address;
+    const ULONG_PTR end = address + bytes;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (VirtualQuery(reinterpret_cast<const void*>(cur), &mbi, sizeof(mbi)) == 0) {
+            return false;
+        }
+        if (mbi.State != MEM_COMMIT) {
+            return false;
+        }
+        const DWORD prot = mbi.Protect;
+        if ((prot & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+            return false;
+        }
+        const DWORD baseProt = prot & 0xFFu;
+        const bool readable =
+            baseProt == PAGE_READONLY ||
+            baseProt == PAGE_READWRITE ||
+            baseProt == PAGE_WRITECOPY ||
+            baseProt == PAGE_EXECUTE_READ ||
+            baseProt == PAGE_EXECUTE_READWRITE ||
+            baseProt == PAGE_EXECUTE_WRITECOPY;
+        if (!readable) {
+            return false;
+        }
+        const ULONG_PTR regionEnd =
+            reinterpret_cast<ULONG_PTR>(mbi.BaseAddress) + mbi.RegionSize;
+        if (regionEnd <= cur) {
+            return false;
+        }
+        cur = regionEnd;
+    }
+    return true;
+}
+
 extern "C" size_t WINAPI Wrp81ReadPcshellGlobalDiagnostic(
     ULONG_PTR moduleBase, char* out, size_t outSize) noexcept {
     Wrp81PcshellGlobalSnapshot snapshot = {};
@@ -434,8 +508,7 @@ extern "C" size_t WINAPI Wrp81ReadPcshellGlobalDiagnostic(
         snapshot.stage = 1;
         return emit();
     }
-    if (IsBadReadPtr(reinterpret_cast<const void*>(snapshot.globalAddress),
-            sizeof(ULONG_PTR))) {
+    if (!Wrp81IsReadableRange(snapshot.globalAddress, sizeof(ULONG_PTR))) {
         snapshot.stage = 2;
         return emit();
     }
@@ -446,15 +519,13 @@ extern "C" size_t WINAPI Wrp81ReadPcshellGlobalDiagnostic(
         return emit();
     }
     const ULONG_PTR slotAddress = snapshot.objectPtr + 0x98;
-    if (IsBadReadPtr(reinterpret_cast<const void*>(slotAddress),
-            sizeof(ULONG_PTR))) {
+    if (!Wrp81IsReadableRange(slotAddress, sizeof(ULONG_PTR))) {
         snapshot.stage = 4;
         return emit();
     }
     snapshot.slot98 = *reinterpret_cast<const ULONG_PTR*>(slotAddress);
     if (snapshot.slot98 == 0 ||
-        IsBadReadPtr(reinterpret_cast<const void*>(snapshot.slot98),
-            sizeof(ULONG_PTR))) {
+        !Wrp81IsReadableRange(snapshot.slot98, sizeof(ULONG_PTR))) {
         snapshot.stage = 4;
         return emit();
     }
@@ -464,8 +535,7 @@ extern "C" size_t WINAPI Wrp81ReadPcshellGlobalDiagnostic(
         return emit();
     }
     const ULONG_PTR targetSlot = snapshot.vtable + 0x20;
-    if (IsBadReadPtr(reinterpret_cast<const void*>(targetSlot),
-            sizeof(ULONG_PTR))) {
+    if (!Wrp81IsReadableRange(targetSlot, sizeof(ULONG_PTR))) {
         snapshot.stage = 6;
         return emit();
     }
@@ -2021,6 +2091,7 @@ static const char* DescribeLifecycleCaller(ULONG_PTR address, char* out,
     static const Candidate candidates[] = {
         {nullptr, "explorer.exe"},
         {L"shell32.dll", "shell32.dll"},
+        {L"comctl32.dll", "comctl32.dll"},
         {L"explorerframe.dll", "explorerframe.dll"},
         {L"twinui.pcshell.dll", "twinui.pcshell.dll"},
         {L"twinui.dll", "twinui.dll"},
@@ -2301,9 +2372,9 @@ extern "C" BOOL WINAPI Wrp81LifecycleDestroyWindow(HWND window) noexcept {
 // passes L"ApplicationManager_ImmersiveShellWindow", ex-style 0x8200000,
 // style 0x80000000, hInstance=image base, lpParam=this+0x18 and band 0xC.
 // Only the three authorized classes are retried, and only on NULL +
-// ERROR_ACCESS_DENIED. An integer atom is resolved through GlobalGetAtomNameW,
-// GetAtomNameW, then the map populated by Hooked_RegisterClassExW; GetAtomNameW
-// returned 0 for the observed class atom in the disposable Sandbox.
+// ERROR_ACCESS_DENIED. An integer atom is resolved through the map populated
+// by Hooked_RegisterClassExW, then GlobalGetAtomNameW, then GetAtomNameW;
+// GetAtomNameW returned 0 for the observed class atom in the disposable Sandbox.
 
 static bool Wrp81IsAuthorizedFallbackClass(const wchar_t* className) noexcept {
     if (className == nullptr) {
@@ -2313,7 +2384,8 @@ static bool Wrp81IsAuthorizedFallbackClass(const wchar_t* className) noexcept {
         return std::wcscmp(className,
             L"ApplicationManager_ImmersiveShellWindow") == 0 ||
             std::wcscmp(className, L"Worker Window") == 0 ||
-            std::wcscmp(className, L"ForegroundStaging") == 0;
+            std::wcscmp(className, L"ForegroundStaging") == 0 ||
+            std::wcscmp(className, L"DV2ControlHost") == 0;
     }
     const ATOM atom = static_cast<ATOM>(reinterpret_cast<ULONG_PTR>(className));
     wchar_t resolved[128] = {0};
@@ -2323,7 +2395,8 @@ static bool Wrp81IsAuthorizedFallbackClass(const wchar_t* className) noexcept {
     return std::wcscmp(resolved,
         L"ApplicationManager_ImmersiveShellWindow") == 0 ||
         std::wcscmp(resolved, L"Worker Window") == 0 ||
-        std::wcscmp(resolved, L"ForegroundStaging") == 0;
+        std::wcscmp(resolved, L"ForegroundStaging") == 0 ||
+        std::wcscmp(resolved, L"DV2ControlHost") == 0;
 }
 
 static const wchar_t* Wrp81ClassForLog(const wchar_t* className,
@@ -2590,6 +2663,9 @@ static void Wrp81WideToAsciiBestEffort(const Wrp81UnicodeString* name, char* out
 }
 
 static void Wrp81ProbeModuleShellHookIat(HMODULE module, const char* moduleName, bool patchGetProcAddress);
+static void Wrp81PatchNamespaceImportsForModule(HMODULE module, const char* moduleName,
+    BOOL* shellExecuteEx, BOOL* shellExecute, BOOL* parseDisplayName,
+    BOOL* createItem) noexcept;
 
 static volatile LONG g_twinuiShimState = 0;
 static PVOID g_twinuiNotificationCookie = nullptr;
@@ -2752,6 +2828,13 @@ static void NTAPI Wrp81DllNotification(ULONG reason,
     }
 
     HMODULE module = static_cast<HMODULE>(data->DllBase);
+
+    // Alpha 4: patch namespace-launch imports as soon as a module arrives so
+    // late-loaded shell modules (explorerframe, windows.storage, SHCore, API
+    // sets) are covered in addition to the modules present at hook install.
+    Wrp81PatchNamespaceImportsForModule(module,
+        baseName[0] ? baseName : "(unknown)", nullptr, nullptr, nullptr, nullptr);
+
     if (twinui) {
         Wrp81LogMessage("wrp81: loader notification twinui.pcshell.dll\r\n");
         Wrp81InstallTwinuiCreateWindowInBandShim(module);
@@ -2828,7 +2911,8 @@ extern "C" DWORD Wrp81SqmLanguageProfileDataStub()
 // the same bounded walk; only the thunk matcher differs.
 static BOOL PatchDelayImportSlotCore(HMODULE module, const char* dllName,
     const char* functionName, WORD ordinal, bool byOrdinal,
-    void* newFunction, void** previousFunction) {
+    void* newFunction, void** previousFunction,
+    const char* sourceModule = nullptr, const char** matchedDllName = nullptr) {
     IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
     if (nt == nullptr) {
         return FALSE;
@@ -2915,9 +2999,26 @@ static BOOL PatchDelayImportSlotCore(HMODULE module, const char* dllName,
             if (previousFunction != nullptr) {
                 *previousFunction = reinterpret_cast<void*>(previous);
             }
+            if (matchedDllName != nullptr) {
+                *matchedDllName = importedDll;
+            }
 
-            char line[360] = {0};
-            if (byOrdinal) {
+            char line[480] = {0};
+            if (sourceModule != nullptr && sourceModule[0] != '\0') {
+                if (byOrdinal) {
+                    std::snprintf(line, sizeof(line),
+                        "delay-iat: slot module=%s import=%s#%u old=%p new=%p writeback=%s\r\n",
+                        sourceModule, importedDll, static_cast<unsigned>(ordinal),
+                        reinterpret_cast<void*>(previous), newFunction,
+                        writeOk ? "ok" : "FAIL");
+                } else {
+                    std::snprintf(line, sizeof(line),
+                        "delay-iat: slot module=%s import=%s!%s old=%p new=%p writeback=%s\r\n",
+                        sourceModule, importedDll, functionName,
+                        reinterpret_cast<void*>(previous), newFunction,
+                        writeOk ? "ok" : "FAIL");
+                }
+            } else if (byOrdinal) {
                 std::snprintf(line, sizeof(line),
                     "delay-iat: %s#%u old=%p new=%p writeback=%s\r\n",
                     importedDll, static_cast<unsigned>(ordinal),
@@ -2954,6 +3055,226 @@ extern "C" BOOL Wrp81PatchDelayImportOrdinalSlot(HMODULE module,
     void** previousFunction) {
     return PatchDelayImportSlotCore(module, dllName, nullptr, ordinal, true,
         newFunction, previousFunction);
+}
+
+// ---- Wide import scan (normal + delay + all loaded modules) ---------------
+// Runs under loader lock from the TLS callback, so module enumeration walks the
+// PEB loader list directly instead of calling loader/Toolhelp APIs.
+struct Wrp81LoadedModuleInfo {
+    HMODULE base;
+    char name[64];
+};
+
+struct Wrp81PebLdrEntry {
+    LIST_ENTRY inLoadOrderLinks;
+    LIST_ENTRY inMemoryOrderLinks;
+    LIST_ENTRY inInitializationOrderLinks;
+    PVOID dllBase;
+    PVOID entryPoint;
+    ULONG sizeOfImage;
+    Wrp81UnicodeString fullDllName;
+    Wrp81UnicodeString baseDllName;
+};
+
+struct Wrp81PebLdrData {
+    ULONG length;
+    BOOLEAN initialized;
+    BYTE padding[3];
+    PVOID ssHandle;
+    LIST_ENTRY inLoadOrderModuleList;
+};
+
+static size_t Wrp81CollectLoadedModules(Wrp81LoadedModuleInfo* out,
+    size_t capacity) noexcept {
+    if (out == nullptr || capacity == 0) {
+        return 0;
+    }
+    void* peb = nullptr;
+#if defined(_WIN64)
+    __asm__ __volatile__("movq %%gs:0x60, %0" : "=r"(peb));
+#else
+    __asm__ __volatile__("movl %%fs:0x30, %0" : "=r"(peb));
+#endif
+    if (peb == nullptr) {
+        return 0;
+    }
+    auto* ldr = *reinterpret_cast<Wrp81PebLdrData**>(
+        static_cast<BYTE*>(peb) + 0x18);
+    if (ldr == nullptr) {
+        return 0;
+    }
+    LIST_ENTRY* head = &ldr->inLoadOrderModuleList;
+    size_t count = 0;
+    size_t guard = 0;
+    for (LIST_ENTRY* link = head->Flink;
+         link != nullptr && link != head && guard < 512 && count < capacity;
+         link = link->Flink, ++guard) {
+        auto* entry = reinterpret_cast<Wrp81PebLdrEntry*>(link);
+        if (entry->dllBase == nullptr) {
+            continue;
+        }
+        out[count].base = static_cast<HMODULE>(entry->dllBase);
+        Wrp81WideToAsciiBestEffort(&entry->baseDllName, out[count].name,
+            sizeof(out[count].name));
+        if (out[count].name[0] == '\0') {
+            std::snprintf(out[count].name, sizeof(out[count].name),
+                "module_%p", entry->dllBase);
+        }
+        ++count;
+    }
+    return count;
+}
+
+static BOOL Wrp81PatchFunctionSlotInModule(HMODULE module,
+    const char* moduleName, const char* functionName, void* hookFn,
+    void** firstPrevious) noexcept {
+    if (module == nullptr || functionName == nullptr) {
+        return FALSE;
+    }
+    void* previous = nullptr;
+    const char* matchedDll = nullptr;
+    if (PatchImport(module, nullptr, functionName, 0, false, hookFn,
+            &previous, moduleName, &matchedDll)) {
+        if (previous != nullptr && previous != hookFn &&
+            firstPrevious != nullptr && *firstPrevious == nullptr) {
+            *firstPrevious = previous;
+        }
+        return TRUE;
+    }
+    void* delayPrevious = nullptr;
+    const char* delayDll = nullptr;
+    if (PatchDelayImportSlotCore(module, nullptr, functionName, 0, false,
+            hookFn, &delayPrevious, moduleName, &delayDll)) {
+        if (delayPrevious != nullptr && delayPrevious != hookFn &&
+            firstPrevious != nullptr && *firstPrevious == nullptr) {
+            *firstPrevious = delayPrevious;
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL Wrp81PatchFunctionAcrossModules(const char* functionName,
+    void* hookFn, void** firstPrevious, const char* scanLabel) noexcept {
+    Wrp81LoadedModuleInfo modules[128] = {};
+    const size_t count = Wrp81CollectLoadedModules(modules, 128);
+    HMODULE host = GetModuleHandleW(nullptr);
+    bool hostSeen = false;
+    int patched = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (modules[i].base == host) {
+            hostSeen = true;
+        }
+        if (Wrp81PatchFunctionSlotInModule(modules[i].base, modules[i].name,
+                functionName, hookFn, firstPrevious)) {
+            ++patched;
+        }
+    }
+    if (!hostSeen && host != nullptr) {
+        if (Wrp81PatchFunctionSlotInModule(host, "host", functionName,
+                hookFn, firstPrevious)) {
+            ++patched;
+        }
+    }
+    char line[320] = {};
+    std::snprintf(line, sizeof(line),
+        "iat: scan %s func=%s modules=%zu patched=%d result=%s\r\n",
+        scanLabel != nullptr ? scanLabel : "wide", functionName,
+        count + (hostSeen ? static_cast<size_t>(0) : static_cast<size_t>(1)),
+        patched, patched > 0 ? "found" : "missing");
+    Wrp81LogMessage(line);
+    return patched > 0 ? TRUE : FALSE;
+}
+
+static void Wrp81StoreNamespaceReal(const char* functionName, void* previous,
+    void* hookFn) noexcept {
+    if (functionName == nullptr || previous == nullptr || previous == hookFn) {
+        return;
+    }
+    if (std::strcmp(functionName, "ShellExecuteExW") == 0) {
+        Wrp81SetRealShellExecuteExW(previous);
+    } else if (std::strcmp(functionName, "ShellExecuteW") == 0) {
+        Wrp81SetRealShellExecuteW(previous);
+    } else if (std::strcmp(functionName, "SHParseDisplayName") == 0) {
+        Wrp81SetRealSHParseDisplayName(previous);
+    } else if (std::strcmp(functionName, "SHCreateItemFromParsingName") == 0) {
+        Wrp81SetRealSHCreateItemFromParsingName(previous);
+    }
+}
+
+static bool Wrp81AddressInsideModule(HMODULE module, void* address) noexcept {
+    if (module == nullptr || address == nullptr) {
+        return false;
+    }
+    IMAGE_NT_HEADERS* nt = GetNtHeaders(module);
+    if (nt == nullptr || nt->OptionalHeader.SizeOfImage == 0) {
+        return false;
+    }
+    const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+    const uintptr_t value = reinterpret_cast<uintptr_t>(address);
+    return value >= base &&
+        value < base + static_cast<uintptr_t>(nt->OptionalHeader.SizeOfImage);
+}
+
+static void* Wrp81ResolveShell32NamespaceExport(const char* functionName) noexcept {
+    HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+    if (shell32 == nullptr || functionName == nullptr) {
+        return nullptr;
+    }
+    FARPROC proc = GetProcAddress(shell32, functionName);
+    void* resolved = nullptr;
+    std::memcpy(&resolved, &proc, sizeof(resolved));
+    return resolved;
+}
+
+static void Wrp81PatchNamespaceImportsForModule(HMODULE module,
+    const char* moduleName, BOOL* shellExecuteEx, BOOL* shellExecute,
+    BOOL* parseDisplayName, BOOL* createItem) noexcept {
+    struct NamespaceHookEntry {
+        const char* name;
+        void* hookFn;
+        BOOL* patchedOut;
+    };
+    const NamespaceHookEntry entries[] = {
+        {"ShellExecuteExW", reinterpret_cast<void*>(&Hooked_ShellExecuteExW),
+            shellExecuteEx},
+        {"ShellExecuteW", reinterpret_cast<void*>(&Hooked_ShellExecuteW),
+            shellExecute},
+        {"SHParseDisplayName",
+            reinterpret_cast<void*>(&Hooked_SHParseDisplayName),
+            parseDisplayName},
+        {"SHCreateItemFromParsingName",
+            reinterpret_cast<void*>(&Hooked_SHCreateItemFromParsingName),
+            createItem},
+    };
+    for (const NamespaceHookEntry& entry : entries) {
+        void* previous = nullptr;
+        if (Wrp81PatchFunctionSlotInModule(module,
+                moduleName != nullptr ? moduleName : "(unknown)",
+                entry.name, entry.hookFn, &previous)) {
+            // An unresolved delay-import slot points at a per-module thunk, not
+            // the OS export. Forward to shell32 directly so calling the hook
+            // cannot recurse into or be overwritten by the delay-load stub.
+            void* real = previous;
+            if (Wrp81AddressInsideModule(module, previous)) {
+                void* resolved = Wrp81ResolveShell32NamespaceExport(entry.name);
+                if (resolved != nullptr) {
+                    real = resolved;
+                } else {
+                    char line[320] = {};
+                    std::snprintf(line, sizeof(line),
+                        "iat: slot module=%s func=%s unresolved delay thunk %p\r\n",
+                        moduleName != nullptr ? moduleName : "(unknown)",
+                        entry.name, previous);
+                    Wrp81LogMessage(line);
+                }
+            }
+            Wrp81StoreNamespaceReal(entry.name, real, entry.hookFn);
+            if (entry.patchedOut != nullptr) {
+                *entry.patchedOut = TRUE;
+            }
+        }
+    }
 }
 
 extern "C" size_t WINAPI Wrp81FormatOrdinal2564Diagnostic(
@@ -4874,12 +5195,13 @@ static bool Wrp81ThemeClassLookup(HTHEME hTheme, wchar_t* out,
 }
 
 using OpenThemeDataFn = HTHEME (WINAPI *)(HWND, LPCWSTR);
+using OpenNcThemeDataFn = HTHEME (WINAPI *)(HWND, LPCWSTR);
 using OpenThemeDataExFn = HTHEME (WINAPI *)(HWND, LPCWSTR, DWORD);
 using GetThemePartSizeFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, LPCRECT,
     int, SIZE*);
 using GetThemeMarginsFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, int,
     LPCRECT, Wrp81Margins*);
-using GetThemeColorFn = COLORREF (WINAPI *)(HTHEME, int, int, int);
+using GetThemeColorFn = HRESULT (WINAPI *)(HTHEME, int, int, int, COLORREF*);
 using DrawThemeTextFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, LPCWSTR,
     int, DWORD, DWORD, LPCRECT);
 using DrawThemeTextExFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int, LPCWSTR,
@@ -4889,6 +5211,7 @@ using SetWindowPosFn = BOOL (WINAPI *)(HWND, HWND, int, int, int, int, UINT);
 using MoveWindowFn = BOOL (WINAPI *)(HWND, int, int, int, int, BOOL);
 
 static OpenThemeDataFn g_realOpenThemeData = nullptr;
+static OpenNcThemeDataFn g_realOpenNcThemeData = nullptr;
 static OpenThemeDataExFn g_realOpenThemeDataEx = nullptr;
 static GetThemePartSizeFn g_realGetThemePartSize = nullptr;
 static GetThemeMarginsFn g_realGetThemeMargins = nullptr;
@@ -4925,13 +5248,612 @@ static Fn Wrp81ResolveUxtheme(Fn* slot, LPCSTR name) noexcept {
     return *slot;
 }
 
+// ---- Process-local Windows 8.1 visual style (aero.msstyles) ----------------
+// The 8.1 uxtheme.dll export table forwards ordinal 2 (OpenThemeFile) and
+// ordinal 3 (CloseThemeFile) to SHUNIMPL.#440/#441, whose stubs return
+// E_NOTIMPL. The working 8.1 per-process path is GetThemeDefaults (ordinal 7)
+// + LoaderLoadTheme (ordinal 92) to build the shared/non-shared sections, then
+// a local "thmfile" wrapper consumed by OpenThemeDataFromFile (ordinal 16).
+// Only this process's memory sections are used; no registry/global theme state
+// is written.
+using GetThemeDefaultsFn = HRESULT (WINAPI *)(LPCWSTR, LPWSTR, DWORD,
+    LPWSTR, DWORD);
+using LoaderLoadThemeFn = HRESULT (WINAPI *)(
+    HANDLE, HINSTANCE, LPCWSTR, LPCWSTR, LPCWSTR,
+    HANDLE*, LPWSTR, int,
+    HANDLE*, LPWSTR, int,
+    PVOID, HANDLE*, int, int, BOOL);
+using OpenThemeDataFromFileFn = HTHEME (WINAPI *)(HANDLE, HWND, LPCWSTR,
+    DWORD);
+
+struct Wrp81ThemeFileLocal {
+    char header[8];
+    LPVOID sharedSectionView;
+    HANDLE sharedSectionHandle;
+    LPVOID nonSharedSectionView;
+    HANDLE nonSharedSectionHandle;
+    char end[4];
+};
+static_assert(sizeof(Wrp81ThemeFileLocal) == 48,
+    "8.1 uxtheme thmfile wrapper must be 48 bytes");
+
+static GetThemeDefaultsFn g_realGetThemeDefaults81 = nullptr;
+static LoaderLoadThemeFn g_realLoaderLoadTheme81 = nullptr;
+static OpenThemeDataFromFileFn g_realOpenThemeDataFromFile81 = nullptr;
+static Wrp81ThemeFileLocal* g_themeFile81Storage = nullptr;
+static HANDLE g_hThemeFile81 = nullptr;
+static INIT_ONCE g_theme81InitOnce = INIT_ONCE_STATIC_INIT;
+static LONG g_theme81Available = 0;
+static DWORD g_theme81InitError = 0;
+static wchar_t g_theme81Path[MAX_PATH] = {0};
+static wchar_t g_theme81UxthemePath[MAX_PATH] = {0};
+
+static void Wrp81WideToUtf8(const wchar_t* in, char* out,
+    size_t outSize) noexcept {
+    if (out == nullptr || outSize == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (in == nullptr || in[0] == L'\0') {
+        return;
+    }
+    WideCharToMultiByte(CP_UTF8, 0, in, -1, out,
+        static_cast<int>(outSize), nullptr, nullptr);
+    out[outSize - 1] = '\0';
+}
+
+static void Wrp81Theme81ModuleDirectory(wchar_t (&dir)[MAX_PATH]) noexcept {
+    dir[0] = L'\0';
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&Wrp81Theme81ModuleDirectory), &self) ||
+        self == nullptr) {
+        return;
+    }
+    const DWORD length = GetModuleFileNameW(self, dir, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        dir[0] = L'\0';
+        return;
+    }
+    wchar_t* slash = std::wcsrchr(dir, L'\\');
+    if (slash == nullptr) {
+        dir[0] = L'\0';
+        return;
+    }
+    *(slash + 1) = L'\0';
+}
+
+extern "C" BOOL WINAPI Wrp81ForceAeroliteEnabled() noexcept {
+    wchar_t value[8] = {0};
+    const DWORD length = GetEnvironmentVariableW(
+        L"EXPLORER81_FORCE_AEROLITE", value, ARRAYSIZE(value));
+    return length == 1 && value[0] == L'1';
+}
+
+static const wchar_t* Wrp81Theme81FileSuffix(BOOL forceAerolite) noexcept {
+    return forceAerolite
+        ? L"themes\\win81\\aerolite.msstyles"
+        : L"themes\\win81\\aero.msstyles";
+}
+
+extern "C" BOOL WINAPI Wrp81BuildTheme81PathForMode(
+    const wchar_t* baseDir, BOOL forceAerolite, wchar_t* out,
+    size_t outChars) noexcept {
+    if (out == nullptr || outChars == 0) {
+        return FALSE;
+    }
+    out[0] = L'\0';
+    const wchar_t* suffix = Wrp81Theme81FileSuffix(forceAerolite);
+    const size_t suffixLen = std::wcslen(suffix);
+    if (baseDir == nullptr || baseDir[0] == L'\0') {
+        if (suffixLen + 1 > outChars) {
+            return FALSE;
+        }
+        std::wcsncpy(out, suffix, outChars - 1);
+        out[outChars - 1] = L'\0';
+        return TRUE;
+    }
+    const size_t baseLen = std::wcslen(baseDir);
+    const bool hasSeparator = baseDir[baseLen - 1] == L'\\' ||
+        baseDir[baseLen - 1] == L'/';
+    const size_t separatorLen = hasSeparator ? 0 : 1;
+    if (baseLen + separatorLen + suffixLen + 1 > outChars) {
+        return FALSE;
+    }
+    std::wcsncpy(out, baseDir, outChars - 1);
+    out[outChars - 1] = L'\0';
+    size_t pos = baseLen;
+    if (!hasSeparator) {
+        out[pos++] = L'\\';
+    }
+    std::wcsncpy(out + pos, suffix, outChars - pos - 1);
+    out[pos + suffixLen] = L'\0';
+    return TRUE;
+}
+
+static void Wrp81Theme81BuildPath(wchar_t (&themePath)[MAX_PATH]) noexcept {
+    themePath[0] = L'\0';
+    wchar_t fallbackPath[MAX_PATH] = {0};
+    wchar_t dir[MAX_PATH] = {0};
+    Wrp81Theme81ModuleDirectory(dir);
+    const BOOL forceAerolite = Wrp81ForceAeroliteEnabled();
+    if (!Wrp81BuildTheme81PathForMode(
+            dir[0] != L'\0' ? dir : nullptr, forceAerolite, fallbackPath,
+            ARRAYSIZE(fallbackPath))) {
+        const wchar_t* suffix = Wrp81Theme81FileSuffix(forceAerolite);
+        std::wcsncpy(fallbackPath, suffix, MAX_PATH - 1);
+        fallbackPath[MAX_PATH - 1] = L'\0';
+    }
+    wchar_t envOverride[MAX_PATH] = {0};
+    const DWORD envLen = GetEnvironmentVariableW(
+        L"EXPLORER81_THEME_PATH", envOverride, ARRAYSIZE(envOverride));
+    const wchar_t* envPtr = (envLen > 0 && envLen < ARRAYSIZE(envOverride))
+        ? envOverride : nullptr;
+    wchar_t candidate[MAX_PATH] = {0};
+    bool usedOverride = false;
+    if (envPtr != nullptr &&
+        wrp81::ResolveSlotThemeOverridePath(envPtr, fallbackPath,
+            candidate, ARRAYSIZE(candidate))) {
+        const DWORD attrs = GetFileAttributesW(candidate);
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            std::wcsncpy(themePath, candidate, MAX_PATH - 1);
+            themePath[MAX_PATH - 1] = L'\0';
+            usedOverride = true;
+        }
+    }
+    if (!usedOverride) {
+        std::wcsncpy(themePath, fallbackPath, MAX_PATH - 1);
+        themePath[MAX_PATH - 1] = L'\0';
+    }
+    char narrowPath[MAX_PATH] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, themePath, -1, narrowPath,
+        static_cast<int>(sizeof(narrowPath)) - 1, nullptr, nullptr);
+    wchar_t muiPath[MAX_PATH] = {0};
+    bool muiExists = false;
+    if (wrp81::BuildSlotThemeMuiPath(themePath, L"en-US",
+            muiPath, ARRAYSIZE(muiPath))) {
+        const DWORD muiAttrs = GetFileAttributesW(muiPath);
+        muiExists = muiAttrs != INVALID_FILE_ATTRIBUTES &&
+            (muiAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    }
+    char narrowMui[MAX_PATH] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, muiPath, -1, narrowMui,
+        static_cast<int>(sizeof(narrowMui)) - 1, nullptr, nullptr);
+    char line[MAX_PATH * 2 + 160] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme slot-path source=%s path=\"%s\" mui_ok=%d mui=\"%s\"\r\n",
+        usedOverride ? "env-override" : "slot-default", narrowPath,
+        muiExists ? 1 : 0, narrowMui);
+    Wrp81LogMessage(line);
+}
+
+template<typename Fn>
+static Fn Wrp81ResolveUxthemeOrdinal(Fn* slot, WORD ordinal) noexcept {
+    if (*slot != nullptr) {
+        return *slot;
+    }
+    HMODULE uxtheme = Wrp81UxthemeModule();
+    if (uxtheme == nullptr) {
+        return nullptr;
+    }
+    FARPROC proc = GetProcAddress(uxtheme,
+        reinterpret_cast<LPCSTR>(static_cast<ULONG_PTR>(ordinal)));
+    if (proc != nullptr) {
+        Fn resolved = nullptr;
+        std::memcpy(&resolved, &proc, sizeof(resolved));
+        *slot = resolved;
+    }
+    return *slot;
+}
+
+static BOOL CALLBACK Wrp81InitThemeFile81Once(PINIT_ONCE, PVOID, PVOID*) {
+    SetLastError(0);
+    HMODULE uxtheme = Wrp81UxthemeModule();
+    const DWORD moduleError = GetLastError();
+    g_theme81UxthemePath[0] = L'\0';
+    if (uxtheme != nullptr) {
+        GetModuleFileNameW(uxtheme, g_theme81UxthemePath, MAX_PATH);
+        g_theme81UxthemePath[MAX_PATH - 1] = L'\0';
+    }
+    Wrp81Theme81BuildPath(g_theme81Path);
+    g_theme81InitError = moduleError;
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
+
+    SetLastError(0);
+    g_realGetThemeDefaults81 =
+        Wrp81ResolveUxthemeOrdinal(&g_realGetThemeDefaults81, 7);
+    const DWORD defaultsResolveError =
+        g_realGetThemeDefaults81 != nullptr ? 0 : GetLastError();
+    SetLastError(0);
+    g_realLoaderLoadTheme81 =
+        Wrp81ResolveUxthemeOrdinal(&g_realLoaderLoadTheme81, 92);
+    const DWORD loaderResolveError =
+        g_realLoaderLoadTheme81 != nullptr ? 0 : GetLastError();
+    SetLastError(0);
+    g_realOpenThemeDataFromFile81 =
+        Wrp81ResolveUxthemeOrdinal(&g_realOpenThemeDataFromFile81, 16);
+    const DWORD openResolveError =
+        g_realOpenThemeDataFromFile81 != nullptr ? 0 : GetLastError();
+
+    char uxPath[768] = {0};
+    char themePath[768] = {0};
+    Wrp81WideToUtf8(g_theme81UxthemePath, uxPath, sizeof(uxPath));
+    Wrp81WideToUtf8(g_theme81Path, themePath, sizeof(themePath));
+    char line[2048] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 init api uxtheme=\"%s\" base=%p module_err=%lu "
+        "GetThemeDefaults#7=%p LoaderLoadTheme#92=%p "
+        "OpenThemeDataFromFile#16=%p resolve_err=(%lu,%lu,%lu) "
+        "method=LoadThemeSections3c-local-thmfile ord2/ord3=SHUNIMPL-skipped%s\r\n",
+        uxPath, reinterpret_cast<void*>(uxtheme),
+        static_cast<unsigned long>(moduleError),
+        reinterpret_cast<void*>(g_realGetThemeDefaults81),
+        reinterpret_cast<void*>(g_realLoaderLoadTheme81),
+        reinterpret_cast<void*>(g_realOpenThemeDataFromFile81),
+        static_cast<unsigned long>(defaultsResolveError),
+        static_cast<unsigned long>(loaderResolveError),
+        static_cast<unsigned long>(openResolveError),
+        forceAerolite ? " forced_aerolite=1" : "");
+    Wrp81LogMessage(line);
+
+    if (g_realGetThemeDefaults81 == nullptr ||
+        g_realLoaderLoadTheme81 == nullptr ||
+        g_realOpenThemeDataFromFile81 == nullptr) {
+        g_theme81InitError = defaultsResolveError != 0 ? defaultsResolveError
+            : (loaderResolveError != 0 ? loaderResolveError
+            : (openResolveError != 0 ? openResolveError : ERROR_PROC_NOT_FOUND));
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 init FAIL missing-api hr=0x%08lX path=\"%s\" "
+            "GetLastError=%lu\r\n",
+            static_cast<unsigned long>(HRESULT_FROM_WIN32(g_theme81InitError)),
+            themePath, static_cast<unsigned long>(g_theme81InitError));
+        Wrp81LogMessage(line);
+        Wrp81FlushLog();
+        return TRUE;
+    }
+
+    wchar_t gotColor[260] = {0};
+    wchar_t gotSize[260] = {0};
+    SetLastError(0);
+    const HRESULT defaultsHr = g_realGetThemeDefaults81(g_theme81Path,
+        gotColor, ARRAYSIZE(gotColor), gotSize, ARRAYSIZE(gotSize));
+    const DWORD defaultsError = GetLastError();
+    if (SUCCEEDED(defaultsHr)) {
+        gotColor[ARRAYSIZE(gotColor) - 1] = L'\0';
+        gotSize[ARRAYSIZE(gotSize) - 1] = L'\0';
+    }
+    wchar_t useColor[260] = L"NormalColor";
+    wchar_t useSize[260] = L"NormalSize";
+    bool usedFallbackDefaults = true;
+    if (SUCCEEDED(defaultsHr) && gotColor[0] != L'\0' &&
+        gotSize[0] != L'\0') {
+        std::wcsncpy(useColor, gotColor, ARRAYSIZE(useColor) - 1);
+        useColor[ARRAYSIZE(useColor) - 1] = L'\0';
+        std::wcsncpy(useSize, gotSize, ARRAYSIZE(useSize) - 1);
+        useSize[ARRAYSIZE(useSize) - 1] = L'\0';
+        usedFallbackDefaults = false;
+    }
+    char gotColorUtf8[768] = {0};
+    char gotSizeUtf8[768] = {0};
+    char useColorUtf8[768] = {0};
+    char useSizeUtf8[768] = {0};
+    Wrp81WideToUtf8(gotColor, gotColorUtf8, sizeof(gotColorUtf8));
+    Wrp81WideToUtf8(gotSize, gotSizeUtf8, sizeof(gotSizeUtf8));
+    Wrp81WideToUtf8(useColor, useColorUtf8, sizeof(useColorUtf8));
+    Wrp81WideToUtf8(useSize, useSizeUtf8, sizeof(useSizeUtf8));
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 defaults hr=0x%08lX err=%lu got_color=\"%s\" "
+        "got_size=\"%s\" use_color=\"%s\" use_size=\"%s\" fallback=%d\r\n",
+        static_cast<unsigned long>(defaultsHr),
+        static_cast<unsigned long>(defaultsError),
+        gotColorUtf8, gotSizeUtf8, useColorUtf8, useSizeUtf8,
+        usedFallbackDefaults ? 1 : 0);
+    Wrp81LogMessage(line);
+
+    HANDLE sharedSection = nullptr;
+    HANDLE nonSharedSection = nullptr;
+    SetLastError(0);
+    const HRESULT loaderHr = g_realLoaderLoadTheme81(nullptr, nullptr,
+        g_theme81Path, useColor, useSize,
+        &sharedSection, nullptr, 0,
+        &nonSharedSection, nullptr, 0,
+        nullptr, nullptr, 0, 0, FALSE);
+    const DWORD loaderError = GetLastError();
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 loader hr=0x%08lX err=%lu shared_section=%p "
+        "nonshared_section=%p\r\n",
+        static_cast<unsigned long>(loaderHr),
+        static_cast<unsigned long>(loaderError),
+        sharedSection, nonSharedSection);
+    Wrp81LogMessage(line);
+    if (FAILED(loaderHr) || sharedSection == nullptr ||
+        nonSharedSection == nullptr) {
+        if (nonSharedSection != nullptr) {
+            CloseHandle(nonSharedSection);
+        }
+        if (sharedSection != nullptr) {
+            CloseHandle(sharedSection);
+        }
+        g_theme81InitError = loaderError != 0 ? loaderError
+            : ERROR_BAD_FORMAT;
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 init FAIL loader hr=0x%08lX path=\"%s\" "
+            "GetLastError=%lu\r\n",
+            static_cast<unsigned long>(loaderHr), themePath,
+            static_cast<unsigned long>(g_theme81InitError));
+        Wrp81LogMessage(line);
+        Wrp81FlushLog();
+        return TRUE;
+    }
+
+    SetLastError(0);
+    LPVOID sharedView = MapViewOfFile(sharedSection, FILE_MAP_READ, 0, 0, 0);
+    const DWORD sharedViewError = sharedView != nullptr ? 0 : GetLastError();
+    LPVOID nonSharedView = nullptr;
+    DWORD nonSharedViewError = 0;
+    if (sharedView != nullptr) {
+        SetLastError(0);
+        nonSharedView = MapViewOfFile(nonSharedSection, FILE_MAP_READ,
+            0, 0, 0);
+        nonSharedViewError = nonSharedView != nullptr ? 0 : GetLastError();
+    }
+    if (sharedView == nullptr || nonSharedView == nullptr) {
+        if (nonSharedView != nullptr) {
+            UnmapViewOfFile(nonSharedView);
+        }
+        if (sharedView != nullptr) {
+            UnmapViewOfFile(sharedView);
+        }
+        CloseHandle(nonSharedSection);
+        CloseHandle(sharedSection);
+        g_theme81InitError = sharedViewError != 0 ? sharedViewError
+            : nonSharedViewError;
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 init FAIL map shared_err=%lu nonshared_err=%lu "
+            "GetLastError=%lu path=\"%s\"\r\n",
+            static_cast<unsigned long>(sharedViewError),
+            static_cast<unsigned long>(nonSharedViewError),
+            static_cast<unsigned long>(g_theme81InitError), themePath);
+        Wrp81LogMessage(line);
+        Wrp81FlushLog();
+        return TRUE;
+    }
+
+    auto* localFile = static_cast<Wrp81ThemeFileLocal*>(
+        HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+            sizeof(Wrp81ThemeFileLocal)));
+    if (localFile == nullptr) {
+        UnmapViewOfFile(nonSharedView);
+        UnmapViewOfFile(sharedView);
+        CloseHandle(nonSharedSection);
+        CloseHandle(sharedSection);
+        g_theme81InitError = GetLastError() != 0 ? GetLastError()
+            : ERROR_NOT_ENOUGH_MEMORY;
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 init FAIL alloc GetLastError=%lu path=\"%s\"\r\n",
+            static_cast<unsigned long>(g_theme81InitError), themePath);
+        Wrp81LogMessage(line);
+        Wrp81FlushLog();
+        return TRUE;
+    }
+    std::memcpy(localFile->header, "thmfile", 7);
+    std::memcpy(localFile->end, "end", 3);
+    localFile->sharedSectionView = sharedView;
+    localFile->sharedSectionHandle = sharedSection;
+    localFile->nonSharedSectionView = nonSharedView;
+    localFile->nonSharedSectionHandle = nonSharedSection;
+    g_themeFile81Storage = localFile;
+    g_hThemeFile81 = reinterpret_cast<HANDLE>(localFile);
+    g_theme81InitError = 0;
+    InterlockedExchange(&g_theme81Available, 1);
+
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 init handle=%p path=\"%s\" uxtheme=\"%s\" "
+        "shared_section=%p nonshared_section=%p shared_view=%p "
+        "nonshared_view=%p GetLastError=%lu\r\n",
+        reinterpret_cast<void*>(g_hThemeFile81), themePath, uxPath,
+        sharedSection, nonSharedSection, sharedView, nonSharedView,
+        static_cast<unsigned long>(GetLastError()));
+    Wrp81LogMessage(line);
+    Wrp81FlushLog();
+    return TRUE;
+}
+
+static bool Wrp81EnsureThemeFile81() noexcept {
+    InitOnceExecuteOnce(&g_theme81InitOnce, &Wrp81InitThemeFile81Once,
+        nullptr, nullptr);
+    return InterlockedCompareExchange(&g_theme81Available, 0, 0) != 0 &&
+        g_hThemeFile81 != nullptr &&
+        g_realOpenThemeDataFromFile81 != nullptr;
+}
+
+static void Wrp81ReleaseThemeFile81() noexcept {
+    Wrp81ThemeFileLocal* localFile = g_themeFile81Storage;
+    if (localFile == nullptr) {
+        localFile = reinterpret_cast<Wrp81ThemeFileLocal*>(g_hThemeFile81);
+    }
+    if (localFile == nullptr) {
+        return;
+    }
+    BOOL unmapNonShared = TRUE;
+    BOOL unmapShared = TRUE;
+    BOOL closeNonShared = TRUE;
+    BOOL closeShared = TRUE;
+    SetLastError(0);
+    if (localFile->nonSharedSectionView != nullptr) {
+        unmapNonShared = UnmapViewOfFile(localFile->nonSharedSectionView);
+    }
+    if (localFile->sharedSectionView != nullptr) {
+        unmapShared = UnmapViewOfFile(localFile->sharedSectionView);
+    }
+    if (localFile->nonSharedSectionHandle != nullptr) {
+        closeNonShared = CloseHandle(localFile->nonSharedSectionHandle);
+    }
+    if (localFile->sharedSectionHandle != nullptr) {
+        closeShared = CloseHandle(localFile->sharedSectionHandle);
+    }
+    const DWORD error = GetLastError();
+    const HANDLE handle = g_hThemeFile81;
+    g_hThemeFile81 = nullptr;
+    g_themeFile81Storage = nullptr;
+    InterlockedExchange(&g_theme81Available, 0);
+    HeapFree(GetProcessHeap(), 0, localFile);
+    char line[320] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 unload handle=%p unmap=(%d,%d) close=(%d,%d) "
+        "GetLastError=%lu\r\n",
+        reinterpret_cast<void*>(handle),
+        static_cast<int>(unmapNonShared), static_cast<int>(unmapShared),
+        static_cast<int>(closeNonShared), static_cast<int>(closeShared),
+        static_cast<unsigned long>(error));
+    Wrp81LogMessage(line);
+    Wrp81FlushLog();
+}
+
+static bool Wrp81Theme81TokenIsShell(const wchar_t* token, size_t length) noexcept {
+    static const wchar_t* const kShellTokens[] = {
+        L"clock", L"taskbar", L"taskband", L"tray", L"flyout", L"shell", L"menu"
+    };
+    for (const wchar_t* needle : kShellTokens) {
+        const size_t needleLen = std::wcslen(needle);
+        if (needleLen == 0 || length < needleLen) {
+            continue;
+        }
+        for (size_t i = 0; i + needleLen <= length; ++i) {
+            bool matched = true;
+            for (size_t j = 0; j < needleLen; ++j) {
+                wchar_t ch = token[i + j];
+                if (ch >= L'A' && ch <= L'Z') {
+                    ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                }
+                if (ch != needle[j]) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool Wrp81Theme81RouteClass(LPCWSTR classList) noexcept {
+    if (classList == nullptr || IS_INTRESOURCE(classList)) {
+        return false;
+    }
+    const wchar_t* cursor = classList;
+    while (*cursor != L'\0') {
+        while (*cursor == L' ' || *cursor == L'\t' || *cursor == L';') {
+            ++cursor;
+        }
+        const wchar_t* start = cursor;
+        while (*cursor != L'\0' && *cursor != L';') {
+            ++cursor;
+        }
+        size_t length = static_cast<size_t>(cursor - start);
+        while (length > 0 &&
+            (start[length - 1] == L' ' || start[length - 1] == L'\t')) {
+            --length;
+        }
+        if (length > 0 && Wrp81Theme81TokenIsShell(start, length)) {
+            return true;
+        }
+        if (*cursor == L';') {
+            ++cursor;
+        }
+    }
+    return false;
+}
+
+extern "C" BOOL WINAPI Wrp81AeroliteThemePartSizeShim(
+    BOOL forceAerolite, const wchar_t* cls, int partId, long hr,
+    int inCx, int inCy, int* outCx, int* outCy, long* outHr) noexcept {
+    if (outCx != nullptr) *outCx = inCx;
+    if (outCy != nullptr) *outCy = inCy;
+    if (outHr != nullptr) *outHr = hr;
+    if (!forceAerolite || cls == nullptr ||
+        std::wcsstr(cls, L"TaskBand2") == nullptr || partId != 13) {
+        return FALSE;
+    }
+    const bool notFound = hr == static_cast<long>(0x80070490L);
+    const bool failed = FAILED(static_cast<HRESULT>(hr));
+    const bool degenerate = hr == 0 && (inCx < 8 || inCy < 32);
+    if (!notFound && !failed && !degenerate) {
+        return FALSE;
+    }
+    if (outCx != nullptr) *outCx = 54;
+    if (outCy != nullptr) *outCy = 40;
+    if (outHr != nullptr) *outHr = 0;
+    return TRUE;
+}
+
+extern "C" BOOL WINAPI Wrp81AeroliteThemeMarginsShim(
+    BOOL forceAerolite, const wchar_t* cls, int partId, long hr,
+    int inLeft, int inRight, int inTop, int inBottom,
+    int* outLeft, int* outRight, int* outTop, int* outBottom,
+    long* outHr) noexcept {
+    if (outLeft != nullptr) *outLeft = inLeft;
+    if (outRight != nullptr) *outRight = inRight;
+    if (outTop != nullptr) *outTop = inTop;
+    if (outBottom != nullptr) *outBottom = inBottom;
+    if (outHr != nullptr) *outHr = hr;
+    if (!forceAerolite || cls == nullptr ||
+        std::wcsstr(cls, L"TaskBand2") == nullptr || partId != 13) {
+        return FALSE;
+    }
+    const bool notFound = hr == static_cast<long>(0x80070490L);
+    const bool failed = FAILED(static_cast<HRESULT>(hr));
+    if (!notFound && !failed) {
+        return FALSE;
+    }
+    if (outLeft != nullptr) *outLeft = 0;
+    if (outRight != nullptr) *outRight = 0;
+    if (outTop != nullptr) *outTop = 0;
+    if (outBottom != nullptr) *outBottom = 0;
+    if (outHr != nullptr) *outHr = 0;
+    return TRUE;
+}
+
 static HTHEME WINAPI Hooked_OpenThemeData(HWND hwnd, LPCWSTR classList)
     noexcept {
     const DWORD entryError = GetLastError();
-    OpenThemeDataFn real = Wrp81ResolveUxtheme(&g_realOpenThemeData,
-        "OpenThemeData");
-    const HTHEME result = real != nullptr ? real(hwnd, classList) : nullptr;
-    const DWORD error = GetLastError();
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
+    const bool routedWin81 = Wrp81Theme81RouteClass(classList) &&
+        Wrp81EnsureThemeFile81();
+    HTHEME fromFile = nullptr;
+    HTHEME result = nullptr;
+    DWORD fromFileError = 0;
+    DWORD error = 0;
+    bool fallback = false;
+    if (routedWin81) {
+        OpenThemeDataFromFileFn fromFileFn = g_realOpenThemeDataFromFile81;
+        if (fromFileFn != nullptr) {
+            SetLastError(0);
+            fromFile = fromFileFn(g_hThemeFile81, hwnd, classList, 0);
+            fromFileError = GetLastError();
+            result = fromFile;
+        }
+        if (result == nullptr) {
+            OpenThemeDataFn real = Wrp81ResolveUxtheme(&g_realOpenThemeData,
+                "OpenThemeData");
+            SetLastError(0);
+            result = real != nullptr ? real(hwnd, classList) : nullptr;
+            error = GetLastError();
+            fallback = true;
+        } else {
+            error = fromFileError;
+        }
+    } else {
+        OpenThemeDataFn real = Wrp81ResolveUxtheme(&g_realOpenThemeData,
+            "OpenThemeData");
+        SetLastError(0);
+        result = real != nullptr ? real(hwnd, classList) : nullptr;
+        error = GetLastError();
+    }
     Wrp81ThemeClassRecord(result, classList);
     char caller[160] = {0};
     DescribeLifecycleCaller(
@@ -4939,13 +5861,92 @@ static HTHEME WINAPI Hooked_OpenThemeData(HWND hwnd, LPCWSTR classList)
         caller, sizeof(caller));
     char narrowClass[256] = {0};
     NarrowClassName(classList, narrowClass, sizeof(narrowClass));
-    char line[448] = {0};
-    std::snprintf(line, sizeof(line),
-        "wrp81: theme OpenThemeData class=%s hwnd=%p -> hTheme=%p caller=%s "
-        "err=%lu\r\n",
-        narrowClass, reinterpret_cast<void*>(hwnd),
-        reinterpret_cast<void*>(result), caller,
-        static_cast<unsigned long>(error));
+    char line[640] = {0};
+    if (routedWin81) {
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme OpenThemeData class=%s hwnd=%p -> hTheme=%p "
+            "route=%s fromFile=%p fallback=%d fromFileErr=%lu caller=%s "
+            "err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hwnd),
+            reinterpret_cast<void*>(result),
+            forceAerolite ? "aerolite" : "win81",
+            reinterpret_cast<void*>(fromFile),
+            fallback ? 1 : 0, static_cast<unsigned long>(fromFileError),
+            caller, static_cast<unsigned long>(error));
+    } else {
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme OpenThemeData class=%s hwnd=%p -> hTheme=%p caller=%s "
+            "err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hwnd),
+            reinterpret_cast<void*>(result), caller,
+            static_cast<unsigned long>(error));
+    }
+    Wrp81LogMessage(line);
+    SetLastError(entryError);
+    return result;
+}
+
+static HTHEME WINAPI Hooked_OpenNcThemeData(HWND hwnd, LPCWSTR classList)
+    noexcept {
+    const DWORD entryError = GetLastError();
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
+    const bool routedWin81 = Wrp81Theme81RouteClass(classList) &&
+        Wrp81EnsureThemeFile81();
+    HTHEME fromFile = nullptr;
+    HTHEME result = nullptr;
+    DWORD fromFileError = 0;
+    DWORD error = 0;
+    bool fallback = false;
+    if (routedWin81) {
+        OpenThemeDataFromFileFn fromFileFn = g_realOpenThemeDataFromFile81;
+        if (fromFileFn != nullptr) {
+            SetLastError(0);
+            fromFile = fromFileFn(g_hThemeFile81, hwnd, classList, 0);
+            fromFileError = GetLastError();
+            result = fromFile;
+        }
+        if (result == nullptr) {
+            OpenNcThemeDataFn real = g_realOpenNcThemeData;
+            SetLastError(0);
+            result = real != nullptr ? real(hwnd, classList) : nullptr;
+            error = GetLastError();
+            fallback = true;
+        } else {
+            error = fromFileError;
+        }
+    } else {
+        OpenNcThemeDataFn real = g_realOpenNcThemeData;
+        SetLastError(0);
+        result = real != nullptr ? real(hwnd, classList) : nullptr;
+        error = GetLastError();
+    }
+    Wrp81ThemeClassRecord(result, classList);
+    char caller[160] = {0};
+    DescribeLifecycleCaller(
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+        caller, sizeof(caller));
+    char narrowClass[256] = {0};
+    NarrowClassName(classList, narrowClass, sizeof(narrowClass));
+    char line[640] = {0};
+    if (routedWin81) {
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme OpenNcThemeData class=%s hwnd=%p -> hTheme=%p "
+            "route=%s fromFile=%p fallback=%d fromFileErr=%lu caller=%s "
+            "err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hwnd),
+            reinterpret_cast<void*>(result),
+            forceAerolite ? "aerolite" : "win81",
+            reinterpret_cast<void*>(fromFile),
+            fallback ? 1 : 0, static_cast<unsigned long>(fromFileError),
+            caller, static_cast<unsigned long>(error));
+    } else {
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme OpenNcThemeData class=%s hwnd=%p -> hTheme=%p "
+            "caller=%s err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hwnd),
+            reinterpret_cast<void*>(result), caller,
+            static_cast<unsigned long>(error));
+    }
     Wrp81LogMessage(line);
     SetLastError(entryError);
     return result;
@@ -4954,11 +5955,39 @@ static HTHEME WINAPI Hooked_OpenThemeData(HWND hwnd, LPCWSTR classList)
 static HTHEME WINAPI Hooked_OpenThemeDataEx(HWND hwnd, LPCWSTR classList,
     DWORD flags) noexcept {
     const DWORD entryError = GetLastError();
-    OpenThemeDataExFn real = Wrp81ResolveUxtheme(&g_realOpenThemeDataEx,
-        "OpenThemeDataEx");
-    const HTHEME result = real != nullptr ? real(hwnd, classList, flags)
-        : nullptr;
-    const DWORD error = GetLastError();
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
+    const bool routedWin81 = Wrp81Theme81RouteClass(classList) &&
+        Wrp81EnsureThemeFile81();
+    HTHEME fromFile = nullptr;
+    HTHEME result = nullptr;
+    DWORD fromFileError = 0;
+    DWORD error = 0;
+    bool fallback = false;
+    if (routedWin81) {
+        OpenThemeDataFromFileFn fromFileFn = g_realOpenThemeDataFromFile81;
+        if (fromFileFn != nullptr) {
+            SetLastError(0);
+            fromFile = fromFileFn(g_hThemeFile81, hwnd, classList, flags);
+            fromFileError = GetLastError();
+            result = fromFile;
+        }
+        if (result == nullptr) {
+            OpenThemeDataExFn real = Wrp81ResolveUxtheme(&g_realOpenThemeDataEx,
+                "OpenThemeDataEx");
+            SetLastError(0);
+            result = real != nullptr ? real(hwnd, classList, flags) : nullptr;
+            error = GetLastError();
+            fallback = true;
+        } else {
+            error = fromFileError;
+        }
+    } else {
+        OpenThemeDataExFn real = Wrp81ResolveUxtheme(&g_realOpenThemeDataEx,
+            "OpenThemeDataEx");
+        SetLastError(0);
+        result = real != nullptr ? real(hwnd, classList, flags) : nullptr;
+        error = GetLastError();
+    }
     Wrp81ThemeClassRecord(result, classList);
     char caller[160] = {0};
     DescribeLifecycleCaller(
@@ -4966,17 +5995,295 @@ static HTHEME WINAPI Hooked_OpenThemeDataEx(HWND hwnd, LPCWSTR classList,
         caller, sizeof(caller));
     char narrowClass[256] = {0};
     NarrowClassName(classList, narrowClass, sizeof(narrowClass));
-    char line[448] = {0};
-    std::snprintf(line, sizeof(line),
-        "wrp81: theme OpenThemeDataEx class=%s hwnd=%p flags=0x%08lX "
-        "-> hTheme=%p caller=%s err=%lu\r\n",
-        narrowClass, reinterpret_cast<void*>(hwnd),
-        static_cast<unsigned long>(flags),
-        reinterpret_cast<void*>(result), caller,
-        static_cast<unsigned long>(error));
+    char line[640] = {0};
+    if (routedWin81) {
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme OpenThemeDataEx class=%s hwnd=%p flags=0x%08lX "
+            "-> hTheme=%p route=%s fromFile=%p fallback=%d "
+            "fromFileErr=%lu caller=%s err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hwnd),
+            static_cast<unsigned long>(flags),
+            reinterpret_cast<void*>(result),
+            forceAerolite ? "aerolite" : "win81",
+            reinterpret_cast<void*>(fromFile),
+            fallback ? 1 : 0, static_cast<unsigned long>(fromFileError),
+            caller, static_cast<unsigned long>(error));
+    } else {
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme OpenThemeDataEx class=%s hwnd=%p flags=0x%08lX "
+            "-> hTheme=%p caller=%s err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hwnd),
+            static_cast<unsigned long>(flags),
+            reinterpret_cast<void*>(result), caller,
+            static_cast<unsigned long>(error));
+    }
     Wrp81LogMessage(line);
     SetLastError(entryError);
     return result;
+}
+
+// 8.1 explorer.exe imports OpenThemeData but not OpenThemeDataEx. The fixed
+// 6.3.9600.17415 uxtheme.dll starts OpenThemeDataEx with one 5-byte
+// instruction ("mov [rsp+8], rbx"). Redirect that entry through a near relay
+// to Hooked_OpenThemeDataEx and keep a near trampoline that replays the
+// instruction before jumping back to entry+5. Process-local only.
+static BOOL Wrp81HookUxthemeOpenThemeDataExInline() noexcept {
+    HMODULE uxtheme = Wrp81UxthemeModule();
+    if (uxtheme == nullptr) {
+        Wrp81LogMessage(
+            "wrp81: theme81 OpenThemeDataEx inline-hook FAIL uxtheme absent\r\n");
+        return FALSE;
+    }
+    FARPROC raw = GetProcAddress(uxtheme, "OpenThemeDataEx");
+    if (raw == nullptr) {
+        raw = GetProcAddress(uxtheme,
+            reinterpret_cast<LPCSTR>(static_cast<ULONG_PTR>(61)));
+    }
+    if (raw == nullptr) {
+        Wrp81LogMessage(
+            "wrp81: theme81 OpenThemeDataEx inline-hook FAIL export absent\r\n");
+        return FALSE;
+    }
+    const ULONG_PTR site = reinterpret_cast<ULONG_PTR>(raw);
+    const BYTE expected[5] = {0x48, 0x89, 0x5C, 0x24, 0x08};
+    if (std::memcmp(reinterpret_cast<const void*>(site), expected,
+            sizeof(expected)) != 0) {
+        char bytesLine[200] = {0};
+        const BYTE* b = reinterpret_cast<const BYTE*>(site);
+        std::snprintf(bytesLine, sizeof(bytesLine),
+            "wrp81: theme81 OpenThemeDataEx inline-hook signature MISMATCH "
+            "site=%p bytes=%02X %02X %02X %02X %02X\r\n",
+            reinterpret_cast<void*>(site), b[0], b[1], b[2], b[3], b[4]);
+        Wrp81LogMessage(bytesLine);
+        return FALSE;
+    }
+    BYTE* nearPage = AllocateNearStub(site);
+    if (nearPage == nullptr) {
+        Wrp81LogMessage(
+            "wrp81: theme81 OpenThemeDataEx inline-hook FAIL no near page\r\n");
+        return FALSE;
+    }
+    BYTE* trampoline = nearPage;
+    BYTE* relay = nearPage + 32;
+    const ULONG_PTR resume = site + sizeof(expected);
+    const ULONG_PTR hook = reinterpret_cast<ULONG_PTR>(&Hooked_OpenThemeDataEx);
+
+    BYTE trampolineCode[32] = {0};
+    size_t used = 0;
+    for (BYTE value : expected) {
+        trampolineCode[used++] = value;
+    }
+    trampolineCode[used++] = 0xFF;
+    trampolineCode[used++] = 0x25;
+    trampolineCode[used++] = 0x00;
+    trampolineCode[used++] = 0x00;
+    trampolineCode[used++] = 0x00;
+    trampolineCode[used++] = 0x00;
+    for (int i = 0; i < 8; ++i) {
+        trampolineCode[used++] = static_cast<BYTE>(resume >> (8 * i));
+    }
+    std::memcpy(trampoline, trampolineCode, used);
+
+    BYTE relayCode[16] = {0};
+    relayCode[0] = 0x48;
+    relayCode[1] = 0xB8;
+    for (int i = 0; i < 8; ++i) {
+        relayCode[2 + i] = static_cast<BYTE>(hook >> (8 * i));
+    }
+    relayCode[10] = 0xFF;
+    relayCode[11] = 0xE0;
+    std::memcpy(relay, relayCode, 12);
+
+    DWORD ignoredProtection = 0;
+    VirtualProtect(trampoline, 64, PAGE_EXECUTE_READ, &ignoredProtection);
+    FlushInstructionCache(GetCurrentProcess(), trampoline, 64);
+
+    const long long delta = static_cast<long long>(reinterpret_cast<ULONG_PTR>(relay)) -
+        static_cast<long long>(site + 5);
+    if (delta < -2147483648LL || delta > 2147483647LL) {
+        Wrp81LogMessage(
+            "wrp81: theme81 OpenThemeDataEx inline-hook FAIL relay range\r\n");
+        return FALSE;
+    }
+    const INT32 rel = static_cast<INT32>(delta);
+    const BYTE replacement[5] = {
+        0xE9,
+        static_cast<BYTE>(rel & 0xFF),
+        static_cast<BYTE>((rel >> 8) & 0xFF),
+        static_cast<BYTE>((rel >> 16) & 0xFF),
+        static_cast<BYTE>((rel >> 24) & 0xFF)};
+    const bool patched = WriteCheckedCodeBytes(
+        reinterpret_cast<BYTE*>(site), expected, replacement,
+        sizeof(replacement));
+    char line[320] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 OpenThemeDataEx inline-hook site=%p relay=%p "
+        "trampoline=%p old=%p patched=%d\r\n",
+        reinterpret_cast<void*>(site), reinterpret_cast<void*>(relay),
+        reinterpret_cast<void*>(trampoline), reinterpret_cast<void*>(site),
+        patched ? 1 : 0);
+    Wrp81LogMessage(line);
+    if (!patched) {
+        return FALSE;
+    }
+    g_realOpenThemeDataEx = reinterpret_cast<OpenThemeDataExFn>(trampoline);
+    return TRUE;
+}
+
+// Inline-hooks a 5-byte-prologue uxtheme export through a near relay and a
+// near trampoline that replays the overwritten bytes before returning to
+// entry+5. This captures callers that do not go through explorer's IAT.
+static BOOL Wrp81HookUxthemeExportInline(const char* label,
+    LPCSTR exportName, WORD ordinal, void* hookFunction,
+    void** realOut) noexcept {
+    HMODULE uxtheme = Wrp81UxthemeModule();
+    if (uxtheme == nullptr) {
+        char line[192] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 %s inline-hook FAIL uxtheme absent\r\n", label);
+        Wrp81LogMessage(line);
+        return FALSE;
+    }
+    FARPROC raw = nullptr;
+    if (exportName != nullptr) {
+        raw = GetProcAddress(uxtheme, exportName);
+    }
+    if (raw == nullptr && ordinal != 0) {
+        raw = GetProcAddress(uxtheme,
+            reinterpret_cast<LPCSTR>(static_cast<ULONG_PTR>(ordinal)));
+    }
+    if (raw == nullptr) {
+        char line[192] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 %s inline-hook FAIL export absent\r\n", label);
+        Wrp81LogMessage(line);
+        return FALSE;
+    }
+    const ULONG_PTR site = reinterpret_cast<ULONG_PTR>(raw);
+    const BYTE expected[5] = {0x48, 0x89, 0x5C, 0x24, 0x08};
+    if (std::memcmp(reinterpret_cast<const void*>(site), expected,
+            sizeof(expected)) != 0) {
+        const BYTE* b = reinterpret_cast<const BYTE*>(site);
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 %s inline-hook signature MISMATCH "
+            "site=%p bytes=%02X %02X %02X %02X %02X\r\n",
+            label, reinterpret_cast<void*>(site),
+            b[0], b[1], b[2], b[3], b[4]);
+        Wrp81LogMessage(line);
+        return FALSE;
+    }
+    BYTE* nearPage = AllocateNearStub(site);
+    if (nearPage == nullptr) {
+        char line[192] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 %s inline-hook FAIL no near page\r\n", label);
+        Wrp81LogMessage(line);
+        return FALSE;
+    }
+    BYTE* trampoline = nearPage;
+    BYTE* relay = nearPage + 32;
+    const ULONG_PTR resume = site + sizeof(expected);
+    const ULONG_PTR hook = reinterpret_cast<ULONG_PTR>(hookFunction);
+
+    BYTE trampolineCode[32] = {0};
+    size_t used = 0;
+    for (BYTE value : expected) {
+        trampolineCode[used++] = value;
+    }
+    trampolineCode[used++] = 0xFF;
+    trampolineCode[used++] = 0x25;
+    trampolineCode[used++] = 0x00;
+    trampolineCode[used++] = 0x00;
+    trampolineCode[used++] = 0x00;
+    trampolineCode[used++] = 0x00;
+    for (int i = 0; i < 8; ++i) {
+        trampolineCode[used++] = static_cast<BYTE>(resume >> (8 * i));
+    }
+    std::memcpy(trampoline, trampolineCode, used);
+
+    BYTE relayCode[16] = {0};
+    relayCode[0] = 0x48;
+    relayCode[1] = 0xB8;
+    for (int i = 0; i < 8; ++i) {
+        relayCode[2 + i] = static_cast<BYTE>(hook >> (8 * i));
+    }
+    relayCode[10] = 0xFF;
+    relayCode[11] = 0xE0;
+    std::memcpy(relay, relayCode, 12);
+
+    DWORD ignoredProtection = 0;
+    VirtualProtect(trampoline, 64, PAGE_EXECUTE_READ, &ignoredProtection);
+    FlushInstructionCache(GetCurrentProcess(), trampoline, 64);
+
+    const long long delta =
+        static_cast<long long>(reinterpret_cast<ULONG_PTR>(relay)) -
+        static_cast<long long>(site + 5);
+    if (delta < -2147483648LL || delta > 2147483647LL) {
+        char line[192] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: theme81 %s inline-hook FAIL relay range\r\n", label);
+        Wrp81LogMessage(line);
+        return FALSE;
+    }
+    const INT32 rel = static_cast<INT32>(delta);
+    const BYTE replacement[5] = {
+        0xE9,
+        static_cast<BYTE>(rel & 0xFF),
+        static_cast<BYTE>((rel >> 8) & 0xFF),
+        static_cast<BYTE>((rel >> 16) & 0xFF),
+        static_cast<BYTE>((rel >> 24) & 0xFF)};
+    const bool patched = WriteCheckedCodeBytes(
+        reinterpret_cast<BYTE*>(site), expected, replacement,
+        sizeof(replacement));
+    char line[320] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 %s inline-hook site=%p relay=%p "
+        "trampoline=%p old=%p patched=%d\r\n",
+        label, reinterpret_cast<void*>(site), reinterpret_cast<void*>(relay),
+        reinterpret_cast<void*>(trampoline), reinterpret_cast<void*>(site),
+        patched ? 1 : 0);
+    Wrp81LogMessage(line);
+    if (!patched) {
+        return FALSE;
+    }
+    if (realOut != nullptr) {
+        *realOut = trampoline;
+    }
+    return TRUE;
+}
+
+static BOOL Wrp81HookUxthemeOpenThemeDataInline() noexcept {
+    void* trampoline = nullptr;
+    if (!Wrp81HookUxthemeExportInline("OpenThemeData", "OpenThemeData",
+            177, reinterpret_cast<void*>(&Hooked_OpenThemeData),
+            &trampoline)) {
+        return FALSE;
+    }
+    g_realOpenThemeData = reinterpret_cast<OpenThemeDataFn>(trampoline);
+    HMODULE uxtheme = Wrp81UxthemeModule();
+    FARPROC alias = uxtheme != nullptr
+        ? GetProcAddress(uxtheme, "OpenThemeDataForDpi") : nullptr;
+    FARPROC primary = uxtheme != nullptr
+        ? GetProcAddress(uxtheme, "OpenThemeData") : nullptr;
+    char line[256] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: theme81 OpenThemeDataForDpi alias=%p primary=%p same=%d\r\n",
+        reinterpret_cast<void*>(alias), reinterpret_cast<void*>(primary),
+        alias != nullptr && primary != nullptr && alias == primary ? 1 : 0);
+    Wrp81LogMessage(line);
+    return TRUE;
+}
+
+static BOOL Wrp81HookUxthemeOpenNcThemeDataInline() noexcept {
+    void* trampoline = nullptr;
+    if (!Wrp81HookUxthemeExportInline("OpenNcThemeData", nullptr,
+            49, reinterpret_cast<void*>(&Hooked_OpenNcThemeData),
+            &trampoline)) {
+        return FALSE;
+    }
+    g_realOpenNcThemeData = reinterpret_cast<OpenNcThemeDataFn>(trampoline);
+    return TRUE;
 }
 
 static HRESULT WINAPI Hooked_GetThemePartSize(HTHEME hTheme, HDC hdc,
@@ -5006,16 +6313,37 @@ static HRESULT WINAPI Hooked_GetThemePartSize(HTHEME hTheme, HDC hdc,
         hr = S_OK;
         shimmed = true;
     }
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
+    bool aeroliteShimmed = false;
+    if (!shimmed && forceAerolite) {
+        int outCx = psz != nullptr ? psz->cx : 0;
+        int outCy = psz != nullptr ? psz->cy : 0;
+        long outHr = static_cast<long>(hr);
+        if (Wrp81AeroliteThemePartSizeShim(TRUE, className, iPartId,
+                static_cast<long>(hr), outCx, outCy,
+                &outCx, &outCy, &outHr)) {
+            if (psz != nullptr) {
+                psz->cx = outCx;
+                psz->cy = outCy;
+            }
+            hr = static_cast<HRESULT>(outHr);
+            aeroliteShimmed = true;
+        }
+    }
     const int cx = psz != nullptr ? psz->cx : 0;
     const int cy = psz != nullptr ? psz->cy : 0;
+    const char* shimNote = aeroliteShimmed
+        ? " shim=aerolite-TaskBand2-part13-S_OK-54x40"
+        : (shimmed ? " shim=TaskBand2-part13-S_OK-54x40" : "");
+    const char* modeNote = forceAerolite ? " mode=aerolite" : "";
     char line[640] = {0};
     std::snprintf(line, sizeof(line),
         "wrp81: theme GetThemePartSize class=%s hTheme=%p hdc=%p iPartId=%d "
-        "iStateId=%d eSize=%d hr=0x%08lX size=(%d,%d)%s caller=%s err=%lu\r\n",
+        "iStateId=%d eSize=%d hr=0x%08lX size=(%d,%d)%s%s caller=%s err=%lu\r\n",
         narrowClass, reinterpret_cast<void*>(hTheme),
         reinterpret_cast<void*>(hdc), iPartId, iStateId, eSize,
         static_cast<unsigned long>(hr), cx, cy,
-        shimmed ? " shim=TaskBand2-part13-S_OK-54x40" : "",
+        shimNote, modeNote,
         caller, static_cast<unsigned long>(error));
     Wrp81LogMessage(line);
     SetLastError(entryError);
@@ -5055,140 +6383,276 @@ static HRESULT WINAPI Hooked_GetThemeMargins(HTHEME hTheme, HDC hdc,
         hr = S_OK;
         shimmed = true;
     }
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
+    bool aeroliteShimmed = false;
+    if (!shimmed && forceAerolite) {
+        int outLeft = margins != nullptr ? margins->cxLeftWidth : 0;
+        int outRight = margins != nullptr ? margins->cxRightWidth : 0;
+        int outTop = margins != nullptr ? margins->dyTopHeight : 0;
+        int outBottom = margins != nullptr ? margins->dyBottomHeight : 0;
+        long outHr = static_cast<long>(hr);
+        if (Wrp81AeroliteThemeMarginsShim(TRUE, className, iPartId,
+                static_cast<long>(hr), outLeft, outRight, outTop, outBottom,
+                &outLeft, &outRight, &outTop, &outBottom, &outHr)) {
+            if (margins != nullptr) {
+                margins->cxLeftWidth = outLeft;
+                margins->cxRightWidth = outRight;
+                margins->dyTopHeight = outTop;
+                margins->dyBottomHeight = outBottom;
+            }
+            hr = static_cast<HRESULT>(outHr);
+            aeroliteShimmed = true;
+        }
+    }
     const int ml = margins != nullptr ? margins->cxLeftWidth : 0;
     const int mr = margins != nullptr ? margins->cxRightWidth : 0;
     const int mt = margins != nullptr ? margins->dyTopHeight : 0;
     const int mb = margins != nullptr ? margins->dyBottomHeight : 0;
+    const char* shimNote = aeroliteShimmed
+        ? " shim=aerolite-TaskBand2-part13-S_OK-0,0,0,0"
+        : (shimmed ? " shim=TaskBand2-part13-S_OK-0,0,0,0" : "");
+    const char* modeNote = forceAerolite ? " mode=aerolite" : "";
     char line[640] = {0};
     std::snprintf(line, sizeof(line),
         "wrp81: theme GetThemeMargins class=%s hTheme=%p hdc=%p iPartId=%d "
-        "iStateId=%d iPropId=%d hr=0x%08lX margins=(%d,%d,%d,%d)%s caller=%s "
+        "iStateId=%d iPropId=%d hr=0x%08lX margins=(%d,%d,%d,%d)%s%s caller=%s "
         "err=%lu\r\n",
         narrowClass, reinterpret_cast<void*>(hTheme),
         reinterpret_cast<void*>(hdc), iPartId, iStateId, iPropId,
         static_cast<unsigned long>(hr), ml, mr, mt, mb,
-        shimmed ? " shim=TaskBand2-part13-S_OK-0,0,0,0" : "",
+        shimNote, modeNote,
         caller, static_cast<unsigned long>(error));
     Wrp81LogMessage(line);
     SetLastError(entryError);
     return hr;
 }
 
-static COLORREF WINAPI Hooked_GetThemeColor(HTHEME hTheme, int iPartId,
-    int iStateId, int iPropId) noexcept {
+extern "C" HRESULT WINAPI Wrp81ForwardGetThemeColor(
+    GetThemeColorFn real, HTHEME hTheme, int iPartId, int iStateId,
+    int iPropId, COLORREF* pColor) noexcept {
+    if (pColor == nullptr) {
+        return E_POINTER;
+    }
+    if (real == nullptr) {
+        return E_FAIL;
+    }
+    return real(hTheme, iPartId, iStateId, iPropId, pColor);
+}
+
+static volatile LONG g_getThemeColorSuccessLogs = 0;
+static volatile LONG g_getThemeColorFailureLogs = 0;
+
+static bool Wrp81ShouldLogGetThemeColor(HRESULT hr) noexcept {
+    volatile LONG* counter = SUCCEEDED(hr)
+        ? &g_getThemeColorSuccessLogs : &g_getThemeColorFailureLogs;
+    const LONG ordinal = InterlockedIncrement(counter);
+    return ordinal <= 16 || (ordinal % 512) == 0;
+}
+
+static HRESULT WINAPI Hooked_GetThemeColor(HTHEME hTheme, int iPartId,
+    int iStateId, int iPropId, COLORREF* pColor) noexcept {
     const DWORD entryError = GetLastError();
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
     GetThemeColorFn real = Wrp81ResolveUxtheme(&g_realGetThemeColor,
         "GetThemeColor");
-    const COLORREF color = real != nullptr
-        ? real(hTheme, iPartId, iStateId, iPropId) : CLR_INVALID;
+    const HRESULT hr = Wrp81ForwardGetThemeColor(real, hTheme, iPartId,
+        iStateId, iPropId, pColor);
     const DWORD error = GetLastError();
-    wchar_t className[128] = {0};
-    if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
-        std::wcsncpy(className, L"(unknown)", 127);
-        className[127] = L'\0';
+    if (Wrp81ShouldLogGetThemeColor(hr)) {
+        COLORREF color = CLR_INVALID;
+        bool hasColor = false;
+        if (SUCCEEDED(hr) && pColor != nullptr) {
+            color = *pColor;
+            hasColor = true;
+        }
+        wchar_t className[128] = {0};
+        if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
+            std::wcsncpy(className, L"(unknown)", 127);
+            className[127] = L'\0';
+        }
+        char narrowClass[256] = {0};
+        NarrowClassName(className, narrowClass, sizeof(narrowClass));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[640] = {0};
+        if (hasColor) {
+            std::snprintf(line, sizeof(line),
+                "wrp81: theme GetThemeColor class=%s hTheme=%p iPartId=%d "
+                "iStateId=%d iPropId=%d hr=0x%08lX color=0x%08lX%s caller=%s "
+                "err=%lu\r\n",
+                narrowClass, reinterpret_cast<void*>(hTheme), iPartId, iStateId,
+                iPropId, static_cast<unsigned long>(hr),
+                static_cast<unsigned long>(color),
+                forceAerolite ? " mode=aerolite" : "", caller,
+                static_cast<unsigned long>(error));
+        } else {
+            std::snprintf(line, sizeof(line),
+                "wrp81: theme GetThemeColor class=%s hTheme=%p iPartId=%d "
+                "iStateId=%d iPropId=%d hr=0x%08lX%s caller=%s err=%lu\r\n",
+                narrowClass, reinterpret_cast<void*>(hTheme), iPartId, iStateId,
+                iPropId, static_cast<unsigned long>(hr),
+                forceAerolite ? " mode=aerolite" : "", caller,
+                static_cast<unsigned long>(error));
+        }
+        Wrp81LogMessage(line);
     }
-    char narrowClass[256] = {0};
-    NarrowClassName(className, narrowClass, sizeof(narrowClass));
-    char caller[160] = {0};
-    DescribeLifecycleCaller(
-        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
-        caller, sizeof(caller));
-    char line[384] = {0};
-    std::snprintf(line, sizeof(line),
-        "wrp81: theme GetThemeColor class=%s hTheme=%p iPartId=%d iStateId=%d "
-        "iPropId=%d color=0x%08lX caller=%s err=%lu\r\n",
-        narrowClass, reinterpret_cast<void*>(hTheme), iPartId, iStateId,
-        iPropId, static_cast<unsigned long>(color), caller,
-        static_cast<unsigned long>(error));
-    Wrp81LogMessage(line);
     SetLastError(entryError);
-    return color;
+    return hr;
 }
+
+static bool Wrp81ClockProbeAllowText() noexcept;
+static bool Wrp81ClockProbeTextTarget(HDC hdc, const RECT* rect,
+    bool classIsClock, bool* overlapOut) noexcept;
+
+static wrp81::TrayThemeScopeFilter g_wrp81TrayThemeFilter;
+static thread_local bool g_wrp81InScopedUxtheme = false;
 
 static HRESULT WINAPI Hooked_DrawThemeText(HTHEME hTheme, HDC hdc,
     int iPartId, int iStateId, LPCWSTR text, int iCharCount, DWORD dwTextFlags,
     DWORD dwTextFlags2, LPCRECT pRect) noexcept {
-    const DWORD entryError = GetLastError();
+    wrp81::LastErrorGuard errGuard;
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
     DrawThemeTextFn real = Wrp81ResolveUxtheme(&g_realDrawThemeText,
         "DrawThemeText");
-    const HRESULT hr = real != nullptr
-        ? real(hTheme, hdc, iPartId, iStateId, text, iCharCount, dwTextFlags,
-            dwTextFlags2, pRect)
-        : E_FAIL;
+    if (real == nullptr) {
+        return E_FAIL;
+    }
+    if (g_wrp81InScopedUxtheme || !g_wrp81TrayThemeFilter.MatchesDc(hdc)) {
+        return real(hTheme, hdc, iPartId, iStateId, text, iCharCount,
+            dwTextFlags, dwTextFlags2, pRect);
+    }
+    wrp81::ThreadScopeGuard scope(g_wrp81InScopedUxtheme);
+    const HRESULT hr = real(hTheme, hdc, iPartId, iStateId, text, iCharCount,
+        dwTextFlags, dwTextFlags2, pRect);
     const DWORD error = GetLastError();
     wchar_t className[128] = {0};
     if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
         std::wcsncpy(className, L"(unknown)", 127);
         className[127] = L'\0';
     }
-    char narrowClass[256] = {0};
-    NarrowClassName(className, narrowClass, sizeof(narrowClass));
-    char caller[160] = {0};
-    DescribeLifecycleCaller(
-        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
-        caller, sizeof(caller));
-    char narrowText[128] = {0};
-    if (text != nullptr && iCharCount > 0) {
-        const int copied = iCharCount < 127 ? iCharCount : 127;
-        WideCharToMultiByte(CP_UTF8, 0, text, copied, narrowText,
-            static_cast<int>(sizeof(narrowText)) - 1, nullptr, nullptr);
-        narrowText[sizeof(narrowText) - 1] = '\0';
+    const bool classClock = std::wcsstr(className, L"Clock") != nullptr;
+    bool overlap = false;
+    if (Wrp81ClockProbeTextTarget(hdc, pRect, classClock, &overlap) &&
+        Wrp81ClockProbeAllowText()) {
+        char narrowClass[256] = {0};
+        NarrowClassName(className, narrowClass, sizeof(narrowClass));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char narrowText[256] = {0};
+        if (text != nullptr && iCharCount > 0) {
+            const int copied = iCharCount < 255 ? iCharCount : 255;
+            WideCharToMultiByte(CP_UTF8, 0, text, copied, narrowText,
+                static_cast<int>(sizeof(narrowText)) - 1, nullptr, nullptr);
+            narrowText[sizeof(narrowText) - 1] = '\0';
+        }
+        char rectText[64] = {0};
+        if (pRect != nullptr) {
+            std::snprintf(rectText, sizeof(rectText), "(%ld,%ld)-(%ld,%ld)",
+                static_cast<long>(pRect->left), static_cast<long>(pRect->top),
+                static_cast<long>(pRect->right),
+                static_cast<long>(pRect->bottom));
+        } else {
+            std::snprintf(rectText, sizeof(rectText), "none");
+        }
+        char line[1024] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe theme DrawThemeText class=%s hTheme=%p hdc=%p "
+            "iPartId=%d iStateId=%d text=\"%.255s\" rect=%s flags=0x%08lX "
+            "textColor=0x%08lX bkColor=0x%08lX bkMode=%d overlap=%d "
+            "hr=0x%08lX%s caller=%s err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hTheme),
+            reinterpret_cast<void*>(hdc), iPartId, iStateId, narrowText,
+            rectText, static_cast<unsigned long>(dwTextFlags),
+            static_cast<unsigned long>(GetTextColor(hdc)),
+            static_cast<unsigned long>(GetBkColor(hdc)), GetBkMode(hdc),
+            overlap ? 1 : 0, static_cast<unsigned long>(hr),
+            forceAerolite ? " mode=aerolite" : "", caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
     }
-    char line[512] = {0};
-    std::snprintf(line, sizeof(line),
-        "wrp81: theme DrawThemeText class=%s hTheme=%p hdc=%p iPartId=%d "
-        "iStateId=%d text=%.127s flags=0x%08lX hr=0x%08lX caller=%s "
-        "err=%lu\r\n",
-        narrowClass, reinterpret_cast<void*>(hTheme),
-        reinterpret_cast<void*>(hdc), iPartId, iStateId, narrowText,
-        static_cast<unsigned long>(dwTextFlags),
-        static_cast<unsigned long>(hr), caller,
-        static_cast<unsigned long>(error));
-    Wrp81LogMessage(line);
-    SetLastError(entryError);
     return hr;
 }
 
 static HRESULT WINAPI Hooked_DrawThemeTextEx(HTHEME hTheme, HDC hdc,
     int iPartId, int iStateId, LPCWSTR text, int iCharCount, DWORD dwFlags,
     LPRECT pRect, const Wrp81Dtopts* pOptions) noexcept {
-    const DWORD entryError = GetLastError();
+    wrp81::LastErrorGuard errGuard;
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
     DrawThemeTextExFn real = Wrp81ResolveUxtheme(&g_realDrawThemeTextEx,
         "DrawThemeTextEx");
-    const HRESULT hr = real != nullptr
-        ? real(hTheme, hdc, iPartId, iStateId, text, iCharCount, dwFlags,
-            pRect, pOptions)
-        : E_FAIL;
+    if (real == nullptr) {
+        return E_FAIL;
+    }
+    if (g_wrp81InScopedUxtheme || !g_wrp81TrayThemeFilter.MatchesDc(hdc)) {
+        return real(hTheme, hdc, iPartId, iStateId, text, iCharCount, dwFlags,
+            pRect, pOptions);
+    }
+    wrp81::ThreadScopeGuard scope(g_wrp81InScopedUxtheme);
+    const HRESULT hr = real(hTheme, hdc, iPartId, iStateId, text, iCharCount,
+        dwFlags, pRect, pOptions);
     const DWORD error = GetLastError();
     wchar_t className[128] = {0};
     if (!Wrp81ThemeClassLookup(hTheme, className, ARRAYSIZE(className))) {
         std::wcsncpy(className, L"(unknown)", 127);
         className[127] = L'\0';
     }
-    char narrowClass[256] = {0};
-    NarrowClassName(className, narrowClass, sizeof(narrowClass));
-    char caller[160] = {0};
-    DescribeLifecycleCaller(
-        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
-        caller, sizeof(caller));
-    char line[512] = {0};
-    std::snprintf(line, sizeof(line),
-        "wrp81: theme DrawThemeTextEx class=%s hTheme=%p hdc=%p iPartId=%d "
-        "iStateId=%d flags=0x%08lX options=%p hr=0x%08lX caller=%s "
-        "err=%lu\r\n",
-        narrowClass, reinterpret_cast<void*>(hTheme),
-        reinterpret_cast<void*>(hdc), iPartId, iStateId,
-        static_cast<unsigned long>(dwFlags),
-        reinterpret_cast<const void*>(pOptions),
-        static_cast<unsigned long>(hr), caller,
-        static_cast<unsigned long>(error));
-    Wrp81LogMessage(line);
-    SetLastError(entryError);
+    const bool classClock = std::wcsstr(className, L"Clock") != nullptr;
+    bool overlap = false;
+    if (Wrp81ClockProbeTextTarget(hdc, pRect, classClock, &overlap) &&
+        Wrp81ClockProbeAllowText()) {
+        char narrowClass[256] = {0};
+        NarrowClassName(className, narrowClass, sizeof(narrowClass));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char narrowText[256] = {0};
+        if (text != nullptr && iCharCount > 0) {
+            const int copied = iCharCount < 255 ? iCharCount : 255;
+            WideCharToMultiByte(CP_UTF8, 0, text, copied, narrowText,
+                static_cast<int>(sizeof(narrowText)) - 1, nullptr, nullptr);
+            narrowText[sizeof(narrowText) - 1] = '\0';
+        } else if (text != nullptr && iCharCount < 0) {
+            WideCharToMultiByte(CP_UTF8, 0, text, -1, narrowText,
+                static_cast<int>(sizeof(narrowText)) - 1, nullptr, nullptr);
+            narrowText[sizeof(narrowText) - 1] = '\0';
+        }
+        char rectText[64] = {0};
+        if (pRect != nullptr) {
+            std::snprintf(rectText, sizeof(rectText), "(%ld,%ld)-(%ld,%ld)",
+                static_cast<long>(pRect->left), static_cast<long>(pRect->top),
+                static_cast<long>(pRect->right),
+                static_cast<long>(pRect->bottom));
+        } else {
+            std::snprintf(rectText, sizeof(rectText), "none");
+        }
+        char line[1152] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe theme DrawThemeTextEx class=%s hTheme=%p "
+            "hdc=%p iPartId=%d iStateId=%d text=\"%.255s\" rect=%s "
+            "flags=0x%08lX textColor=0x%08lX bkColor=0x%08lX bkMode=%d "
+            "options=%p overlap=%d hr=0x%08lX%s caller=%s err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hTheme),
+            reinterpret_cast<void*>(hdc), iPartId, iStateId, narrowText,
+            rectText, static_cast<unsigned long>(dwFlags),
+            static_cast<unsigned long>(GetTextColor(hdc)),
+            static_cast<unsigned long>(GetBkColor(hdc)), GetBkMode(hdc),
+            reinterpret_cast<const void*>(pOptions), overlap ? 1 : 0,
+            static_cast<unsigned long>(hr),
+            forceAerolite ? " mode=aerolite" : "", caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
     return hr;
 }
 
 static VOID WINAPI Hooked_CloseThemeData(HTHEME hTheme) noexcept {
     const DWORD entryError = GetLastError();
+    const bool forceAerolite = Wrp81ForceAeroliteEnabled() != FALSE;
     CloseThemeDataFn real = Wrp81ResolveUxtheme(&g_realCloseThemeData,
         "CloseThemeData");
     if (real != nullptr) {
@@ -5200,13 +6664,3830 @@ static VOID WINAPI Hooked_CloseThemeData(HTHEME hTheme) noexcept {
     DescribeLifecycleCaller(
         reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
         caller, sizeof(caller));
-    char line[256] = {0};
+    char line[320] = {0};
     std::snprintf(line, sizeof(line),
-        "wrp81: theme CloseThemeData hTheme=%p caller=%s err=%lu\r\n",
-        reinterpret_cast<void*>(hTheme), caller,
-        static_cast<unsigned long>(error));
+        "wrp81: theme CloseThemeData hTheme=%p%s caller=%s err=%lu\r\n",
+        reinterpret_cast<void*>(hTheme),
+        forceAerolite ? " mode=aerolite" : "",
+        caller, static_cast<unsigned long>(error));
     Wrp81LogMessage(line);
     SetLastError(entryError);
+}
+
+// ---- Clock paint-path / timer instrumentation (log-only) -------------------
+// Every hook below forwards its arguments and returns the real API result
+// unchanged. They log only while Wrp81ClockPaintActive() marks a TrayClockWClass
+// paint dispatch on the current thread (or when the theme class is Clock), so the
+// existing process-wide behaviour and the alpha-2 stability markers are kept.
+using BeginPaintFn = HDC (WINAPI *)(HWND, LPPAINTSTRUCT);
+using EndPaintFn = BOOL (WINAPI *)(HWND, const PAINTSTRUCT*);
+using FillRectFn = int (WINAPI *)(HDC, const RECT*, HBRUSH);
+using PatBltFn = BOOL (WINAPI *)(HDC, int, int, int, int, DWORD);
+using ExtTextOutWFn = BOOL (WINAPI *)(HDC, int, int, UINT, const RECT*,
+    LPCWSTR, UINT, const INT*);
+using TextOutWFn = BOOL (WINAPI *)(HDC, int, int, LPCWSTR, int);
+using DrawTextWFn = int (WINAPI *)(HDC, LPCWSTR, int, LPRECT, UINT);
+using DrawTextExWFn = int (WINAPI *)(HDC, LPWSTR, int, LPRECT, UINT,
+    LPDRAWTEXTPARAMS);
+using SetTextColorFn = COLORREF (WINAPI *)(HDC, COLORREF);
+using SetBkColorFn = COLORREF (WINAPI *)(HDC, COLORREF);
+using SetBkModeFn = int (WINAPI *)(HDC, int);
+using DrawThemeBackgroundFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int,
+    LPCRECT, LPCRECT);
+using SetTimerFn = UINT_PTR (WINAPI *)(HWND, UINT_PTR, UINT, TIMERPROC);
+using KillTimerFn = BOOL (WINAPI *)(HWND, UINT_PTR);
+using BitBltFn = BOOL (WINAPI *)(HDC, int, int, int, int, HDC, int, int, DWORD);
+using GetWindowTextWFn = int (WINAPI *)(HWND, LPWSTR, int);
+using SetWindowTextWFn = BOOL (WINAPI *)(HWND, LPCWSTR);
+using SetCoalescableTimerFn = UINT_PTR (WINAPI *)(HWND, UINT_PTR, UINT,
+    TIMERPROC, ULONG);
+using InvalidateRectFn = BOOL (WINAPI *)(HWND, const RECT*, BOOL);
+using ValidateRectFn = BOOL (WINAPI *)(HWND, const RECT*);
+// Phase-3 log-only probes. Each forwards its arguments and the real return
+// value unchanged; the extra logging is gated to clock-class windows or to a
+// caller RVA inside the clock object's own code, so unrelated explorer calls
+// stay silent.
+using GetDCFn = HDC (WINAPI *)(HWND);
+using ReleaseDCFn = int (WINAPI *)(HWND, HDC);
+using UpdateWindowFn = BOOL (WINAPI *)(HWND);
+using RegGetValueWFn = LSTATUS (WINAPI *)(HKEY, LPCWSTR, LPCWSTR, DWORD,
+    LPDWORD, PVOID, LPDWORD);
+using RegSetValueExWFn = LSTATUS (WINAPI *)(HKEY, LPCWSTR, DWORD, DWORD,
+    const BYTE*, DWORD);
+using GetTimeFormatExFn = int (WINAPI *)(LPCWSTR, DWORD, const SYSTEMTIME*,
+    LPCWSTR, LPWSTR, int);
+using GetDateFormatExFn = int (WINAPI *)(LPCWSTR, DWORD, const SYSTEMTIME*,
+    LPCWSTR, LPWSTR, int, LPCWSTR);
+using GetLocalTimeFn = void (WINAPI *)(LPSYSTEMTIME);
+using NotifyWinEventFn = void (WINAPI *)(DWORD, HWND, LONG, LONG);
+using ReplyMessageFn = BOOL (WINAPI *)(LRESULT);
+using GetThemeTextExtentFn = HRESULT (WINAPI *)(HTHEME, HDC, int, int,
+    LPCWSTR, int, DWORD, const RECT*, RECT*);
+
+static BeginPaintFn g_realBeginPaint = nullptr;
+static EndPaintFn g_realEndPaint = nullptr;
+static FillRectFn g_realFillRect = nullptr;
+static PatBltFn g_realPatBlt = nullptr;
+static ExtTextOutWFn g_realExtTextOutW = nullptr;
+static TextOutWFn g_realTextOutW = nullptr;
+static DrawTextWFn g_realDrawTextW = nullptr;
+static DrawTextExWFn g_realDrawTextExW = nullptr;
+static SetTextColorFn g_realSetTextColor = nullptr;
+static SetBkColorFn g_realSetBkColor = nullptr;
+static SetBkModeFn g_realSetBkMode = nullptr;
+static DrawThemeBackgroundFn g_realDrawThemeBackground = nullptr;
+static SetTimerFn g_realSetTimer = nullptr;
+static KillTimerFn g_realKillTimer = nullptr;
+static BitBltFn g_realBitBlt = nullptr;
+static GetWindowTextWFn g_realGetWindowTextW = nullptr;
+static SetWindowTextWFn g_realSetWindowTextW = nullptr;
+static SetCoalescableTimerFn g_realSetCoalescableTimer = nullptr;
+static InvalidateRectFn g_realInvalidateRect = nullptr;
+static ValidateRectFn g_realValidateRect = nullptr;
+static GetDCFn g_realGetDC = nullptr;
+static ReleaseDCFn g_realReleaseDC = nullptr;
+static UpdateWindowFn g_realUpdateWindow = nullptr;
+static RegGetValueWFn g_realRegGetValueW = nullptr;
+static RegSetValueExWFn g_realRegSetValueExW = nullptr;
+static GetTimeFormatExFn g_realGetTimeFormatEx = nullptr;
+static GetDateFormatExFn g_realGetDateFormatEx = nullptr;
+static GetLocalTimeFn g_realGetLocalTime = nullptr;
+static NotifyWinEventFn g_realNotifyWinEvent = nullptr;
+static ReplyMessageFn g_realReplyMessage = nullptr;
+static GetThemeTextExtentFn g_realGetThemeTextExtent = nullptr;
+
+static void Wrp81ClockPaintNarrow(LPCWSTR text, int count, char* out,
+    size_t outSize) noexcept {
+    out[0] = '\0';
+    if (text == nullptr || outSize == 0) {
+        return;
+    }
+    int chars = count < 0 ? static_cast<int>(std::wcslen(text)) : count;
+    if (chars > 96) {
+        chars = 96;
+    }
+    if (chars <= 0) {
+        return;
+    }
+    WideCharToMultiByte(CP_UTF8, 0, text, chars, out,
+        static_cast<int>(outSize) - 1, nullptr, nullptr);
+    out[outSize - 1] = '\0';
+}
+
+static void Wrp81ClockPaintRectText(const RECT* rect, char* out,
+    size_t outSize) noexcept {
+    if (rect == nullptr) {
+        std::snprintf(out, outSize, "none");
+        return;
+    }
+    std::snprintf(out, outSize, "(%ld,%ld)-(%ld,%ld)",
+        static_cast<long>(rect->left), static_cast<long>(rect->top),
+        static_cast<long>(rect->right), static_cast<long>(rect->bottom));
+}
+
+static void Wrp81ClockPaintClassName(HWND hwnd, char* out,
+    size_t outSize) noexcept {
+    out[0] = '\0';
+    if (hwnd == nullptr) {
+        return;
+    }
+    wchar_t wide[128] = {0};
+    if (GetClassNameW(hwnd, wide, ARRAYSIZE(wide)) <= 0) {
+        return;
+    }
+    NarrowClassName(wide, out, outSize);
+}
+
+// The probe may read the clock through PrintWindow, whose message is delivered
+// by the kernel and therefore not visible to the explorer IAT send/dispatch
+// markers. Any short text containing a colon is still logged unconditionally so
+// the clock's own time string cannot hide behind that boundary.
+static bool Wrp81ClockPaintLooksLikeTime(LPCWSTR text, int count) noexcept {
+    if (text == nullptr) {
+        return false;
+    }
+    int chars = count < 0 ? static_cast<int>(std::wcslen(text)) : count;
+    if (chars <= 0 || chars > 16) {
+        return false;
+    }
+    for (int i = 0; i < chars; ++i) {
+        if (text[i] == L':') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool Wrp81ClockPaintIsClockName(const char* className) noexcept;
+static void Wrp81ClockEnsureWndProcProbe(HWND hwnd) noexcept;
+
+// Phase-3b control: set to false to run A1-only, with the wndproc subclass
+// disabled. The probe code stays compiled so the switch is the only difference.
+static constexpr bool kWrp81ClockWndProcProbeEnabled = true;
+
+// ---- Bounded clock visibility probe --------------------------------------
+// Diagnostic lines are limited to TrayClockWClass targets and every category
+// has a fixed first-N + periodic-stride + hard-max budget. A single optional
+// fallback draw (EXPLORER81_CLOCK_FALLBACK_DRAW=1) is armed after the shell has
+// settled and paints once inside the clock's own EndPaint DC.
+static thread_local HWND g_wrp81ClockProbeTlsHwnd = nullptr;
+static thread_local HDC g_wrp81ClockProbeTlsHdc = nullptr;
+static HWND g_wrp81ClockProbeHwnd = nullptr;
+static RECT g_wrp81ClockProbeWindowRect = {};
+static RECT g_wrp81ClockProbeClientRect = {};
+static bool g_wrp81ClockProbeRectValid = false;
+static bool g_wrp81ClockLiveDrawEnabled = false;
+static bool g_wrp81ClockAlphaDrawEnabled = false;
+static bool g_wrp81StartButtonEnabled = false;
+static bool g_wrp81ClockFallbackEnabled = false;
+
+static WNDPROC g_wrp81StartOrigWndProc = nullptr;
+static HWND g_wrp81StartHwnd = nullptr;
+static bool g_wrp81StartHovered = false;
+static bool g_wrp81StartPressed = false;
+static bool g_wrp81StartTrackingLeave = false;
+struct Wrp81StartDibCache {
+    HDC memDc = nullptr;
+    HBITMAP dib = nullptr;
+    HGDIOBJ oldBmp = nullptr;
+    void* bits = nullptr;
+    int width = 0;
+    int height = 0;
+};
+static Wrp81StartDibCache g_wrp81StartDibCache = {};
+static Wrp81StartDibCache g_wrp81StartSlotBmps[3] = {};
+static bool g_wrp81StartSlotBmpsAttempted = false;
+static wrp81::ClockProbeBudget g_wrp81StartBudget = {0, 0};
+
+static void Wrp81StartReleaseOneCache(Wrp81StartDibCache& cache) noexcept {
+    if (cache.memDc != nullptr) {
+        if (cache.oldBmp != nullptr && cache.oldBmp != HGDI_ERROR) {
+            SelectObject(cache.memDc, cache.oldBmp);
+        }
+        if (cache.dib != nullptr) {
+            DeleteObject(cache.dib);
+        }
+        DeleteDC(cache.memDc);
+    }
+    cache = {};
+}
+
+static const wrp81::ClockGdiRestoreOps& Wrp81RealGdiRestoreOps() noexcept;
+using Wrp81AlphaBlendFn = BOOL (WINAPI *)(HDC, int, int, int, int,
+    HDC, int, int, int, int, BLENDFUNCTION);
+static Wrp81AlphaBlendFn Wrp81ResolveAlphaBlend() noexcept;
+
+static bool Wrp81StartButtonEnvEnabled() noexcept {
+    wchar_t val[32] = {0};
+    const DWORD len = GetEnvironmentVariableW(
+        L"EXPLORER81_START_BUTTON_DRAW", val, ARRAYSIZE(val));
+    return len > 0 && len < ARRAYSIZE(val) &&
+        wrp81::ResolveStartButtonEnabled(val);
+}
+
+static void Wrp81StartReleaseDibCache() noexcept {
+    Wrp81StartReleaseOneCache(g_wrp81StartDibCache);
+    for (int i = 0; i < 3; ++i) {
+        Wrp81StartReleaseOneCache(g_wrp81StartSlotBmps[i]);
+    }
+    g_wrp81StartSlotBmpsAttempted = false;
+}
+
+static bool Wrp81StartLoadOneSlotBmp(HDC destHdc,
+    wrp81::StartButtonState state, Wrp81StartDibCache& outCache) noexcept {
+    wchar_t dir[MAX_PATH] = {0};
+    Wrp81Theme81ModuleDirectory(dir);
+    wchar_t bmpPath[MAX_PATH] = {0};
+    if (!wrp81::BuildSlotStartBitmapPath(dir, state, bmpPath, ARRAYSIZE(bmpPath))) {
+        return false;
+    }
+    HANDLE hFile = CreateFileW(bmpPath, GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER fSize = {};
+    if (!GetFileSizeEx(hFile, &fSize) || fSize.QuadPart < 54 ||
+        fSize.QuadPart > 262144) {
+        CloseHandle(hFile);
+        return false;
+    }
+    const size_t totalBytes = static_cast<size_t>(fSize.QuadPart);
+    unsigned char* buf = static_cast<unsigned char*>(
+        HeapAlloc(GetProcessHeap(), 0, totalBytes));
+    if (buf == nullptr) {
+        CloseHandle(hFile);
+        return false;
+    }
+    DWORD readBytes = 0;
+    const BOOL readOk = ReadFile(hFile, buf, static_cast<DWORD>(totalBytes),
+        &readBytes, nullptr);
+    CloseHandle(hFile);
+    int w = 0, h = 0;
+    bool topDown = false;
+    size_t pxOff = 0;
+    const bool parsed = readOk && readBytes == totalBytes &&
+        wrp81::ParseStartBmp32Info(buf, totalBytes, w, h, topDown, pxOff);
+    if (!parsed) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        return false;
+    }
+    HDC memDc = CreateCompatibleDC(destHdc);
+    if (memDc == nullptr) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        return false;
+    }
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (dib == nullptr || bits == nullptr) {
+        if (dib != nullptr) DeleteObject(dib);
+        DeleteDC(memDc);
+        HeapFree(GetProcessHeap(), 0, buf);
+        return false;
+    }
+    unsigned long* dst = static_cast<unsigned long*>(bits);
+    const unsigned long* src =
+        reinterpret_cast<const unsigned long*>(buf + pxOff);
+    for (int y = 0; y < h; ++y) {
+        const int srcRow = topDown ? y : (h - 1 - y);
+        std::memcpy(dst + static_cast<size_t>(y) * w,
+            src + static_cast<size_t>(srcRow) * w,
+            static_cast<size_t>(w) * 4u);
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    if (!wrp81::VerifyStartBmpPremultiplied(dst, w, h)) {
+        DeleteObject(dib);
+        DeleteDC(memDc);
+        return false;
+    }
+    outCache.memDc = memDc;
+    outCache.dib = dib;
+    outCache.oldBmp = SelectObject(memDc, dib);
+    outCache.bits = bits;
+    outCache.width = w;
+    outCache.height = h;
+    return true;
+}
+
+static void Wrp81StartEnsureSlotBmps(HDC destHdc) noexcept {
+    if (g_wrp81StartSlotBmpsAttempted) {
+        return;
+    }
+    g_wrp81StartSlotBmpsAttempted = true;
+    int loaded = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (Wrp81StartLoadOneSlotBmp(destHdc,
+                static_cast<wrp81::StartButtonState>(i),
+                g_wrp81StartSlotBmps[i])) {
+            ++loaded;
+        }
+    }
+    char line[160] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: startbtn slot-bmps loaded=%d/3\r\n", loaded);
+    Wrp81LogMessage(line);
+}
+
+static bool Wrp81StartEnsureDibCache(HDC destHdc, int cw, int ch) noexcept {
+    if (g_wrp81StartDibCache.memDc != nullptr &&
+        g_wrp81StartDibCache.dib != nullptr &&
+        g_wrp81StartDibCache.bits != nullptr &&
+        g_wrp81StartDibCache.width == cw &&
+        g_wrp81StartDibCache.height == ch) {
+        return true;
+    }
+    Wrp81StartReleaseDibCache();
+    HDC memDc = CreateCompatibleDC(destHdc);
+    if (memDc == nullptr) {
+        return false;
+    }
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cw;
+    bmi.bmiHeader.biHeight = -ch;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (dib == nullptr || bits == nullptr) {
+        if (dib != nullptr) {
+            DeleteObject(dib);
+        }
+        DeleteDC(memDc);
+        return false;
+    }
+    g_wrp81StartDibCache.memDc = memDc;
+    g_wrp81StartDibCache.dib = dib;
+    g_wrp81StartDibCache.oldBmp = SelectObject(memDc, dib);
+    g_wrp81StartDibCache.bits = bits;
+    g_wrp81StartDibCache.width = cw;
+    g_wrp81StartDibCache.height = ch;
+    return true;
+}
+
+static COLORREF Wrp81StartSampleTaskbarBg(HWND startHwnd) noexcept {
+    COLORREF fallback = RGB(24, 131, 215);  // #1883D7 Aero81 taskbar default
+    RECT sr = {};
+    if (!GetWindowRect(startHwnd, &sr)) {
+        return fallback;
+    }
+    HWND tray = GetParent(startHwnd);
+    if (tray != nullptr) {
+        char cls[40] = {};
+        if (GetClassNameA(tray, cls, static_cast<int>(sizeof(cls))) > 0 &&
+            std::strcmp(cls, "Shell_TrayWnd") == 0) {
+            GetDCFn realGetDc = g_realGetDC != nullptr ? g_realGetDC : &GetDC;
+            ReleaseDCFn realReleaseDc = g_realReleaseDC != nullptr
+                ? g_realReleaseDC : &ReleaseDC;
+            HDC screenDc = realGetDc(nullptr);
+            if (screenDc != nullptr) {
+                const int midY = (sr.top + sr.bottom) / 2;
+                const COLORREF px = GetPixel(screenDc, sr.right + 12, midY);
+                realReleaseDc(nullptr, screenDc);
+                if (px != CLR_INVALID) {
+                    return px;
+                }
+            }
+        }
+    }
+    return fallback;
+}
+
+static void Wrp81StartDraw(HWND hwnd, HDC hdc, const char* reason) noexcept {
+    if (!g_wrp81StartButtonEnabled || hwnd == nullptr || hdc == nullptr) {
+        return;
+    }
+    RECT rc = {};
+    if (!GetClientRect(hwnd, &rc) || !wrp81::ClockProbeRectNonEmpty(rc)) {
+        return;
+    }
+    const int cw = rc.right - rc.left;
+    const int ch = rc.bottom - rc.top;
+    if (!Wrp81StartEnsureDibCache(hdc, cw, ch)) {
+        return;
+    }
+    const wrp81::StartButtonState state =
+        wrp81::ResolveStartButtonState(g_wrp81StartPressed, g_wrp81StartHovered);
+    const COLORREF baseBg = Wrp81StartSampleTaskbarBg(hwnd);
+    const wrp81::StartButtonColors colors =
+        wrp81::ComputeStartButtonColors(state, baseBg);
+    Wrp81StartEnsureSlotBmps(hdc);
+    const int stateIdx = static_cast<int>(state);
+    const bool haveSlotBmp = (stateIdx >= 0 && stateIdx < 3 &&
+        g_wrp81StartSlotBmps[stateIdx].memDc != nullptr &&
+        g_wrp81StartSlotBmps[stateIdx].bits != nullptr);
+    const char* sourceName = haveSlotBmp ? "slot-bmp" : "fallback-flag";
+    unsigned int lit = 0u;
+    if (haveSlotBmp) {
+        // Fill opaque baseBg first so zero alpha=0x00 bleed occurs, then AlphaBlend slot BMP.
+        unsigned long* dst =
+            static_cast<unsigned long*>(g_wrp81StartDibCache.bits);
+        const unsigned long solidBg = 0xFF000000u |
+            (static_cast<unsigned long>(GetRValue(baseBg)) << 16) |
+            (static_cast<unsigned long>(GetGValue(baseBg)) << 8) |
+            static_cast<unsigned long>(GetBValue(baseBg));
+        const size_t total = static_cast<size_t>(cw) * static_cast<size_t>(ch);
+        for (size_t i = 0; i < total; ++i) {
+            dst[i] = solidBg;
+        }
+        Wrp81AlphaBlendFn alphaBlend = Wrp81ResolveAlphaBlend();
+        if (alphaBlend != nullptr) {
+            BLENDFUNCTION bf = {};
+            bf.BlendOp = AC_SRC_OVER;
+            bf.SourceConstantAlpha = 255;
+            bf.AlphaFormat = AC_SRC_ALPHA;
+            const Wrp81StartDibCache& sb = g_wrp81StartSlotBmps[stateIdx];
+            alphaBlend(g_wrp81StartDibCache.memDc, 0, 0, cw, ch,
+                sb.memDc, 0, 0, sb.width, sb.height, bf);
+            lit = static_cast<unsigned int>(sb.width * sb.height);
+        }
+    } else {
+        lit = wrp81::RenderStartButtonFlagOpaque(
+            static_cast<unsigned long*>(g_wrp81StartDibCache.bits), cw, ch, colors);
+    }
+    {
+        wrp81::ClockDcGuard guard(hdc, rc, Wrp81RealGdiRestoreOps());
+        if (guard.Active()) {
+            Wrp81AlphaBlendFn alphaBlend = Wrp81ResolveAlphaBlend();
+            if (alphaBlend != nullptr) {
+                BLENDFUNCTION bf = {};
+                bf.BlendOp = AC_SRC_OVER;
+                bf.SourceConstantAlpha = 255;
+                bf.AlphaFormat = AC_SRC_ALPHA;
+                alphaBlend(hdc, rc.left, rc.top, cw, ch,
+                    g_wrp81StartDibCache.memDc, 0, 0, cw, ch, bf);
+            } else {
+                BitBlt(hdc, rc.left, rc.top, cw, ch,
+                    g_wrp81StartDibCache.memDc, 0, 0, SRCCOPY);
+            }
+        }
+    }
+    if (wrp81::ClockProbeBudgetShouldEmit(g_wrp81StartBudget, 16, 32, 48)) {
+        char line[352] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: startbtn draw reason=%s source=%s hwnd=%p size=%dx%d "
+            "state=%d base=0x%08lX bg=0x%08lX fg=0x%08lX lit=%u\r\n",
+            reason != nullptr ? reason : "?", sourceName,
+            reinterpret_cast<void*>(hwnd), cw, ch, static_cast<int>(state),
+            static_cast<unsigned long>(baseBg),
+            static_cast<unsigned long>(colors.bg),
+            static_cast<unsigned long>(colors.fg), lit);
+        Wrp81LogMessage(line);
+    }
+}
+
+static LRESULT WINAPI Wrp81StartWndProc(HWND hWnd, UINT msg,
+    WPARAM wParam, LPARAM lParam) noexcept {
+    WNDPROC original = g_wrp81StartOrigWndProc;
+    if (msg == WM_NCDESTROY) {
+        Wrp81StartReleaseDibCache();
+        g_wrp81StartOrigWndProc = nullptr;
+        g_wrp81StartHwnd = nullptr;
+        g_wrp81StartHovered = false;
+        g_wrp81StartPressed = false;
+        g_wrp81StartTrackingLeave = false;
+        return original != nullptr ? original(hWnd, msg, wParam, lParam) : 0;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        if (!g_wrp81StartHovered) {
+            g_wrp81StartHovered = true;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        if (!g_wrp81StartTrackingLeave) {
+            TRACKMOUSEEVENT tme = {};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hWnd;
+            if (TrackMouseEvent(&tme)) {
+                g_wrp81StartTrackingLeave = true;
+            }
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        g_wrp81StartTrackingLeave = false;
+        if (g_wrp81StartHovered) {
+            g_wrp81StartHovered = false;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_LBUTTONDOWN) {
+        g_wrp81StartPressed = true;
+        InvalidateRect(hWnd, nullptr, FALSE);
+        if (g_wrp81StartButtonEnabled) {
+            const bool hasHost =
+                FindWindowW(L"DV2ControlHost", nullptr) != nullptr ||
+                FindWindowW(L"Windows.UI.Core.CoreWindow", L"Start") != nullptr;
+            if (!hasHost) {
+                if (wrp81::ClockProbeBudgetShouldEmit(g_wrp81StartBudget, 8, 16, 24)) {
+                    Wrp81LogMessage("wrp81: startbtn click-no-host routed-clean\r\n");
+                }
+                return 0;
+            }
+        }
+    } else if (msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED) {
+        if (g_wrp81StartPressed) {
+            g_wrp81StartPressed = false;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        if (msg == WM_LBUTTONUP && g_wrp81StartButtonEnabled) {
+            const bool hasHost =
+                FindWindowW(L"DV2ControlHost", nullptr) != nullptr ||
+                FindWindowW(L"Windows.UI.Core.CoreWindow", L"Start") != nullptr;
+            if (!hasHost) {
+                return 0;
+            }
+        }
+    } else if (msg == WM_ERASEBKGND && g_wrp81StartButtonEnabled) {
+        return 1;
+    } else if (msg == WM_PAINT && g_wrp81StartButtonEnabled) {
+        PAINTSTRUCT ps = {};
+        HDC hdc = g_realBeginPaint != nullptr
+            ? g_realBeginPaint(hWnd, &ps) : BeginPaint(hWnd, &ps);
+        if (hdc != nullptr) {
+            Wrp81StartDraw(hWnd, hdc, "wm-paint");
+        }
+        if (g_realEndPaint != nullptr) {
+            g_realEndPaint(hWnd, &ps);
+        } else {
+            EndPaint(hWnd, &ps);
+        }
+        return 0;
+    }
+    return original != nullptr ? original(hWnd, msg, wParam, lParam) : 0;
+}
+
+static void Wrp81StartEnsureSubclass(HWND hwnd) noexcept {
+    if (!g_wrp81StartButtonEnabled || hwnd == nullptr ||
+        g_wrp81StartOrigWndProc != nullptr) {
+        return;
+    }
+    char cls[40] = {};
+    if (GetClassNameA(hwnd, cls, static_cast<int>(sizeof(cls))) <= 0 ||
+        !wrp81::IsStartButtonClassNameA(cls)) {
+        return;
+    }
+    const LONG_PTR prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(&Wrp81StartWndProc));
+    if (prev == 0) {
+        return;
+    }
+    g_wrp81StartOrigWndProc = reinterpret_cast<WNDPROC>(prev);
+    g_wrp81StartHwnd = hwnd;
+    RECT sr = {};
+    GetWindowRect(hwnd, &sr);
+    const unsigned long style = static_cast<unsigned long>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+    const unsigned long exStyle = static_cast<unsigned long>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: startbtn subclass install hwnd=%p class=Start "
+        "rect=(%ld,%ld)-(%ld,%ld) size=%ldx%ld style=0x%08lX ex=0x%08lX "
+        "mode=wrp81-hooked original=%p\r\n",
+        reinterpret_cast<void*>(hwnd),
+        static_cast<long>(sr.left), static_cast<long>(sr.top),
+        static_cast<long>(sr.right), static_cast<long>(sr.bottom),
+        static_cast<long>(sr.right - sr.left), static_cast<long>(sr.bottom - sr.top),
+        style, exStyle, reinterpret_cast<void*>(prev));
+    Wrp81LogMessage(line);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+// ---- Deferred taskbar translucency, Show Desktop fallback & chevron audit ----
+// All APIs are resolved dynamically outside DllMain once Shell_TrayWnd exists.
+struct Wrp81AccentPolicy {
+    int accentState;
+    int accentFlags;
+    DWORD gradientColor;
+    int animationId;
+};
+
+struct Wrp81WindowCompositionAttribData {
+    int attrib;
+    void* pvData;
+    SIZE_T cbData;
+};
+
+using Wrp81SetWindowCompositionAttributeFn =
+    BOOL (WINAPI *)(HWND, Wrp81WindowCompositionAttribData*);
+using Wrp81DwmIsCompositionEnabledFn = HRESULT (WINAPI *)(BOOL*);
+using Wrp81DwmExtendFrameIntoClientAreaFn =
+    HRESULT (WINAPI *)(HWND, const Wrp81Margins*);
+
+static HWND g_wrp81CompTrayHwnd = nullptr;
+static bool g_wrp81ChevronAudited = false;
+static HWND g_wrp81ShowDesktopHwnd = nullptr;
+static WNDPROC g_wrp81ShowDesktopOrigWndProc = nullptr;
+static bool g_wrp81ShowDesktopPressed = false;
+static bool g_wrp81ShowDesktopHovered = false;
+static bool g_wrp81ShowDesktopTrackingLeave = false;
+static wrp81::ClockProbeBudget g_wrp81ShowDesktopBudget = {0, 0};
+
+static bool Wrp81QueryDwmCompositionEnabled() noexcept {
+    static Wrp81DwmIsCompositionEnabledFn s_fn = nullptr;
+    static bool s_attempted = false;
+    if (!s_attempted) {
+        s_attempted = true;
+        HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+        if (dwm == nullptr) {
+            dwm = LoadLibraryW(L"dwmapi.dll");
+        }
+        if (dwm != nullptr) {
+            FARPROC proc = GetProcAddress(dwm, "DwmIsCompositionEnabled");
+            if (proc != nullptr) {
+                std::memcpy(&s_fn, &proc, sizeof(s_fn));
+            }
+        }
+    }
+    if (s_fn == nullptr) {
+        return false;
+    }
+    BOOL enabled = FALSE;
+    return SUCCEEDED(s_fn(&enabled)) && enabled != FALSE;
+}
+
+#ifndef WRP81_ENABLE_TASKBAR_BLUR
+#define WRP81_ENABLE_TASKBAR_BLUR 1
+#endif
+
+static bool Wrp81TaskbarBlurEnvEnabled() noexcept {
+#if WRP81_ENABLE_TASKBAR_BLUR
+    wchar_t val[16] = {0};
+    const DWORD len = GetEnvironmentVariableW(
+        L"EXPLORER81_TASKBAR_BLUR", val, ARRAYSIZE(val));
+    if (len == 0 || len >= ARRAYSIZE(val)) {
+        return true;  // Default on; set EXPLORER81_TASKBAR_BLUR=0 to disable.
+    }
+    return wrp81::ClockProbeEnvValueEnabled(val);
+#else
+    return false;
+#endif
+}
+
+static DWORD Wrp81TaskbarAlphaEnvValue() noexcept {
+    wchar_t val[16] = {0};
+    const DWORD len = GetEnvironmentVariableW(
+        L"EXPLORER81_TASKBAR_ALPHA", val, ARRAYSIZE(val));
+    if (len > 0 && len < ARRAYSIZE(val)) {
+        wchar_t* end = nullptr;
+        const unsigned long parsed = std::wcstoul(val, &end, 0);
+        if (end != val && parsed <= 255ul) {
+            return static_cast<DWORD>(parsed);
+        }
+    }
+    return 0x80u;  // ~50% translucent glass tint for visible transparency.
+}
+
+static HRESULT Wrp81ExtendDwmFrameGlass(HWND hwnd, bool enable) noexcept {
+    if (hwnd == nullptr || !IsWindow(hwnd)) {
+        return E_INVALIDARG;
+    }
+    static Wrp81DwmExtendFrameIntoClientAreaFn s_extend = nullptr;
+    static bool s_attempted = false;
+    if (!s_attempted) {
+        s_attempted = true;
+        HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+        if (dwm == nullptr) {
+            dwm = LoadLibraryW(L"dwmapi.dll");
+        }
+        if (dwm != nullptr) {
+            FARPROC proc = GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+            if (proc != nullptr) {
+                std::memcpy(&s_extend, &proc, sizeof(s_extend));
+            }
+        }
+    }
+    if (s_extend == nullptr) {
+        return E_NOTIMPL;
+    }
+    const Wrp81Margins margins = enable
+        ? Wrp81Margins{-1, -1, -1, -1}
+        : Wrp81Margins{0, 0, 0, 0};
+    return s_extend(hwnd, &margins);
+}
+
+static bool Wrp81ApplyTaskbarComposition(HWND trayHwnd, bool enableBlur,
+    bool useAcrylic, DWORD abgrTint) noexcept {
+    if (trayHwnd == nullptr || !IsWindow(trayHwnd)) {
+        return false;
+    }
+
+    static Wrp81SetWindowCompositionAttributeFn s_setWca = nullptr;
+    static bool s_wcaAttempted = false;
+    if (!s_wcaAttempted) {
+        s_wcaAttempted = true;
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32 != nullptr) {
+            FARPROC proc = GetProcAddress(user32,
+                "SetWindowCompositionAttribute");
+            if (proc != nullptr) {
+                std::memcpy(&s_setWca, &proc, sizeof(s_setWca));
+            }
+        }
+    }
+    if (s_setWca == nullptr) {
+        Wrp81LogMessage("wrp81: taskbar-comp skipped (SetWindowCompositionAttribute missing)\r\n");
+        return false;
+    }
+
+    HRESULT dwmExtendHr = S_OK;
+    Wrp81AccentPolicy policy = {};
+    if (!enableBlur) {
+        policy.accentState = 0;   // ACCENT_DISABLED (revert path)
+        policy.accentFlags = 0;
+        policy.gradientColor = 0;
+        dwmExtendHr = Wrp81ExtendDwmFrameGlass(trayHwnd, false);
+    } else {
+        if (!Wrp81QueryDwmCompositionEnabled()) {
+            Wrp81LogMessage("wrp81: taskbar-comp skipped (dwm=0)\r\n");
+            return false;
+        }
+        dwmExtendHr = Wrp81ExtendDwmFrameGlass(trayHwnd, true);
+        policy.accentState = useAcrylic ? 4 : 3;  // ACCENT_ENABLE_ACRYLICBLURBEHIND / BLURBEHIND
+        policy.accentFlags = 2;                   // border flag
+        policy.gradientColor = abgrTint;
+    }
+    policy.animationId = 0;
+
+    Wrp81WindowCompositionAttribData data = {};
+    data.attrib = 19;  // WCA_ACCENT_POLICY
+    data.pvData = &policy;
+    data.cbData = sizeof(policy);
+
+    const DWORD entryErr = GetLastError();
+    const BOOL ok = s_setWca(trayHwnd, &data);
+    const DWORD wcaErr = ok ? 0 : GetLastError();
+    SetLastError(entryErr);
+
+    char line[320] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: taskbar-comp hwnd=%p enable=%d acrylic=%d accent=%d ok=%d "
+        "grad=0x%08lX dwm_extend_hr=0x%08lX err=%lu\r\n",
+        reinterpret_cast<void*>(trayHwnd), enableBlur ? 1 : 0,
+        useAcrylic ? 1 : 0, policy.accentState, ok ? 1 : 0,
+        static_cast<unsigned long>(policy.gradientColor),
+        static_cast<unsigned long>(dwmExtendHr),
+        static_cast<unsigned long>(wcaErr));
+    Wrp81LogMessage(line);
+    return ok != FALSE;
+}
+
+static void Wrp81TriggerToggleDesktopFallback() noexcept {
+    INPUT inputs[4] = {};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_LWIN;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = 'D';
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = 'D';
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_LWIN;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(4, inputs, sizeof(INPUT));
+}
+
+static void Wrp81FillGlossyFrame(unsigned long* px, int cw, int ch,
+    bool hovered, bool pressed, bool leftDivider) noexcept {
+    const unsigned long baseRest = 0x00000000ul;
+    const int total = cw * ch;
+    if (!hovered && !pressed) {
+        for (int i = 0; i < total; ++i) {
+            px[i] = baseRest;
+        }
+        if (leftDivider) {
+            for (int y = 0; y < ch; ++y) {
+                px[y * cw] = 0x55555555ul;
+            }
+        }
+        return;
+    }
+    const unsigned int topAlpha = pressed ? 0x18u : 0x38u;
+    const unsigned int botAlpha = pressed ? 0x30u : 0x18u;
+    const unsigned int borderAlpha = pressed ? 0x88u : 0x66u;
+    const unsigned long borderPx =
+        (borderAlpha << 24) | (borderAlpha << 16) | (borderAlpha << 8) | borderAlpha;
+    const int denom = ch > 1 ? (ch - 1) : 1;
+    for (int y = 0; y < ch; ++y) {
+        const unsigned int a = topAlpha +
+            static_cast<unsigned int>((static_cast<int>(botAlpha) - static_cast<int>(topAlpha)) * y / denom);
+        const unsigned long fillPx = (a << 24) | (a << 16) | (a << 8) | a;
+        const bool isRowBorder = (y == 0 || y == ch - 1);
+        for (int x = 0; x < cw; ++x) {
+            const bool isColBorder = leftDivider
+                ? (x == 0 || x == cw - 1)
+                : (x == 0 || x == cw - 1);
+            px[y * cw + x] = (isRowBorder || isColBorder) ? borderPx : fillPx;
+        }
+    }
+}
+
+static void Wrp81DrawShowDesktopButton(HWND hwnd, HDC hdc) noexcept {
+    RECT rc = {};
+    if (!GetClientRect(hwnd, &rc)) {
+        return;
+    }
+    const int cw = rc.right - rc.left;
+    const int ch = rc.bottom - rc.top;
+    if (cw <= 0 || ch <= 0) {
+        return;
+    }
+    const bool dwmGlass = Wrp81QueryDwmCompositionEnabled();
+    Wrp81AlphaBlendFn alphaBlend = dwmGlass ? Wrp81ResolveAlphaBlend() : nullptr;
+
+    if (dwmGlass && alphaBlend != nullptr) {
+        BITMAPINFO bmi = {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = cw;
+        bmi.bmiHeader.biHeight = -ch;  // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HDC memDc = CreateCompatibleDC(hdc);
+        HBITMAP dib = memDc != nullptr
+            ? CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+            : nullptr;
+        if (memDc != nullptr && dib != nullptr && bits != nullptr) {
+            HGDIOBJ oldBmp = SelectObject(memDc, dib);
+            unsigned long* px = static_cast<unsigned long*>(bits);
+            Wrp81FillGlossyFrame(px, cw, ch,
+                g_wrp81ShowDesktopHovered, g_wrp81ShowDesktopPressed, true);
+            PatBlt(hdc, 0, 0, cw, ch, BLACKNESS);
+            BLENDFUNCTION bf = {};
+            bf.BlendOp = AC_SRC_OVER;
+            bf.BlendFlags = 0;
+            bf.SourceConstantAlpha = 255;
+            bf.AlphaFormat = AC_SRC_ALPHA;
+            alphaBlend(hdc, 0, 0, cw, ch, memDc, 0, 0, cw, ch, bf);
+            SelectObject(memDc, oldBmp);
+            DeleteObject(dib);
+            DeleteDC(memDc);
+            return;
+        }
+        if (dib != nullptr) DeleteObject(dib);
+        if (memDc != nullptr) DeleteDC(memDc);
+    }
+
+    // Fallback when DWM glass is unavailable.
+    const COLORREF baseBg = Wrp81StartSampleTaskbarBg(hwnd);
+    HBRUSH brush = CreateSolidBrush(baseBg);
+    if (brush != nullptr) {
+        FillRect(hdc, &rc, brush);
+        DeleteObject(brush);
+    }
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(220, 220, 220));
+    if (pen != nullptr) {
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        MoveToEx(hdc, 0, 0, nullptr);
+        LineTo(hdc, 0, ch);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+}
+
+static LRESULT WINAPI Wrp81ShowDesktopWndProc(HWND hWnd, UINT msg,
+    WPARAM wParam, LPARAM lParam) noexcept {
+    WNDPROC original = g_wrp81ShowDesktopOrigWndProc;
+    if (msg == WM_NCDESTROY) {
+        g_wrp81ShowDesktopOrigWndProc = nullptr;
+        g_wrp81ShowDesktopHwnd = nullptr;
+        g_wrp81ShowDesktopPressed = false;
+        g_wrp81ShowDesktopHovered = false;
+        g_wrp81ShowDesktopTrackingLeave = false;
+        return original != nullptr ? original(hWnd, msg, wParam, lParam) : 0;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        if (!g_wrp81ShowDesktopHovered) {
+            g_wrp81ShowDesktopHovered = true;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        if (!g_wrp81ShowDesktopTrackingLeave) {
+            TRACKMOUSEEVENT tme = {};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hWnd;
+            TrackMouseEvent(&tme);
+            g_wrp81ShowDesktopTrackingLeave = true;
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        g_wrp81ShowDesktopTrackingLeave = false;
+        if (g_wrp81ShowDesktopHovered) {
+            g_wrp81ShowDesktopHovered = false;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_CAPTURECHANGED) {
+        if (g_wrp81ShowDesktopPressed) {
+            g_wrp81ShowDesktopPressed = false;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_LBUTTONDOWN) {
+        g_wrp81ShowDesktopPressed = true;
+        InvalidateRect(hWnd, nullptr, FALSE);
+    } else if (msg == WM_LBUTTONUP && g_wrp81ShowDesktopPressed) {
+        g_wrp81ShowDesktopPressed = false;
+        InvalidateRect(hWnd, nullptr, FALSE);
+        const bool dwmEnabled = Wrp81QueryDwmCompositionEnabled();
+        const bool hasHost =
+            FindWindowW(L"DV2ControlHost", nullptr) != nullptr ||
+            FindWindowW(L"Windows.UI.Core.CoreWindow", L"Start") != nullptr;
+        if (!hasHost) {
+            Wrp81TriggerToggleDesktopFallback();
+            if (wrp81::ClockProbeBudgetShouldEmit(
+                    g_wrp81ShowDesktopBudget, 8, 16, 24)) {
+                char line[220] = {0};
+                std::snprintf(line, sizeof(line),
+                    "wrp81: showdesktop click hwnd=%p dwm=%d fallback=toggle-win-d\r\n",
+                    reinterpret_cast<void*>(hWnd), dwmEnabled ? 1 : 0);
+                Wrp81LogMessage(line);
+            }
+            return 0;
+        }
+    } else if (msg == WM_ERASEBKGND) {
+        return 1;
+    } else if (msg == WM_PRINTCLIENT) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        if (hdc != nullptr) {
+            Wrp81DrawShowDesktopButton(hWnd, hdc);
+            return 0;
+        }
+    } else if (msg == WM_PAINT) {
+        PAINTSTRUCT ps = {};
+        HDC hdc = g_realBeginPaint != nullptr
+            ? g_realBeginPaint(hWnd, &ps) : BeginPaint(hWnd, &ps);
+        if (hdc != nullptr) {
+            Wrp81DrawShowDesktopButton(hWnd, hdc);
+        }
+        if (g_realEndPaint != nullptr) {
+            g_realEndPaint(hWnd, &ps);
+        } else {
+            EndPaint(hWnd, &ps);
+        }
+        return 0;
+    }
+    return original != nullptr ? original(hWnd, msg, wParam, lParam) : 0;
+}
+
+static void Wrp81ShowDesktopEnsureSubclass(HWND notifyHwnd) noexcept {
+    if (notifyHwnd == nullptr || !IsWindow(notifyHwnd) ||
+        g_wrp81ShowDesktopOrigWndProc != nullptr) {
+        return;
+    }
+    HWND btn = FindWindowExW(notifyHwnd, nullptr,
+        L"TrayShowDesktopButtonWClass", nullptr);
+    if (btn == nullptr) {
+        return;
+    }
+    const LONG_PTR prev = SetWindowLongPtrW(btn, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(&Wrp81ShowDesktopWndProc));
+    if (prev == 0) {
+        return;
+    }
+    g_wrp81ShowDesktopOrigWndProc = reinterpret_cast<WNDPROC>(prev);
+    g_wrp81ShowDesktopHwnd = btn;
+    char line[220] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: showdesktop subclass install hwnd=%p dwm=%d original=%p\r\n",
+        reinterpret_cast<void*>(btn),
+        Wrp81QueryDwmCompositionEnabled() ? 1 : 0,
+        reinterpret_cast<void*>(prev));
+    Wrp81LogMessage(line);
+}
+
+static bool Wrp81TaskbarAcrylicEnvEnabled() noexcept {
+    wchar_t val[16] = {0};
+    const DWORD len = GetEnvironmentVariableW(
+        L"EXPLORER81_TASKBAR_ACRYLIC", val, ARRAYSIZE(val));
+    return len > 0 && len < ARRAYSIZE(val) &&
+        wrp81::ClockProbeEnvValueEnabled(val);
+}
+
+static HWND g_wrp81ChevronHwnd = nullptr;
+static WNDPROC g_wrp81ChevronOrigWndProc = nullptr;
+static bool g_wrp81ChevronHovered = false;
+static bool g_wrp81ChevronPressed = false;
+static bool g_wrp81ChevronTrackingLeave = false;
+
+static void Wrp81DrawChevronGlyph(HWND hwnd, HDC hdc) noexcept {
+    RECT rc = {};
+    if (!GetClientRect(hwnd, &rc)) {
+        return;
+    }
+    const int cw = rc.right - rc.left;
+    const int ch = rc.bottom - rc.top;
+    if (cw <= 0 || ch <= 0) {
+        return;
+    }
+    const bool dwmGlass = Wrp81QueryDwmCompositionEnabled();
+    Wrp81AlphaBlendFn alphaBlend = dwmGlass ? Wrp81ResolveAlphaBlend() : nullptr;
+
+    if (dwmGlass && alphaBlend != nullptr) {
+        // Build a 32bpp premultiplied BGRA DIB with transparent background
+        // (or subtle translucent white highlight on hover) and a crisp white caret.
+        BITMAPINFO bmi = {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = cw;
+        bmi.bmiHeader.biHeight = -ch;  // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HDC memDc = CreateCompatibleDC(hdc);
+        HBITMAP dib = memDc != nullptr
+            ? CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+            : nullptr;
+        if (memDc != nullptr && dib != nullptr && bits != nullptr) {
+            HGDIOBJ oldBmp = SelectObject(memDc, dib);
+            unsigned long* px = static_cast<unsigned long*>(bits);
+            // Resting: transparent glass. Hover/press: glossy Windows 8.1 frame.
+            Wrp81FillGlossyFrame(px, cw, ch,
+                g_wrp81ChevronHovered, g_wrp81ChevronPressed, false);
+
+            // Crisp integer-aligned Windows 8.1 upward triangle (▲):
+            // 7px base x 4px height at 96 DPI, scaled via MulDiv when DPI > 96.
+            // Zero anti-aliasing / smoothing so sloped edges stay razor-sharp.
+            const int dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+            const int wHalf = dpiY > 96 ? MulDiv(3, dpiY, 96) : 3;
+            const int height = dpiY > 96 ? MulDiv(4, dpiY, 96) : 4;
+            const int cx = cw / 2;
+            const int cy = ch / 2;
+            const int topY = cy - (height / 2);  // at 96 DPI: cy - 2
+            auto blendPixel = [&](int x, int y, unsigned long sr, unsigned long sg,
+                unsigned long sb, unsigned long sa) noexcept {
+                if (x < 0 || x >= cw || y < 0 || y >= ch) {
+                    return;
+                }
+                const unsigned long dst = px[y * cw + x];
+                const unsigned long da = (dst >> 24) & 0xFFu;
+                const unsigned long dr = (dst >> 16) & 0xFFu;
+                const unsigned long dg = (dst >> 8) & 0xFFu;
+                const unsigned long db = dst & 0xFFu;
+                const unsigned long inv = 255u - sa;
+                const unsigned long oa = sa + ((da * inv + 127u) / 255u);
+                const unsigned long or_ = sr + ((dr * inv + 127u) / 255u);
+                const unsigned long og = sg + ((dg * inv + 127u) / 255u);
+                const unsigned long ob = sb + ((db * inv + 127u) / 255u);
+                px[y * cw + x] = (oa << 24) | (or_ << 16) | (og << 8) | ob;
+            };
+            const int rowDenom = height > 1 ? (height - 1) : 1;
+            // Pass 1: 1px dark drop shadow at (cx, cy-1), (cx-3, cy+2), (cx+3, cy+2)
+            for (int r = 0; r < height; ++r) {
+                const int hw = (r * wHalf) / rowDenom;
+                const int sy = topY + r + 1;
+                for (int dx = -hw; dx <= hw; ++dx) {
+                    blendPixel(cx + dx, sy, 0, 0, 0, 0x66u);
+                }
+            }
+            // Pass 2: solid white triangle at (cx, cy-2), (cx-3, cy+1), (cx+3, cy+1)
+            for (int r = 0; r < height; ++r) {
+                const int hw = (r * wHalf) / rowDenom;
+                const int y = topY + r;
+                for (int dx = -hw; dx <= hw; ++dx) {
+                    if (cx + dx >= 0 && cx + dx < cw && y >= 0 && y < ch) {
+                        px[y * cw + (cx + dx)] = 0xFFFFFFFFul;
+                    }
+                }
+            }
+            // Clear destination to transparent glass (RGBA 0,0,0,0), then blend.
+            PatBlt(hdc, 0, 0, cw, ch, BLACKNESS);
+            BLENDFUNCTION bf = {};
+            bf.BlendOp = AC_SRC_OVER;
+            bf.BlendFlags = 0;
+            bf.SourceConstantAlpha = 255;
+            bf.AlphaFormat = AC_SRC_ALPHA;
+            alphaBlend(hdc, 0, 0, cw, ch, memDc, 0, 0, cw, ch, bf);
+            SelectObject(memDc, oldBmp);
+            DeleteObject(dib);
+            DeleteDC(memDc);
+            return;
+        }
+        if (dib != nullptr) DeleteObject(dib);
+        if (memDc != nullptr) DeleteDC(memDc);
+    }
+
+    // Fallback when DWM glass is unavailable: flat taskbar-matched fill + filled triangle.
+    const COLORREF baseBg = Wrp81StartSampleTaskbarBg(hwnd);
+    const COLORREF bg = g_wrp81ChevronHovered
+        ? RGB(
+              (GetRValue(baseBg) + 32) > 255 ? 255 : (GetRValue(baseBg) + 32),
+              (GetGValue(baseBg) + 32) > 255 ? 255 : (GetGValue(baseBg) + 32),
+              (GetBValue(baseBg) + 32) > 255 ? 255 : (GetBValue(baseBg) + 32))
+        : baseBg;
+    HBRUSH brush = CreateSolidBrush(bg);
+    if (brush != nullptr) {
+        FillRect(hdc, &rc, brush);
+        DeleteObject(brush);
+    }
+    const int dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+    const int wHalf = dpiY > 96 ? MulDiv(3, dpiY, 96) : 3;
+    const int height = dpiY > 96 ? MulDiv(4, dpiY, 96) : 4;
+    const int cx = cw / 2;
+    const int cy = ch / 2;
+    const int topY = cy - (height / 2);  // at 96 DPI: cy - 2
+    const int botY = topY + height - 1;  // at 96 DPI: cy + 1
+    const POINT shadowPts[3] = {
+        {cx, topY + 1},
+        {cx - wHalf, botY + 1},
+        {cx + wHalf, botY + 1},
+    };
+    const POINT triPts[3] = {
+        {cx, topY},
+        {cx - wHalf, botY},
+        {cx + wHalf, botY},
+    };
+    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    HBRUSH shadowBrush = CreateSolidBrush(RGB(20, 20, 20));
+    if (shadowBrush != nullptr) {
+        HGDIOBJ oldBrush = SelectObject(hdc, shadowBrush);
+        Polygon(hdc, shadowPts, 3);
+        SelectObject(hdc, oldBrush);
+        DeleteObject(shadowBrush);
+    }
+    HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
+    if (whiteBrush != nullptr) {
+        HGDIOBJ oldBrush = SelectObject(hdc, whiteBrush);
+        Polygon(hdc, triPts, 3);
+        SelectObject(hdc, oldBrush);
+        DeleteObject(whiteBrush);
+    }
+    SelectObject(hdc, oldPen);
+}
+
+static LRESULT WINAPI Wrp81ChevronWndProc(HWND hWnd, UINT msg,
+    WPARAM wParam, LPARAM lParam) noexcept {
+    WNDPROC original = g_wrp81ChevronOrigWndProc;
+    if (msg == WM_NCDESTROY) {
+        g_wrp81ChevronOrigWndProc = nullptr;
+        g_wrp81ChevronHwnd = nullptr;
+        g_wrp81ChevronHovered = false;
+        g_wrp81ChevronPressed = false;
+        g_wrp81ChevronTrackingLeave = false;
+        return original != nullptr ? original(hWnd, msg, wParam, lParam) : 0;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        if (!g_wrp81ChevronHovered) {
+            g_wrp81ChevronHovered = true;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        if (!g_wrp81ChevronTrackingLeave) {
+            TRACKMOUSEEVENT tme = {};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hWnd;
+            TrackMouseEvent(&tme);
+            g_wrp81ChevronTrackingLeave = true;
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        g_wrp81ChevronTrackingLeave = false;
+        if (g_wrp81ChevronHovered) {
+            g_wrp81ChevronHovered = false;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_CAPTURECHANGED) {
+        if (g_wrp81ChevronPressed) {
+            g_wrp81ChevronPressed = false;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_LBUTTONDOWN) {
+        g_wrp81ChevronPressed = true;
+        InvalidateRect(hWnd, nullptr, FALSE);
+    } else if (msg == WM_LBUTTONUP) {
+        if (g_wrp81ChevronPressed) {
+            g_wrp81ChevronPressed = false;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_ERASEBKGND) {
+        return 1;
+    } else if (msg == WM_PRINTCLIENT) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        if (hdc != nullptr) {
+            Wrp81DrawChevronGlyph(hWnd, hdc);
+            return 0;
+        }
+    } else if (msg == WM_PAINT) {
+        PAINTSTRUCT ps = {};
+        HDC hdc = g_realBeginPaint != nullptr
+            ? g_realBeginPaint(hWnd, &ps) : BeginPaint(hWnd, &ps);
+        if (hdc != nullptr) {
+            Wrp81DrawChevronGlyph(hWnd, hdc);
+        }
+        if (g_realEndPaint != nullptr) {
+            g_realEndPaint(hWnd, &ps);
+        } else {
+            EndPaint(hWnd, &ps);
+        }
+        return 0;
+    }
+    return original != nullptr ? original(hWnd, msg, wParam, lParam) : 0;
+}
+
+static void Wrp81EnsureTrayChevronVisible(HWND notifyHwnd) noexcept {
+    if (notifyHwnd == nullptr || !IsWindow(notifyHwnd)) {
+        return;
+    }
+    HWND chevron = FindWindowExW(notifyHwnd, nullptr, L"Button", nullptr);
+    if (chevron == nullptr || !IsWindow(chevron)) {
+        return;
+    }
+    RECT nr = {}, cr = {};
+    if (!GetClientRect(notifyHwnd, &nr) || !GetWindowRect(chevron, &cr)) {
+        return;
+    }
+    const int nh = nr.bottom - nr.top;
+    const int cw = cr.right - cr.left;
+    const int ch = cr.bottom - cr.top;
+    if (nh >= 24 && (cw <= 0 || ch <= 0)) {
+        const int targetW = 24;
+        const BOOL ok = SetWindowPos(chevron, HWND_TOP, 0, 0, targetW, nh,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        char line[220] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: tray-chevron resize hwnd=%p from=%ldx%ld to=%dx%d ok=%d\r\n",
+            reinterpret_cast<void*>(chevron),
+            static_cast<long>(cw), static_cast<long>(ch),
+            targetW, nh, ok ? 1 : 0);
+        Wrp81LogMessage(line);
+    }
+    if (g_wrp81ChevronOrigWndProc == nullptr) {
+        const LONG_PTR prev = SetWindowLongPtrW(chevron, GWLP_WNDPROC,
+            reinterpret_cast<LONG_PTR>(&Wrp81ChevronWndProc));
+        if (prev != 0) {
+            g_wrp81ChevronOrigWndProc = reinterpret_cast<WNDPROC>(prev);
+            g_wrp81ChevronHwnd = chevron;
+            InvalidateRect(chevron, nullptr, FALSE);
+            char sline[220] = {0};
+            std::snprintf(sline, sizeof(sline),
+                "wrp81: tray-chevron subclass install hwnd=%p original=%p\r\n",
+                reinterpret_cast<void*>(chevron),
+                reinterpret_cast<void*>(prev));
+            Wrp81LogMessage(sline);
+        }
+    }
+}
+
+static void Wrp81AuditTrayChevron(HWND notifyHwnd) noexcept {
+    if (g_wrp81ChevronAudited || notifyHwnd == nullptr || !IsWindow(notifyHwnd)) {
+        return;
+    }
+    g_wrp81ChevronAudited = true;
+    Wrp81EnsureTrayChevronVisible(notifyHwnd);
+    HWND btn = FindWindowExW(notifyHwnd, nullptr, L"Button", nullptr);
+    if (btn != nullptr) {
+        RECT r = {};
+        GetWindowRect(btn, &r);
+        const long w = static_cast<long>(r.right - r.left);
+        const long h = static_cast<long>(r.bottom - r.top);
+        const BOOL vis = IsWindowVisible(btn);
+        const unsigned long style =
+            static_cast<unsigned long>(GetWindowLongPtrW(btn, GWL_STYLE));
+        bool unhid = false;
+        if (!vis && w > 0 && h > 0) {
+            ShowWindow(btn, SW_SHOWNA);
+            unhid = true;
+        }
+        char line[280] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: tray-chevron hwnd=%p size=%ldx%ld vis=%d style=0x%08lX unhid=%d\r\n",
+            reinterpret_cast<void*>(btn), w, h, vis ? 1 : 0, style,
+            unhid ? 1 : 0);
+        Wrp81LogMessage(line);
+    } else {
+        Wrp81LogMessage("wrp81: tray-chevron hwnd=null\r\n");
+    }
+    HWND overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+    if (overflow != nullptr && IsWindow(overflow)) {
+        HWND link = FindWindowExW(overflow, nullptr, L"SysLink", nullptr);
+        if (link != nullptr && IsWindow(link)) {
+            EnableWindow(link, TRUE);
+            RECT lr = {}, orr2 = {};
+            GetWindowRect(link, &lr);
+            GetClientRect(overflow, &orr2);
+            const long lw = static_cast<long>(lr.right - lr.left);
+            const long lh = static_cast<long>(lr.bottom - lr.top);
+            const BOOL lvis = IsWindowVisible(link);
+            bool adjusted = false;
+            if (!lvis) {
+                ShowWindow(link, SW_SHOWNA);
+                adjusted = true;
+            }
+            if ((lw <= 1 || lh <= 1) && (orr2.right - orr2.left) >= 60 &&
+                (orr2.bottom - orr2.top) >= 24) {
+                const int ow = orr2.right - orr2.left;
+                const int oh = orr2.bottom - orr2.top;
+                SetWindowPos(link, HWND_TOP, 4, oh - 22, ow - 8, 20,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+                adjusted = true;
+            }
+            char lline[256] = {0};
+            std::snprintf(lline, sizeof(lline),
+                "wrp81: tray-overflow customize link=%p size=%ldx%ld vis=%d adjusted=%d\r\n",
+                reinterpret_cast<void*>(link), lw, lh, lvis ? 1 : 0,
+                adjusted ? 1 : 0);
+            Wrp81LogMessage(lline);
+        }
+        RECT orr = {};
+        GetWindowRect(overflow, &orr);
+        char oline[220] = {0};
+        std::snprintf(oline, sizeof(oline),
+            "wrp81: tray-overflow hwnd=%p size=%ldx%ld vis=%d\r\n",
+            reinterpret_cast<void*>(overflow),
+            static_cast<long>(orr.right - orr.left),
+            static_cast<long>(orr.bottom - orr.top),
+            IsWindowVisible(overflow) ? 1 : 0);
+        Wrp81LogMessage(oline);
+    }
+}
+
+static bool Wrp81IsHostExplorer(HMODULE mod) noexcept {
+    if (mod == nullptr) {
+        return false;
+    }
+    wchar_t path[MAX_PATH] = {0};
+    const DWORD n = GetModuleFileNameW(mod, path, ARRAYSIZE(path));
+    if (n == 0 || n >= ARRAYSIZE(path)) {
+        return false;
+    }
+    const wchar_t* leaf = path;
+    for (DWORD i = 0; i < n; ++i) {
+        if (path[i] == L'\\' || path[i] == L'/') {
+            leaf = path + i + 1;
+        }
+    }
+    return _wcsicmp(leaf, L"explorer.exe") == 0 ||
+           _wcsicmp(leaf, L"explorer_wrp.exe") == 0;
+}
+
+using Wrp81ShellNotifyIconWFn = BOOL (WINAPI *)(DWORD, PNOTIFYICONDATAW);
+
+static Wrp81ShellNotifyIconWFn g_wrp81ShellNotifyIconW = nullptr;
+static bool g_wrp81ShellNotifyIconResolved = false;
+static bool g_wrp81BalloonShown = false;
+static bool g_wrp81BalloonIconAdded = false;
+static HWND g_wrp81BalloonHwnd = nullptr;
+static constexpr UINT kWrp81BalloonIconId = 0x57525038u;
+static constexpr UINT_PTR kWrp81BalloonTimerId = 0x57525032u;
+static constexpr unsigned int kWrp81BalloonDelayMs = 2500u;
+static bool g_wrp81BalloonTimerArmed = false;
+static HWND g_wrp81PendingBalloonTrayHwnd = nullptr;
+static thread_local bool g_wrp81InTrayBalloon = false;
+
+static bool Wrp81TrayBalloonEnvEnabled() noexcept {
+    wchar_t val[16] = {0};
+    const DWORD len = GetEnvironmentVariableW(
+        L"EXPLORER81_TRAY_BALLOON", val, ARRAYSIZE(val));
+    if (len == 0 || len >= ARRAYSIZE(val)) {
+        return true;  // Enabled by default on Explorer hosts; set 0 to disable.
+    }
+    return wrp81::ClockProbeEnvValueEnabled(val);
+}
+
+static Wrp81ShellNotifyIconWFn Wrp81ResolveShellNotifyIconW() noexcept {
+    if (!g_wrp81ShellNotifyIconResolved) {
+        g_wrp81ShellNotifyIconResolved = true;
+        HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+        if (shell32 != nullptr) {
+            FARPROC proc = GetProcAddress(shell32, "Shell_NotifyIconW");
+            if (proc != nullptr) {
+                std::memcpy(&g_wrp81ShellNotifyIconW, &proc,
+                    sizeof(g_wrp81ShellNotifyIconW));
+            }
+        }
+    }
+    return g_wrp81ShellNotifyIconW;
+}
+
+static bool Wrp81EmitTrayBalloon(HWND trayHwnd, const wchar_t* title,
+    const wchar_t* text, DWORD infoFlags) noexcept {
+    if (g_wrp81InTrayBalloon || trayHwnd == nullptr || !IsWindow(trayHwnd)) {
+        return false;
+    }
+    if (!Wrp81IsHostExplorer(GetModuleHandleW(nullptr))) {
+        return false;
+    }
+    struct BalloonGuard {
+        bool& flag;
+        explicit BalloonGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~BalloonGuard() noexcept { flag = false; }
+    } guard(g_wrp81InTrayBalloon);
+
+    Wrp81ShellNotifyIconWFn fn = Wrp81ResolveShellNotifyIconW();
+    if (fn == nullptr) {
+        Wrp81LogMessage("wrp81: tray-balloon skipped (Shell_NotifyIconW missing)\r\n");
+        return false;
+    }
+
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = trayHwnd;
+    nid.uID = kWrp81BalloonIconId;
+    nid.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
+    nid.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32516)); // IDI_INFORMATION
+    std::wcsncpy(nid.szTip, L"Explorer8.1", ARRAYSIZE(nid.szTip) - 1);
+    if (title != nullptr) {
+        std::wcsncpy(nid.szInfoTitle, title, ARRAYSIZE(nid.szInfoTitle) - 1);
+    }
+    if (text != nullptr) {
+        std::wcsncpy(nid.szInfo, text, ARRAYSIZE(nid.szInfo) - 1);
+    }
+    nid.uTimeout = 10000u;
+    nid.dwInfoFlags = infoFlags;
+
+    const DWORD entryErr = GetLastError();
+    BOOL ok = FALSE;
+    DWORD callErr = 0;
+    if (!g_wrp81BalloonIconAdded) {
+        // Two-step emit: NIM_ADD icon first, then NIM_MODIFY with NIF_INFO
+        // so Windows 8.1/10 hosts that ignore NIF_INFO on initial add still pop.
+        NOTIFYICONDATAW addNid = {};
+        addNid.cbSize = sizeof(addNid);
+        addNid.hWnd = trayHwnd;
+        addNid.uID = kWrp81BalloonIconId;
+        addNid.uFlags = NIF_ICON | NIF_TIP;
+        addNid.hIcon = nid.hIcon;
+        std::wcsncpy(addNid.szTip, nid.szTip, ARRAYSIZE(addNid.szTip) - 1);
+        const BOOL addOk = fn(NIM_ADD, &addNid);
+        if (addOk) {
+            g_wrp81BalloonIconAdded = true;
+            g_wrp81BalloonHwnd = trayHwnd;
+            ok = fn(NIM_MODIFY, &nid);
+            callErr = ok ? 0 : GetLastError();
+        } else {
+            callErr = GetLastError();
+        }
+    } else {
+        ok = fn(NIM_MODIFY, &nid);
+        callErr = ok ? 0 : GetLastError();
+    }
+    SetLastError(entryErr);
+
+    char line[256] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: tray-balloon hwnd=%p added=%d modify_ok=%d err=%lu\r\n",
+        reinterpret_cast<void*>(trayHwnd),
+        g_wrp81BalloonIconAdded ? 1 : 0,
+        ok ? 1 : 0, static_cast<unsigned long>(callErr));
+    Wrp81LogMessage(line);
+    return ok != FALSE;
+}
+
+static void Wrp81EmitStartupTrayBalloon(HWND trayHwnd) noexcept {
+    if (g_wrp81BalloonShown || !Wrp81TrayBalloonEnvEnabled()) {
+        return;
+    }
+    g_wrp81BalloonShown = true;
+    Wrp81EmitTrayBalloon(trayHwnd,
+        L"Explorer8.1",
+        L"Windows 8.1 shell active (Win10 host).",
+        NIIF_INFO);
+}
+
+static void Wrp81CleanupTrayBalloon() noexcept {
+    if (!g_wrp81BalloonIconAdded || g_wrp81ShellNotifyIconW == nullptr ||
+        g_wrp81BalloonHwnd == nullptr) {
+        return;
+    }
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = g_wrp81BalloonHwnd;
+    nid.uID = kWrp81BalloonIconId;
+    g_wrp81ShellNotifyIconW(NIM_DELETE, &nid);
+    g_wrp81BalloonIconAdded = false;
+    g_wrp81BalloonHwnd = nullptr;
+}
+
+static void Wrp81ArmStartupTrayBalloonTimer(HWND clockHwnd, HWND trayHwnd) noexcept {
+    if (g_wrp81BalloonShown || g_wrp81BalloonTimerArmed ||
+        !Wrp81TrayBalloonEnvEnabled() ||
+        clockHwnd == nullptr || trayHwnd == nullptr ||
+        !Wrp81IsHostExplorer(GetModuleHandleW(nullptr))) {
+        return;
+    }
+    SetTimerFn realSetTimer = g_realSetTimer != nullptr ? g_realSetTimer : &SetTimer;
+    if (realSetTimer(clockHwnd, kWrp81BalloonTimerId, kWrp81BalloonDelayMs, nullptr) != 0) {
+        g_wrp81BalloonTimerArmed = true;
+        g_wrp81PendingBalloonTrayHwnd = trayHwnd;
+    }
+}
+
+static bool g_wrp81PinnedSummaryLogged = false;
+
+static void Wrp81LogPinnedTaskbarSummary() noexcept {
+    if (g_wrp81PinnedSummaryLogged ||
+        !Wrp81IsHostExplorer(GetModuleHandleW(nullptr))) {
+        return;
+    }
+    g_wrp81PinnedSummaryLogged = true;
+
+    DWORD favVer = 0;
+    DWORD favLen = 0;
+    DWORD favResLen = 0;
+    HKEY tbKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband",
+            0, KEY_QUERY_VALUE, &tbKey) == ERROR_SUCCESS) {
+        DWORD sz = sizeof(favVer);
+        RegQueryValueExW(tbKey, L"FavoritesVersion", nullptr, nullptr,
+            reinterpret_cast<BYTE*>(&favVer), &sz);
+        RegQueryValueExW(tbKey, L"Favorites", nullptr, nullptr, nullptr, &favLen);
+        RegQueryValueExW(tbKey, L"FavoritesResolve", nullptr, nullptr, nullptr,
+            &favResLen);
+        RegCloseKey(tbKey);
+    }
+
+    int lnkCount = 0;
+    wchar_t appData[MAX_PATH] = {0};
+    const DWORD adLen = GetEnvironmentVariableW(
+        L"APPDATA", appData, ARRAYSIZE(appData));
+    if (adLen > 0 && adLen < ARRAYSIZE(appData)) {
+        wchar_t pattern[MAX_PATH * 2] = {0};
+        std::swprintf(pattern, ARRAYSIZE(pattern),
+            L"%ls\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\*.lnk",
+            appData);
+        WIN32_FIND_DATAW fd = {};
+        HANDLE find = FindFirstFileW(pattern, &fd);
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                    ++lnkCount;
+                    char nameUtf8[260] = {0};
+                    WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1,
+                        nameUtf8, static_cast<int>(sizeof(nameUtf8)) - 1,
+                        nullptr, nullptr);
+                    char iline[360] = {0};
+                    std::snprintf(iline, sizeof(iline),
+                        "wrp81: taskband-pinned lnk[%d]=\"%s\"\r\n",
+                        lnkCount - 1, nameUtf8);
+                    Wrp81LogMessage(iline);
+                }
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+        }
+    }
+
+    char line[280] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: taskband-pinned summary lnk_count=%d fav_ver=%lu fav_bytes=%lu fav_resolve_bytes=%lu\r\n",
+        lnkCount,
+        static_cast<unsigned long>(favVer),
+        static_cast<unsigned long>(favLen),
+        static_cast<unsigned long>(favResLen));
+    Wrp81LogMessage(line);
+}
+
+static void Wrp81StartDiscoverFromTrayChild(HWND anyTrayChild) noexcept {
+    if (anyTrayChild == nullptr) {
+        return;
+    }
+    HWND cur = anyTrayChild;
+    for (int depth = 0; depth < 4 && cur != nullptr; ++depth) {
+        char cls[40] = {};
+        if (GetClassNameA(cur, cls, static_cast<int>(sizeof(cls))) > 0 &&
+            std::strcmp(cls, "Shell_TrayWnd") == 0) {
+            if (g_wrp81StartButtonEnabled && g_wrp81StartOrigWndProc == nullptr) {
+                HWND start = FindWindowExW(cur, nullptr, L"Start", nullptr);
+                if (start != nullptr) {
+                    Wrp81StartEnsureSubclass(start);
+                }
+            }
+            if (cur != g_wrp81CompTrayHwnd && Wrp81TaskbarBlurEnvEnabled()) {
+                g_wrp81CompTrayHwnd = cur;
+                const COLORREF baseBg = Wrp81StartSampleTaskbarBg(cur);
+                const DWORD alpha = Wrp81TaskbarAlphaEnvValue();
+                const DWORD abgrTint =
+                    (alpha << 24) | (static_cast<DWORD>(baseBg) & 0x00FFFFFFu);
+                const bool useAcrylic = Wrp81TaskbarAcrylicEnvEnabled();
+                if (!Wrp81ApplyTaskbarComposition(cur, true, useAcrylic, abgrTint) &&
+                    useAcrylic) {
+                    Wrp81ApplyTaskbarComposition(cur, true, false, abgrTint);
+                }
+                HWND overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+                if (overflow != nullptr && IsWindow(overflow)) {
+                    Wrp81ApplyTaskbarComposition(overflow, true, false, abgrTint);
+                }
+            }
+            HWND notify = FindWindowExW(cur, nullptr, L"TrayNotifyWnd", nullptr);
+            if (notify != nullptr) {
+                Wrp81ShowDesktopEnsureSubclass(notify);
+                Wrp81AuditTrayChevron(notify);
+            }
+            Wrp81LogPinnedTaskbarSummary();
+            // Defer balloon + post-layout chevron pass until the tray message loop is active.
+            Wrp81ArmStartupTrayBalloonTimer(anyTrayChild, cur);
+            return;
+        }
+        cur = GetParent(cur);
+    }
+}
+static volatile LONG g_wrp81ClockFallbackArmed = 0;
+static volatile LONG g_wrp81ClockFallbackPainted = 0;
+static volatile LONG g_wrp81ClockFallbackThreadStarted = 0;
+
+static constexpr UINT_PTR kWrp81ClockLiveTimerId = 0x57525031u;
+static constexpr unsigned int kWrp81ClockLiveTimerMaxMs = 60500u;
+static thread_local bool g_wrp81ClockInLiveDraw = false;
+static thread_local bool g_wrp81ClockSawBeginPaint = false;
+static thread_local bool g_wrp81ClockSawValidateRect = false;
+static HWND g_wrp81ClockLiveHwnd = nullptr;
+static HFONT g_wrp81ClockLiveFont = nullptr;
+static HFONT g_wrp81ClockAlphaFont = nullptr;
+static wrp81::ClockMinuteKey g_wrp81ClockLastMinute = {};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetLive = {0, 0};
+
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetState = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetProbeState = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetEvent = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetProbeEvent = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetTimer = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetWndProc = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetText = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetAfterText = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetFill = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetAfterFill = {0, 0};
+static wrp81::ClockProbeBudget g_wrp81ClockBudgetMisc = {0, 0};
+static SRWLOCK g_wrp81ClockBudgetLock = SRWLOCK_INIT;
+
+static bool Wrp81ClockProbeBudgetTake(wrp81::ClockProbeBudget& budget,
+    unsigned int first, unsigned int stride, unsigned int max) noexcept {
+    AcquireSRWLockExclusive(&g_wrp81ClockBudgetLock);
+    const bool emit = wrp81::ClockProbeBudgetShouldEmit(
+        budget, first, stride, max);
+    ReleaseSRWLockExclusive(&g_wrp81ClockBudgetLock);
+    return emit;
+}
+
+static bool Wrp81ClockProbeArmed() noexcept {
+    return g_wrp81ClockFallbackArmed != 0;
+}
+
+static bool Wrp81ClockProbePainted() noexcept {
+    return g_wrp81ClockFallbackPainted != 0;
+}
+
+static bool Wrp81ClockProbeAllowState() noexcept {
+    return Wrp81ClockProbeArmed()
+        ? Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetProbeState, 8, 512, 16)
+        : Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetState, 8, 512, 16);
+}
+
+static bool Wrp81ClockProbeAllowEvent() noexcept {
+    return Wrp81ClockProbeArmed()
+        ? Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetProbeEvent, 16, 128, 32)
+        : Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetEvent, 16, 512, 32);
+}
+
+static bool Wrp81ClockProbeAllowTimer() noexcept {
+    return Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetTimer, 4, 1024, 8);
+}
+
+static bool Wrp81ClockProbeAllowWndProc() noexcept {
+    return Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetWndProc, 16, 512, 32);
+}
+
+static bool Wrp81ClockProbeAllowText() noexcept {
+    return Wrp81ClockProbePainted()
+        ? Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetAfterText, 16, 128, 32)
+        : Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetText, 24, 256, 48);
+}
+
+static bool Wrp81ClockProbeAllowFill() noexcept {
+    return Wrp81ClockProbePainted()
+        ? Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetAfterFill, 16, 128, 32)
+        : Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetFill, 24, 256, 48);
+}
+
+static bool Wrp81ClockProbeAllowMisc() noexcept {
+    return Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetMisc, 16, 64, 24);
+}
+
+static bool Wrp81ClockProbeAllowLive() noexcept {
+    return Wrp81ClockProbeBudgetTake(g_wrp81ClockBudgetLive, 16, 60, 64);
+}
+
+static wrp81::ClockDrawMode Wrp81ReadClockDrawMode() noexcept {
+    wchar_t liveVal[32] = {0};
+    wchar_t legacyVal[32] = {0};
+    const DWORD liveLen = GetEnvironmentVariableW(
+        L"EXPLORER81_CLOCK_LIVE_DRAW", liveVal, ARRAYSIZE(liveVal));
+    const DWORD legacyLen = GetEnvironmentVariableW(
+        L"EXPLORER81_CLOCK_FALLBACK_DRAW", legacyVal, ARRAYSIZE(legacyVal));
+    const wchar_t* livePtr = (liveLen > 0 && liveLen < ARRAYSIZE(liveVal))
+        ? liveVal : nullptr;
+    const wchar_t* legacyPtr = (legacyLen > 0 && legacyLen < ARRAYSIZE(legacyVal))
+        ? legacyVal : nullptr;
+    return wrp81::ResolveClockDrawMode(livePtr, legacyPtr);
+}
+
+static const wrp81::ClockGdiRestoreOps& Wrp81RealGdiRestoreOps() noexcept {
+    static const wrp81::ClockGdiRestoreOps kOps = {
+        &SaveDC,
+        &RestoreDC,
+        &IntersectClipRect,
+        &SelectObject,
+        &SetBkMode,
+        &SetTextColor,
+        &SetBkColor,
+    };
+    return kOps;
+}
+
+static bool Wrp81ReadClockAlphaDrawEnabled() noexcept {
+    wchar_t liveVal[32] = {0};
+    wchar_t alphaVal[32] = {0};
+    const DWORD liveLen = GetEnvironmentVariableW(
+        L"EXPLORER81_CLOCK_LIVE_DRAW", liveVal, ARRAYSIZE(liveVal));
+    const DWORD alphaLen = GetEnvironmentVariableW(
+        L"EXPLORER81_CLOCK_ALPHA_DRAW", alphaVal, ARRAYSIZE(alphaVal));
+    const wchar_t* livePtr = (liveLen > 0 && liveLen < ARRAYSIZE(liveVal))
+        ? liveVal : nullptr;
+    const wchar_t* alphaPtr = (alphaLen > 0 && alphaLen < ARRAYSIZE(alphaVal))
+        ? alphaVal : nullptr;
+    return wrp81::ResolveClockAlphaDrawEnabled(livePtr, alphaPtr);
+}
+
+static HFONT Wrp81ClockEnsureFontWithQuality(HFONT& cache,
+    BYTE quality) noexcept {
+    if (cache != nullptr) {
+        return cache;
+    }
+    LOGFONTW lf = {};
+    NONCLIENTMETRICSW ncm = {};
+    ncm.cbSize = sizeof(ncm);
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+        lf = ncm.lfMessageFont;
+    } else {
+        lf.lfCharSet = DEFAULT_CHARSET;
+    }
+    lf.lfHeight = -12;
+    lf.lfWeight = FW_NORMAL;
+    lf.lfItalic = FALSE;
+    lf.lfUnderline = FALSE;
+    lf.lfStrikeOut = FALSE;
+    lf.lfQuality = quality;
+    std::wcsncpy(lf.lfFaceName, L"Segoe UI", LF_FACESIZE - 1);
+    lf.lfFaceName[LF_FACESIZE - 1] = L'\0';
+    cache = CreateFontIndirectW(&lf);
+    return cache;
+}
+
+static HFONT Wrp81ClockEnsureLiveFont() noexcept {
+    return Wrp81ClockEnsureFontWithQuality(
+        g_wrp81ClockLiveFont, CLEARTYPE_QUALITY);
+}
+
+static HFONT Wrp81ClockEnsureAlphaFont() noexcept {
+    // Grayscale antialiasing keeps R==G==B coverage on the 32bpp alpha mask.
+    return Wrp81ClockEnsureFontWithQuality(
+        g_wrp81ClockAlphaFont, ANTIALIASED_QUALITY);
+}
+
+static Wrp81AlphaBlendFn Wrp81ResolveAlphaBlend() noexcept {
+    static Wrp81AlphaBlendFn s_fn = nullptr;
+    static bool s_resolved = false;
+    if (!s_resolved) {
+        FARPROC proc = nullptr;
+        HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+        if (gdi != nullptr) {
+            proc = GetProcAddress(gdi, "GdiAlphaBlend");
+        }
+        if (proc == nullptr) {
+            HMODULE msimg = GetModuleHandleW(L"msimg32.dll");
+            if (msimg == nullptr) {
+                msimg = LoadLibraryW(L"msimg32.dll");
+            }
+            if (msimg != nullptr) {
+                proc = GetProcAddress(msimg, "AlphaBlend");
+            }
+        }
+        if (proc != nullptr) {
+            std::memcpy(&s_fn, &proc, sizeof(s_fn));
+        }
+        s_resolved = true;
+    }
+    return s_fn;
+}
+
+struct Wrp81ClockDibCache {
+    HDC memDc = nullptr;
+    HBITMAP dib = nullptr;
+    HGDIOBJ oldBmp = nullptr;
+    void* bits = nullptr;
+    int width = 0;
+    int height = 0;
+};
+
+static Wrp81ClockDibCache g_wrp81ClockDibCache = {};
+static long long g_wrp81ClockPrevLogUs = -1;
+
+static long long Wrp81QpcElapsedUs(const LARGE_INTEGER& start,
+    const LARGE_INTEGER& end, const LARGE_INTEGER& freq) noexcept {
+    if (freq.QuadPart <= 0 || end.QuadPart < start.QuadPart) {
+        return 0;
+    }
+    return ((end.QuadPart - start.QuadPart) * 1000000LL) / freq.QuadPart;
+}
+
+static void Wrp81ClockReleaseDibCache() noexcept {
+    if (g_wrp81ClockDibCache.memDc != nullptr) {
+        if (g_wrp81ClockDibCache.oldBmp != nullptr &&
+            g_wrp81ClockDibCache.oldBmp != HGDI_ERROR) {
+            SelectObject(g_wrp81ClockDibCache.memDc,
+                g_wrp81ClockDibCache.oldBmp);
+        }
+        if (g_wrp81ClockDibCache.dib != nullptr) {
+            DeleteObject(g_wrp81ClockDibCache.dib);
+        }
+        DeleteDC(g_wrp81ClockDibCache.memDc);
+    }
+    g_wrp81ClockDibCache = {};
+}
+
+static bool Wrp81ClockEnsureDibCache(HDC destHdc, int cw, int ch,
+    bool& reusedOut) noexcept {
+    reusedOut = false;
+    if (g_wrp81ClockDibCache.memDc != nullptr &&
+        g_wrp81ClockDibCache.dib != nullptr &&
+        g_wrp81ClockDibCache.bits != nullptr &&
+        g_wrp81ClockDibCache.width == cw &&
+        g_wrp81ClockDibCache.height == ch) {
+        reusedOut = true;
+        return true;
+    }
+    Wrp81ClockReleaseDibCache();
+    HDC memDc = CreateCompatibleDC(destHdc);
+    if (memDc == nullptr) {
+        return false;
+    }
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cw;
+    bmi.bmiHeader.biHeight = -ch;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (dib == nullptr || bits == nullptr) {
+        if (dib != nullptr) {
+            DeleteObject(dib);
+        }
+        DeleteDC(memDc);
+        return false;
+    }
+    g_wrp81ClockDibCache.memDc = memDc;
+    g_wrp81ClockDibCache.dib = dib;
+    g_wrp81ClockDibCache.oldBmp = SelectObject(memDc, dib);
+    g_wrp81ClockDibCache.bits = bits;
+    g_wrp81ClockDibCache.width = cw;
+    g_wrp81ClockDibCache.height = ch;
+    return true;
+}
+
+static bool Wrp81ClockDrawTextAlphaDib(HDC destHdc, const RECT& clientRect,
+    const wrp81::ClockTextLayout& layout,
+    const wrp81::ClockDisplayText& display, COLORREF fgColor,
+    COLORREF bgColor, bool opaqueBg, int& drawTimeRet, int& drawDateRet,
+    unsigned int& litPixelsOut, bool& dibReusedOut) noexcept {
+    drawTimeRet = 0;
+    drawDateRet = 0;
+    litPixelsOut = 0u;
+    dibReusedOut = false;
+    const int cw = clientRect.right - clientRect.left;
+    const int ch = clientRect.bottom - clientRect.top;
+    if (!wrp81::ClockAlphaBlendConfigValid(clientRect, cw, ch)) {
+        return false;
+    }
+    Wrp81AlphaBlendFn alphaBlend = Wrp81ResolveAlphaBlend();
+    if (alphaBlend == nullptr) {
+        return false;
+    }
+    if (!Wrp81ClockEnsureDibCache(destHdc, cw, ch, dibReusedOut)) {
+        return false;
+    }
+    HDC memDc = g_wrp81ClockDibCache.memDc;
+    void* bits = g_wrp81ClockDibCache.bits;
+    std::memset(bits, 0, static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u);
+    HFONT alphaFont = Wrp81ClockEnsureAlphaFont();
+    if (alphaFont == nullptr) {
+        alphaFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    }
+    HGDIOBJ oldFont = SelectObject(memDc, alphaFont);
+    const int oldBkMode = SetBkMode(memDc, TRANSPARENT);
+    const COLORREF oldTextColor = SetTextColor(memDc, RGB(255, 255, 255));
+
+    const UINT drawFlags = DT_CENTER | DT_VCENTER |
+        DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+    RECT timeRc = {
+        layout.timeRect.left - clientRect.left,
+        layout.timeRect.top - clientRect.top,
+        layout.timeRect.right - clientRect.left,
+        layout.timeRect.bottom - clientRect.top,
+    };
+    drawTimeRet = DrawTextW(memDc, display.time, -1, &timeRc, drawFlags);
+    if (layout.drawDate && display.hasDate) {
+        RECT dateRc = {
+            layout.dateRect.left - clientRect.left,
+            layout.dateRect.top - clientRect.top,
+            layout.dateRect.right - clientRect.left,
+            layout.dateRect.bottom - clientRect.top,
+        };
+        drawDateRet = DrawTextW(memDc, display.date, -1, &dateRc, drawFlags);
+    }
+    GdiFlush();
+
+    if (opaqueBg) {
+        litPixelsOut = wrp81::ClockCompositeGlyphOnOpaqueBg(
+            static_cast<unsigned long*>(bits), cw, ch, fgColor, bgColor);
+    } else {
+        litPixelsOut = wrp81::ClockPremultiplyGlyphAlpha(
+            static_cast<unsigned long*>(bits), cw, ch, fgColor);
+    }
+
+    BOOL blended = FALSE;
+    if (drawTimeRet > 0 && litPixelsOut > 0u) {
+        if (!opaqueBg) {
+            // Clear clock rect to transparent glass (RGBA 0,0,0,0) so minute
+            // rollovers don't ghost and no solid opaque box punches through DWM.
+            PatBlt(destHdc, clientRect.left, clientRect.top, cw, ch, BLACKNESS);
+        }
+        BLENDFUNCTION bf = {};
+        bf.BlendOp = AC_SRC_OVER;
+        bf.BlendFlags = 0;
+        bf.SourceConstantAlpha = 255;
+        bf.AlphaFormat = AC_SRC_ALPHA;
+        blended = alphaBlend(destHdc, clientRect.left, clientRect.top, cw, ch,
+            memDc, 0, 0, cw, ch, bf);
+    }
+
+    SetTextColor(memDc, oldTextColor);
+    SetBkMode(memDc, oldBkMode);
+    if (oldFont != nullptr && oldFont != HGDI_ERROR) {
+        SelectObject(memDc, oldFont);
+    }
+    return blended != FALSE;
+}
+
+static void Wrp81ClockArmLiveTimer(HWND hwnd) noexcept {
+    if (!g_wrp81ClockLiveDrawEnabled || hwnd == nullptr || !IsWindow(hwnd)) {
+        return;
+    }
+    SYSTEMTIME now = {};
+    GetLocalTimeFn realTime = g_realGetLocalTime != nullptr
+        ? g_realGetLocalTime : &GetLocalTime;
+    realTime(&now);
+    const unsigned int delayMs = wrp81::ClockMsUntilNextMinute(
+        now, 150u, kWrp81ClockLiveTimerMaxMs);
+    SetTimerFn realSetTimer = g_realSetTimer != nullptr
+        ? g_realSetTimer : &SetTimer;
+    const UINT_PTR ret = realSetTimer(hwnd, kWrp81ClockLiveTimerId, delayMs, nullptr);
+    if (Wrp81ClockProbeAllowLive()) {
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clocklive timer-arm hwnd=%p delay_ms=%u -> 0x%llX err=%lu\r\n",
+            reinterpret_cast<void*>(hwnd), delayMs,
+            static_cast<unsigned long long>(ret),
+            static_cast<unsigned long>(GetLastError()));
+        Wrp81LogMessage(line);
+    }
+}
+
+static void Wrp81ClockLiveDraw(HWND hwnd, const char* reason,
+    bool force) noexcept {
+    if (!g_wrp81ClockLiveDrawEnabled || g_wrp81ClockInLiveDraw ||
+        hwnd == nullptr || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
+        return;
+    }
+    g_wrp81ClockLiveHwnd = hwnd;
+    g_wrp81TrayThemeFilter.RegisterClock(hwnd);
+    SYSTEMTIME now = {};
+    GetLocalTimeFn realLocalTime = g_realGetLocalTime != nullptr
+        ? g_realGetLocalTime : &GetLocalTime;
+    realLocalTime(&now);
+    if (!wrp81::ClockShouldRedraw(g_wrp81ClockLastMinute, now, force)) {
+        return;
+    }
+    RECT clientRect = {0, 0, 0, 0};
+    if (!GetClientRect(hwnd, &clientRect) ||
+        !wrp81::ClockProbeRectNonEmpty(clientRect)) {
+        return;
+    }
+    GetTimeFormatExFn realTimeFmt = g_realGetTimeFormatEx != nullptr
+        ? g_realGetTimeFormatEx : &GetTimeFormatEx;
+    GetDateFormatExFn realDateFmt = g_realGetDateFormatEx != nullptr
+        ? g_realGetDateFormatEx : &GetDateFormatEx;
+    wrp81::ClockDisplayText display = {};
+    if (!wrp81::FormatClockDisplayText(now, realTimeFmt, realDateFmt, display)) {
+        return;
+    }
+    GetDCFn realGetDc = g_realGetDC != nullptr ? g_realGetDC : &GetDC;
+    ReleaseDCFn realReleaseDc = g_realReleaseDC != nullptr
+        ? g_realReleaseDC : &ReleaseDC;
+    HDC hdc = realGetDc(hwnd);
+    if (hdc == nullptr) {
+        return;
+    }
+
+    g_wrp81ClockInLiveDraw = true;
+    int drawTimeRet = 0;
+    int drawDateRet = 0;
+    bool twoLine = false;
+    bool alphaUsed = false;
+    bool alphaOk = false;
+    bool dibReused = false;
+    unsigned int alphaLit = 0u;
+    LARGE_INTEGER qpcFreq = {};
+    LARGE_INTEGER qpcThemeStart = {};
+    LARGE_INTEGER qpcThemeEnd = {};
+    LARGE_INTEGER qpcCompStart = {};
+    LARGE_INTEGER qpcCompEnd = {};
+    QueryPerformanceFrequency(&qpcFreq);
+    bool usedThemeParentBg = false;
+    bool usedThemeClockBg = false;
+    HRESULT parentBgHr = E_NOTIMPL;
+    HRESULT clockBgHr = E_NOTIMPL;
+    HRESULT colorHr = E_NOTIMPL;
+    COLORREF themeFg = RGB(255, 255, 255);
+    COLORREF screenBg = CLR_INVALID;
+    COLORREF notifyBg = CLR_INVALID;
+    COLORREF bgSample = CLR_INVALID;
+    COLORREF seamBg = RGB(240, 240, 240);
+    COLORREF fgColor = RGB(255, 255, 255);
+    RECT clipAfter = {0, 0, 0, 0};
+    int clipRet = -1;
+    bool guardOk = false;
+
+    {
+        wrp81::ClockDcGuard guard(hdc, clientRect, Wrp81RealGdiRestoreOps());
+        guardOk = guard.Active();
+        if (guardOk) {
+            clipRet = GetClipBox(hdc, &clipAfter);
+            HFONT font = Wrp81ClockEnsureLiveFont();
+            const char* fontKind = "SegoeUI-12";
+            if (font == nullptr) {
+                font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+                fontKind = "DEFAULT_GUI_FONT-fallback";
+            }
+            guard.SelectFont(font);
+
+            SIZE timeSize = {0, 0};
+            SIZE dateSize = {0, 0};
+            GetTextExtentPoint32W(hdc, display.time,
+                static_cast<int>(std::wcslen(display.time)), &timeSize);
+            if (display.hasDate) {
+                GetTextExtentPoint32W(hdc, display.date,
+                    static_cast<int>(std::wcslen(display.date)), &dateSize);
+            }
+            const wrp81::ClockTextLayout layout =
+                wrp81::ComputeClockTextLayout(clientRect, timeSize, dateSize);
+            twoLine = layout.twoLine;
+
+            if (layout.drawTime) {
+                QueryPerformanceCounter(&qpcThemeStart);
+                // Erase previous minute pixels using parent taskbar theme background
+                // strictly inside the clipped clientRect (no white box or unclipped BitBlt).
+                using DrawThemeParentBgFn = HRESULT (WINAPI *)(HWND, HDC, const RECT*);
+                using OpenThemeDataLocalFn = HTHEME (WINAPI *)(HWND, LPCWSTR);
+                using CloseThemeDataLocalFn = HRESULT (WINAPI *)(HTHEME);
+                static DrawThemeParentBgFn s_parentBg = nullptr;
+                static OpenThemeDataLocalFn s_openTheme = nullptr;
+                static CloseThemeDataLocalFn s_closeTheme = nullptr;
+                static bool s_uxResolved = false;
+                if (!s_uxResolved) {
+                    HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+                    if (ux != nullptr) {
+                        const FARPROC pParent =
+                            GetProcAddress(ux, "DrawThemeParentBackground");
+                        const FARPROC pOpen =
+                            GetProcAddress(ux, "OpenThemeData");
+                        const FARPROC pClose =
+                            GetProcAddress(ux, "CloseThemeData");
+                        std::memcpy(&s_parentBg, &pParent, sizeof(s_parentBg));
+                        std::memcpy(&s_openTheme, &pOpen, sizeof(s_openTheme));
+                        std::memcpy(&s_closeTheme, &pClose, sizeof(s_closeTheme));
+                    }
+                    s_uxResolved = true;
+                }
+                if (s_parentBg != nullptr) {
+                    parentBgHr = s_parentBg(hwnd, hdc, &clientRect);
+                    usedThemeParentBg = SUCCEEDED(parentBgHr);
+                }
+
+                HTHEME clockTheme = s_openTheme != nullptr
+                    ? s_openTheme(hwnd, L"Clock") : nullptr;
+                if (clockTheme != nullptr) {
+                    DrawThemeBackgroundFn realDrawBg = g_realDrawThemeBackground;
+                    if (realDrawBg != nullptr) {
+                        clockBgHr = realDrawBg(clockTheme, hdc, 1, 1,
+                            &clientRect, &clientRect);
+                        usedThemeClockBg = SUCCEEDED(clockBgHr);
+                    }
+                    if (g_realGetThemeColor != nullptr) {
+                        COLORREF resolvedFg = RGB(255, 255, 255);
+                        colorHr = g_realGetThemeColor(clockTheme, 1, 1, 3803,
+                            &resolvedFg);
+                        if (SUCCEEDED(colorHr)) {
+                            themeFg = resolvedFg;
+                            fgColor = resolvedFg;
+                        }
+                    }
+                    if (s_closeTheme != nullptr) {
+                        s_closeTheme(clockTheme);
+                    }
+                }
+
+                bgSample = GetPixel(hdc, clientRect.left, clientRect.top);
+                RECT clockWinRect = {};
+                const bool haveClockWinRect =
+                    GetWindowRect(hwnd, &clockWinRect) != FALSE;
+                if (haveClockWinRect) {
+                    const int midY = (clockWinRect.top + clockWinRect.bottom) / 2;
+                    auto sampleIfScoped = [&](int sx, int sy) -> COLORREF {
+                        POINT pt = {sx, sy};
+                        HWND hit = WindowFromPoint(pt);
+                        if (hit == nullptr) {
+                            return CLR_INVALID;
+                        }
+                        char hitCls[40] = {};
+                        if (GetClassNameA(hit, hitCls,
+                                static_cast<int>(sizeof(hitCls))) <= 0) {
+                            return CLR_INVALID;
+                        }
+                        if (wrp81::TrayThemeScopeFilter::IsExcludedClassNameA(hitCls) ||
+                            (!wrp81::TrayThemeScopeFilter::IsTargetClassNameA(hitCls) &&
+                             std::strcmp(hitCls, "Shell_TrayWnd") != 0)) {
+                            return CLR_INVALID;
+                        }
+                        HDC screenDc = realGetDc(nullptr);
+                        COLORREF px = CLR_INVALID;
+                        if (screenDc != nullptr) {
+                            px = GetPixel(screenDc, sx, sy);
+                            realReleaseDc(nullptr, screenDc);
+                        }
+                        return px;
+                    };
+                    screenBg = sampleIfScoped(clockWinRect.left - 3, midY);
+                    if (screenBg == CLR_INVALID) {
+                        screenBg = sampleIfScoped(clockWinRect.left - 6, midY);
+                    }
+                }
+                HWND notifyHwnd = GetParent(hwnd);
+                if (notifyHwnd != nullptr && IsWindow(notifyHwnd)) {
+                    char parentCls[40] = {};
+                    if (GetClassNameA(notifyHwnd, parentCls,
+                            static_cast<int>(sizeof(parentCls))) > 0 &&
+                        wrp81::TrayThemeScopeFilter::IsTargetClassNameA(parentCls)) {
+                        g_wrp81TrayThemeFilter.RegisterNotify(notifyHwnd);
+                        if (haveClockWinRect && screenBg == CLR_INVALID) {
+                            POINT samplePt = {
+                                clockWinRect.left - 2,
+                                (clockWinRect.top + clockWinRect.bottom) / 2,
+                            };
+                            if (ScreenToClient(notifyHwnd, &samplePt)) {
+                                HDC notifyDc = realGetDc(notifyHwnd);
+                                if (notifyDc != nullptr) {
+                                    notifyBg = GetPixel(notifyDc,
+                                        samplePt.x, samplePt.y);
+                                    realReleaseDc(notifyHwnd, notifyDc);
+                                }
+                            }
+                        }
+                    }
+                }
+                const COLORREF taskbarBaseBg = Wrp81StartSampleTaskbarBg(hwnd);
+                // Never treat a solid black clock self-sample (0x00000000) as the real taskbar bg
+                // when both screenBg and notifyBg are unavailable.
+                const COLORREF effectiveClockBg =
+                    (bgSample == 0x00000000u &&
+                     screenBg == CLR_INVALID && notifyBg == CLR_INVALID)
+                        ? taskbarBaseBg
+                        : bgSample;
+                seamBg = wrp81::ClockChooseSeamBgColorEx(
+                    screenBg, notifyBg, effectiveClockBg, taskbarBaseBg);
+                fgColor = wrp81::ClockEnsureReadableTextColor(
+                    themeFg, seamBg);
+                QueryPerformanceCounter(&qpcThemeEnd);
+
+                QueryPerformanceCounter(&qpcCompStart);
+                if (g_wrp81ClockAlphaDrawEnabled) {
+                    alphaUsed = true;
+                    const bool useOpaqueBg = !Wrp81QueryDwmCompositionEnabled();
+                    const COLORREF alphaFg = useOpaqueBg ? fgColor : RGB(255, 255, 255);
+                    alphaOk = Wrp81ClockDrawTextAlphaDib(hdc, clientRect,
+                        layout, display, alphaFg, seamBg, useOpaqueBg,
+                        drawTimeRet, drawDateRet, alphaLit, dibReused);
+                    if (alphaOk && drawTimeRet > 0) {
+                        g_wrp81ClockLastMinute = wrp81::MakeClockMinuteKey(now);
+                    }
+                } else {
+                    guard.SetBkMode(TRANSPARENT);
+                    guard.SetTextColor(fgColor);
+                    const UINT drawFlags = DT_CENTER | DT_VCENTER |
+                        DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+                    RECT timeRc = layout.timeRect;
+                    drawTimeRet = DrawTextW(hdc, display.time, -1, &timeRc, drawFlags);
+                    if (layout.drawDate && display.hasDate) {
+                        RECT dateRc = layout.dateRect;
+                        drawDateRet = DrawTextW(hdc, display.date, -1, &dateRc, drawFlags);
+                    }
+                    if (drawTimeRet > 0) {
+                        g_wrp81ClockLastMinute = wrp81::MakeClockMinuteKey(now);
+                    }
+                }
+                QueryPerformanceCounter(&qpcCompEnd);
+            }
+            (void)fontKind;
+        }
+    }
+
+    realReleaseDc(hwnd, hdc);
+    g_wrp81ClockInLiveDraw = false;
+
+    if (Wrp81ClockProbeAllowLive()) {
+        char narrowTime[128] = {0};
+        char narrowDate[128] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, display.time, -1, narrowTime,
+            static_cast<int>(sizeof(narrowTime)) - 1, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, display.date, -1, narrowDate,
+            static_cast<int>(sizeof(narrowDate)) - 1, nullptr, nullptr);
+        const long long themeUs = Wrp81QpcElapsedUs(
+            qpcThemeStart, qpcThemeEnd, qpcFreq);
+        const long long compUs = Wrp81QpcElapsedUs(
+            qpcCompStart, qpcCompEnd, qpcFreq);
+        char line[896] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clocklive draw reason=%s hwnd=%p force=%d guard=%d "
+            "client=(%ld,%ld)-(%ld,%ld) clip=(%ld,%ld)-(%ld,%ld) clipret=%d "
+            "time=\"%s\" date=\"%s\" twoline=%d theme_fg=0x%08lX "
+            "screen_bg=0x%08lX notify_bg=0x%08lX bg=0x%08lX seam_bg=0x%08lX fg=0x%08lX "
+            "parentbg=%d(0x%08lX) clockbg=%d(0x%08lX) "
+            "color_hr=0x%08lX alpha=%d alpha_ok=%d opaque_bg=1 dib_reused=%d "
+            "alpha_lit=%u theme_us=%lld comp_us=%lld prev_log_us=%lld "
+            "draw_t=%d draw_d=%d\r\n",
+            reason != nullptr ? reason : "?",
+            reinterpret_cast<void*>(hwnd), force ? 1 : 0, guardOk ? 1 : 0,
+            static_cast<long>(clientRect.left), static_cast<long>(clientRect.top),
+            static_cast<long>(clientRect.right), static_cast<long>(clientRect.bottom),
+            static_cast<long>(clipAfter.left), static_cast<long>(clipAfter.top),
+            static_cast<long>(clipAfter.right), static_cast<long>(clipAfter.bottom),
+            clipRet, narrowTime, narrowDate, twoLine ? 1 : 0,
+            static_cast<unsigned long>(themeFg),
+            static_cast<unsigned long>(screenBg),
+            static_cast<unsigned long>(notifyBg),
+            static_cast<unsigned long>(bgSample),
+            static_cast<unsigned long>(seamBg),
+            static_cast<unsigned long>(fgColor),
+            usedThemeParentBg ? 1 : 0, static_cast<unsigned long>(parentBgHr),
+            usedThemeClockBg ? 1 : 0, static_cast<unsigned long>(clockBgHr),
+            static_cast<unsigned long>(colorHr),
+            alphaUsed ? 1 : 0, alphaOk ? 1 : 0, dibReused ? 1 : 0, alphaLit,
+            themeUs, compUs, g_wrp81ClockPrevLogUs,
+            drawTimeRet, drawDateRet);
+        LARGE_INTEGER qpcLogStart = {};
+        LARGE_INTEGER qpcLogEnd = {};
+        QueryPerformanceCounter(&qpcLogStart);
+        Wrp81LogMessage(line);
+        QueryPerformanceCounter(&qpcLogEnd);
+        g_wrp81ClockPrevLogUs = Wrp81QpcElapsedUs(
+            qpcLogStart, qpcLogEnd, qpcFreq);
+    }
+}
+
+extern "C" void Wrp81NotifyClockTimeChange() noexcept {
+    if (!g_wrp81ClockLiveDrawEnabled) {
+        return;
+    }
+    HWND clock = g_wrp81ClockLiveHwnd;
+    if (clock == nullptr || !IsWindow(clock)) {
+        return;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(clock, &pid);
+    if (pid != GetCurrentProcessId()) {
+        return;
+    }
+    PostMessageW(clock, WM_TIMECHANGE, 0, 0);
+}
+
+static void Wrp81ClockProbeCaptureGeometry(HWND hwnd) noexcept {
+    if (hwnd == nullptr) {
+        return;
+    }
+    RECT windowRect = {0, 0, 0, 0};
+    RECT clientRect = {0, 0, 0, 0};
+    if (!GetWindowRect(hwnd, &windowRect) ||
+        !GetClientRect(hwnd, &clientRect)) {
+        return;
+    }
+    if (!wrp81::ClockProbeRectNonEmpty(windowRect) &&
+        !wrp81::ClockProbeRectNonEmpty(clientRect)) {
+        return;
+    }
+    g_wrp81ClockProbeHwnd = hwnd;
+    g_wrp81ClockProbeWindowRect = windowRect;
+    g_wrp81ClockProbeClientRect = clientRect;
+    g_wrp81ClockProbeRectValid = true;
+}
+
+static bool Wrp81ClockProbeWindowIsClock(HWND hwnd) noexcept {
+    if (hwnd == nullptr) {
+        return false;
+    }
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hwnd, className, sizeof(className));
+    return Wrp81ClockPaintIsClockName(className);
+}
+
+static bool Wrp81ClockProbeTargets(HDC hdc, const RECT* rect,
+    bool classIsClock, bool* overlapOut, bool* sameDcOut) noexcept {
+    if (overlapOut != nullptr) {
+        *overlapOut = false;
+    }
+    if (sameDcOut != nullptr) {
+        *sameDcOut = false;
+    }
+    const bool active = Wrp81ClockPaintActive();
+    const bool trackedHdc = hdc != nullptr &&
+        g_wrp81ClockProbeTlsHdc != nullptr && hdc == g_wrp81ClockProbeTlsHdc;
+    HWND owner = hdc != nullptr ? WindowFromDC(hdc) : nullptr;
+    const bool ownerClock = owner != nullptr &&
+        ((g_wrp81ClockProbeHwnd != nullptr && owner == g_wrp81ClockProbeHwnd) ||
+         (g_wrp81ClockProbeTlsHwnd != nullptr && owner == g_wrp81ClockProbeTlsHwnd));
+    if (owner != nullptr && !ownerClock && !classIsClock && !active && !trackedHdc) {
+        char ownerCls[40] = {};
+        if (GetClassNameA(owner, ownerCls, static_cast<int>(sizeof(ownerCls))) > 0 &&
+            wrp81::TrayThemeScopeFilter::IsExcludedClassNameA(ownerCls)) {
+            return false;
+        }
+    }
+    if (owner != nullptr && !ownerClock && Wrp81ClockProbeWindowIsClock(owner)) {
+        Wrp81ClockProbeCaptureGeometry(owner);
+    }
+    const bool sameDc = active || trackedHdc || ownerClock;
+    bool overlap = false;
+    if (rect != nullptr && wrp81::ClockProbeRectNonEmpty(*rect) &&
+        g_wrp81ClockProbeRectValid) {
+        if (sameDc) {
+            overlap = wrp81::ClockProbeRectsOverlap(
+                *rect, g_wrp81ClockProbeClientRect);
+        } else if (owner != nullptr) {
+            POINT points[2] = {
+                {rect->left, rect->top},
+                {rect->right, rect->bottom},
+            };
+            MapWindowPoints(owner, nullptr, points, 2);
+            const RECT screenRect = {
+                points[0].x, points[0].y, points[1].x, points[1].y};
+            overlap = wrp81::ClockProbeRectsOverlap(
+                screenRect, g_wrp81ClockProbeWindowRect);
+        }
+    }
+    if (overlapOut != nullptr) {
+        *overlapOut = overlap;
+    }
+    if (sameDcOut != nullptr) {
+        *sameDcOut = sameDc;
+    }
+    return classIsClock || sameDc || overlap;
+}
+
+static bool Wrp81ClockProbeTextTarget(HDC hdc, const RECT* rect,
+    bool classIsClock, bool* overlapOut) noexcept {
+    return Wrp81ClockProbeTargets(
+        hdc, rect, classIsClock, overlapOut, nullptr);
+}
+
+static void Wrp81ClockProbeLogState(const char* site, HWND hwnd, HDC hdc,
+    bool force) noexcept {
+    if (hwnd == nullptr) {
+        return;
+    }
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hwnd, className, sizeof(className));
+    if (!Wrp81ClockPaintIsClockName(className)) {
+        return;
+    }
+    Wrp81ClockProbeCaptureGeometry(hwnd);
+    if (!force && !Wrp81ClockProbeAllowState()) {
+        return;
+    }
+    RECT windowRect = {0, 0, 0, 0};
+    RECT clientRect = {0, 0, 0, 0};
+    GetWindowRect(hwnd, &windowRect);
+    GetClientRect(hwnd, &clientRect);
+    const unsigned long style = static_cast<unsigned long>(
+        GetWindowLongPtrW(hwnd, GWL_STYLE));
+    const int visible = IsWindowVisible(hwnd) ? 1 : 0;
+    RECT clipBox = {0, 0, 0, 0};
+    int clipResult = -1;
+    unsigned long error = 0;
+    if (hdc != nullptr) {
+        clipResult = GetClipBox(hdc, &clipBox);
+        if (clipResult <= 0) {
+            error = static_cast<unsigned long>(GetLastError());
+        }
+    }
+    char line[768] = {0};
+    if (wrp81::FormatClockProbeStateLine(line, sizeof(line), site,
+            className, static_cast<unsigned long long>(
+                reinterpret_cast<ULONG_PTR>(hwnd)),
+            windowRect, clientRect, style, visible, clipBox, clipResult,
+            error) > 0) {
+        Wrp81LogMessage(line);
+    }
+}
+
+static void Wrp81ClockFallbackDraw(HWND hwnd, HDC hdc) noexcept {
+    if (!g_wrp81ClockFallbackEnabled ||
+        !Wrp81ClockProbeArmed() || Wrp81ClockProbePainted() ||
+        hwnd == nullptr || hdc == nullptr ||
+        !IsWindowVisible(hwnd) || !Wrp81ClockProbeWindowIsClock(hwnd)) {
+        return;
+    }
+    if (InterlockedCompareExchange(&g_wrp81ClockFallbackPainted, 1, 0) != 0) {
+        return;
+    }
+    RECT windowRect = {0, 0, 0, 0};
+    RECT clientRect = {0, 0, 0, 0};
+    GetWindowRect(hwnd, &windowRect);
+    GetClientRect(hwnd, &clientRect);
+    if (!wrp81::ClockProbeRectNonEmpty(clientRect)) {
+        InterlockedExchange(&g_wrp81ClockFallbackPainted, 0);
+        return;
+    }
+    wchar_t text[128] = {0};
+    int textLength = GetWindowTextW(hwnd, text, ARRAYSIZE(text));
+    if (textLength <= 0 || text[0] == L'\0') {
+        std::wcsncpy(text, L"PROBE", ARRAYSIZE(text) - 1);
+        text[ARRAYSIZE(text) - 1] = L'\0';
+        textLength = static_cast<int>(std::wcslen(text));
+    }
+    const COLORREF bgColor = RGB(255, 0, 255);
+    const COLORREF fgColor = RGB(0, 0, 0);
+    HBRUSH brush = CreateSolidBrush(bgColor);
+    int fillResult = 0;
+    if (brush != nullptr) {
+        fillResult = FillRect(hdc, &clientRect, brush);
+        DeleteObject(brush);
+    }
+    const int oldBkMode = SetBkMode(hdc, TRANSPARENT);
+    const COLORREF oldTextColor = SetTextColor(hdc, fgColor);
+    HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    const char* fontName = "DEFAULT_GUI_FONT";
+    if (font == nullptr) {
+        font = static_cast<HFONT>(GetStockObject(SYSTEM_FONT));
+        fontName = "SYSTEM_FONT";
+    }
+    HGDIOBJ oldFont = SelectObject(hdc, font);
+    RECT textRect = clientRect;
+    const int drawResult = DrawTextW(hdc, text, textLength, &textRect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (oldFont != nullptr && oldFont != HGDI_ERROR) {
+        SelectObject(hdc, oldFont);
+    }
+    SetTextColor(hdc, oldTextColor);
+    SetBkMode(hdc, oldBkMode);
+    char narrowText[256] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, text, textLength, narrowText,
+        static_cast<int>(sizeof(narrowText)) - 1, nullptr, nullptr);
+    char line[1024] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: clockprobe probe-draw hwnd=%p hdc=%p "
+        "win=(%ld,%ld)-(%ld,%ld) client=(%ld,%ld)-(%ld,%ld) "
+        "text=\"%s\" bg=0x%08lX fg=0x%08lX font=%s fill=%d draw=%d "
+        "err=%lu\r\n",
+        reinterpret_cast<void*>(hwnd), reinterpret_cast<void*>(hdc),
+        static_cast<long>(windowRect.left), static_cast<long>(windowRect.top),
+        static_cast<long>(windowRect.right),
+        static_cast<long>(windowRect.bottom),
+        static_cast<long>(clientRect.left),
+        static_cast<long>(clientRect.top),
+        static_cast<long>(clientRect.right),
+        static_cast<long>(clientRect.bottom), narrowText,
+        static_cast<unsigned long>(bgColor),
+        static_cast<unsigned long>(fgColor), fontName, fillResult, drawResult,
+        static_cast<unsigned long>(GetLastError()));
+    Wrp81LogMessage(line);
+    Wrp81ClockProbeLogState("probe-draw", hwnd, hdc, true);
+}
+
+static DWORD WINAPI Wrp81ClockFallbackThread(LPVOID) noexcept {
+    Sleep(7000);
+    HWND clock = nullptr;
+    for (int attempt = 0; attempt < 20 && clock == nullptr; ++attempt) {
+        HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+        HWND notify = taskbar != nullptr
+            ? FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr)
+            : nullptr;
+        clock = notify != nullptr
+            ? FindWindowExW(notify, nullptr, L"TrayClockWClass", nullptr)
+            : nullptr;
+        if (clock == nullptr) {
+            clock = FindWindowW(L"TrayClockWClass", nullptr);
+        }
+        if (clock == nullptr) {
+            Sleep(500);
+        }
+    }
+    if (clock == nullptr) {
+        Wrp81LogMessage(
+            "wrp81: clockprobe trigger found=0 invalidate=0\r\n");
+        return 0;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(clock, &pid);
+    if (pid != GetCurrentProcessId()) {
+        char line[256] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe trigger found=1 hwnd=%p pid=%lu "
+            "owner=foreign invalidate=0\r\n",
+            reinterpret_cast<void*>(clock), static_cast<unsigned long>(pid));
+        Wrp81LogMessage(line);
+        return 0;
+    }
+    Wrp81ClockProbeCaptureGeometry(clock);
+    const unsigned long style = static_cast<unsigned long>(
+        GetWindowLongPtrW(clock, GWL_STYLE));
+    const int visible = IsWindowVisible(clock) ? 1 : 0;
+    InterlockedExchange(&g_wrp81ClockFallbackArmed, 1);
+    const BOOL invalidated = InvalidateRect(clock, nullptr, TRUE);
+    char line[384] = {0};
+    std::snprintf(line, sizeof(line),
+        "wrp81: clockprobe trigger found=1 hwnd=%p pid=%lu visible=%d "
+        "style=0x%08lX invalidate=%d err=%lu\r\n",
+        reinterpret_cast<void*>(clock), static_cast<unsigned long>(pid),
+        visible, style, static_cast<int>(invalidated),
+        static_cast<unsigned long>(GetLastError()));
+    Wrp81LogMessage(line);
+    // The 8.1 clock paint routine reaches its validate-only early-out on
+    // WM_PAINT once the text state is missing, so EndPaint is never called
+    // after arming. Draw once on the clock window's own DC from this thread
+    // instead, then let the log show whether the taskbar repaint clobbers it.
+    Sleep(500);
+    HDC clockDc = GetDC(clock);
+    if (clockDc != nullptr) {
+        Wrp81ClockFallbackDraw(clock, clockDc);
+        ReleaseDC(clock, clockDc);
+    } else {
+        char fail[256] = {0};
+        std::snprintf(fail, sizeof(fail),
+            "wrp81: clockprobe probe-draw-failed hwnd=%p err=%lu\r\n",
+            reinterpret_cast<void*>(clock),
+            static_cast<unsigned long>(GetLastError()));
+        Wrp81LogMessage(fail);
+    }
+    return 0;
+}
+
+static HDC WINAPI Hooked_BeginPaint(HWND hWnd, LPPAINTSTRUCT paint) noexcept {
+    const DWORD entryError = GetLastError();
+    BeginPaintFn real = g_realBeginPaint;
+    const HDC hdc = real != nullptr ? real(hWnd, paint) : nullptr;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    const bool clockClass = Wrp81ClockPaintIsClockName(className);
+    if (clockClass) {
+        g_wrp81ClockSawBeginPaint = true;
+        g_wrp81ClockProbeTlsHwnd = hWnd;
+        g_wrp81ClockProbeTlsHdc = hdc;
+        Wrp81ClockProbeCaptureGeometry(hWnd);
+        Wrp81ClockProbeLogState("beginpaint", hWnd, hdc, false);
+        if (kWrp81ClockWndProcProbeEnabled) {
+            Wrp81ClockEnsureWndProcProbe(hWnd);
+        }
+        Wrp81LogClockState("beginpaint", hWnd, 0);
+    }
+    if ((clockClass || Wrp81ClockPaintActive()) &&
+        Wrp81ClockProbeAllowEvent()) {
+        char rect[64] = {0};
+        Wrp81ClockPaintRectText(paint != nullptr ? &paint->rcPaint : nullptr,
+            rect, sizeof(rect));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe BeginPaint hwnd=%p class=%s hdc=%p rcPaint=%s "
+            "erase=%d caller=%s err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className,
+            reinterpret_cast<void*>(hdc),
+            rect, paint != nullptr ? static_cast<int>(paint->fErase) : -1,
+            caller, static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return hdc;
+}
+
+static BOOL WINAPI Hooked_EndPaint(HWND hWnd,
+    const PAINTSTRUCT* paint) noexcept {
+    const DWORD entryError = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    const bool clockClass = Wrp81ClockPaintIsClockName(className);
+    if (clockClass) {
+        const HDC paintHdc = paint != nullptr ? paint->hdc : nullptr;
+        Wrp81ClockFallbackDraw(hWnd, paintHdc);
+    }
+    EndPaintFn real = g_realEndPaint;
+    const BOOL result = real != nullptr ? real(hWnd, paint) : FALSE;
+    const DWORD error = GetLastError();
+    if ((clockClass || Wrp81ClockPaintActive()) &&
+        Wrp81ClockProbeAllowEvent()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[448] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe EndPaint hwnd=%p class=%s -> %d probe_painted=%d "
+            "caller=%s err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className, static_cast<int>(result),
+            Wrp81ClockProbePainted() ? 1 : 0, caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    if (clockClass) {
+        Wrp81LogClockState("endpaint", hWnd, 0);
+        if (g_wrp81ClockProbeTlsHwnd == hWnd) {
+            g_wrp81ClockProbeTlsHwnd = nullptr;
+            g_wrp81ClockProbeTlsHdc = nullptr;
+        }
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static int WINAPI Hooked_FillRect(HDC hdc, const RECT* rect,
+    HBRUSH brush) noexcept {
+    const DWORD entryError = GetLastError();
+    FillRectFn real = g_realFillRect;
+    const int result = real != nullptr ? real(hdc, rect, brush) : 0;
+    const DWORD error = GetLastError();
+    bool overlap = false;
+    bool sameDc = false;
+    if (Wrp81ClockProbeTargets(hdc, rect, false, &overlap, &sameDc) &&
+        Wrp81ClockProbeAllowFill()) {
+        LOGBRUSH brushInfo = {};
+        const int got = brush != nullptr
+            ? GetObjectW(brush, sizeof(brushInfo), &brushInfo) : 0;
+        char rectText[64] = {0};
+        Wrp81ClockPaintRectText(rect, rectText, sizeof(rectText));
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe FillRect hdc=%p rect=%s brush=%p style=%u "
+            "color=0x%08lX got=%d overlap=%d same_dc=%d probe=%d -> %d "
+            "err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), rectText,
+            reinterpret_cast<void*>(brush),
+            static_cast<unsigned>(brushInfo.lbStyle),
+            static_cast<unsigned long>(brushInfo.lbColor), got,
+            overlap ? 1 : 0, sameDc ? 1 : 0,
+            Wrp81ClockProbePainted() ? 1 : 0, result,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_PatBlt(HDC hdc, int x, int y, int width, int height,
+    DWORD rop) noexcept {
+    const DWORD entryError = GetLastError();
+    PatBltFn real = g_realPatBlt;
+    const BOOL result = real != nullptr
+        ? real(hdc, x, y, width, height, rop) : FALSE;
+    const DWORD error = GetLastError();
+    const RECT rect = {x, y, x + width, y + height};
+    bool overlap = false;
+    bool sameDc = false;
+    if (Wrp81ClockProbeTargets(hdc, &rect, false, &overlap, &sameDc) &&
+        Wrp81ClockProbeAllowFill()) {
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe PatBlt hdc=%p xy=(%d,%d) size=%dx%d "
+            "rect=(%d,%d)-(%d,%d) rop=0x%08lX bkColor=0x%08lX "
+            "textColor=0x%08lX overlap=%d same_dc=%d probe=%d -> %d "
+            "err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), x, y, width, height,
+            x, y, x + width, y + height,
+            static_cast<unsigned long>(rop),
+            static_cast<unsigned long>(GetBkColor(hdc)),
+            static_cast<unsigned long>(GetTextColor(hdc)),
+            overlap ? 1 : 0, sameDc ? 1 : 0,
+            Wrp81ClockProbePainted() ? 1 : 0, static_cast<int>(result),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_ExtTextOutW(HDC hdc, int x, int y, UINT options,
+    const RECT* rect, LPCWSTR text, UINT count, const INT* dx) noexcept {
+    const DWORD entryError = GetLastError();
+    ExtTextOutWFn real = g_realExtTextOutW;
+    const BOOL result = real != nullptr
+        ? real(hdc, x, y, options, rect, text, count, dx) : FALSE;
+    const DWORD error = GetLastError();
+    bool overlap = false;
+    if (Wrp81ClockProbeTextTarget(hdc, rect, false, &overlap) &&
+        Wrp81ClockProbeAllowText()) {
+        char narrow[512] = {0};
+        Wrp81ClockPaintNarrow(text, static_cast<int>(count), narrow,
+            sizeof(narrow));
+        char rectText[64] = {0};
+        Wrp81ClockPaintRectText(rect, rectText, sizeof(rectText));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[1024] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe ExtTextOutW hdc=%p xy=(%d,%d) options=0x%08lX "
+            "rect=%s text=\"%s\" count=%u textColor=0x%08lX "
+            "bkColor=0x%08lX bkMode=%d overlap=%d probe=%d -> %d caller=%s "
+            "err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), x, y,
+            static_cast<unsigned long>(options), rectText, narrow,
+            static_cast<unsigned>(count),
+            static_cast<unsigned long>(GetTextColor(hdc)),
+            static_cast<unsigned long>(GetBkColor(hdc)), GetBkMode(hdc),
+            overlap ? 1 : 0, Wrp81ClockProbePainted() ? 1 : 0,
+            static_cast<int>(result), caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_TextOutW(HDC hdc, int x, int y, LPCWSTR text,
+    int count) noexcept {
+    const DWORD entryError = GetLastError();
+    TextOutWFn real = g_realTextOutW;
+    const BOOL result = real != nullptr ? real(hdc, x, y, text, count) : FALSE;
+    const DWORD error = GetLastError();
+    if (Wrp81ClockProbeTextTarget(hdc, nullptr, false, nullptr) &&
+        Wrp81ClockProbeAllowText()) {
+        char narrow[512] = {0};
+        Wrp81ClockPaintNarrow(text, count, narrow, sizeof(narrow));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[896] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe TextOutW hdc=%p xy=(%d,%d) text=\"%s\" "
+            "count=%d textColor=0x%08lX bkColor=0x%08lX bkMode=%d probe=%d "
+            "-> %d caller=%s err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), x, y, narrow, count,
+            static_cast<unsigned long>(GetTextColor(hdc)),
+            static_cast<unsigned long>(GetBkColor(hdc)), GetBkMode(hdc),
+            Wrp81ClockProbePainted() ? 1 : 0,
+            static_cast<int>(result), caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static int WINAPI Hooked_DrawTextW(HDC hdc, LPCWSTR text, int count,
+    LPRECT rect, UINT flags) noexcept {
+    const DWORD entryError = GetLastError();
+    const RECT before = rect != nullptr ? *rect : RECT{0, 0, 0, 0};
+    DrawTextWFn real = g_realDrawTextW;
+    const int result = real != nullptr
+        ? real(hdc, text, count, rect, flags) : 0;
+    const DWORD error = GetLastError();
+    bool overlap = false;
+    if (Wrp81ClockProbeTextTarget(hdc, rect != nullptr ? &before : nullptr,
+            false, &overlap) && Wrp81ClockProbeAllowText()) {
+        char narrow[512] = {0};
+        Wrp81ClockPaintNarrow(text, count, narrow, sizeof(narrow));
+        char rectText[64] = {0};
+        Wrp81ClockPaintRectText(&before, rectText, sizeof(rectText));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[960] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe DrawTextW hdc=%p rect=%s text=\"%s\" "
+            "count=%d flags=0x%08lX textColor=0x%08lX bkColor=0x%08lX "
+            "bkMode=%d overlap=%d probe=%d -> %d caller=%s err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), rectText, narrow, count,
+            static_cast<unsigned long>(flags),
+            static_cast<unsigned long>(GetTextColor(hdc)),
+            static_cast<unsigned long>(GetBkColor(hdc)), GetBkMode(hdc),
+            overlap ? 1 : 0, Wrp81ClockProbePainted() ? 1 : 0,
+            result, caller, static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static int WINAPI Hooked_DrawTextExW(HDC hdc, LPWSTR text, int count,
+    LPRECT rect, UINT flags, LPDRAWTEXTPARAMS params) noexcept {
+    const DWORD entryError = GetLastError();
+    const RECT before = rect != nullptr ? *rect : RECT{0, 0, 0, 0};
+    DrawTextExWFn real = g_realDrawTextExW;
+    const int result = real != nullptr
+        ? real(hdc, text, count, rect, flags, params) : 0;
+    const DWORD error = GetLastError();
+    bool overlap = false;
+    if (Wrp81ClockProbeTextTarget(hdc, rect != nullptr ? &before : nullptr,
+            false, &overlap) && Wrp81ClockProbeAllowText()) {
+        char narrow[512] = {0};
+        Wrp81ClockPaintNarrow(text, count, narrow, sizeof(narrow));
+        char rectText[64] = {0};
+        Wrp81ClockPaintRectText(&before, rectText, sizeof(rectText));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[960] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe DrawTextExW hdc=%p rect=%s text=\"%s\" "
+            "count=%d flags=0x%08lX textColor=0x%08lX bkColor=0x%08lX "
+            "bkMode=%d overlap=%d probe=%d -> %d caller=%s err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), rectText, narrow, count,
+            static_cast<unsigned long>(flags),
+            static_cast<unsigned long>(GetTextColor(hdc)),
+            static_cast<unsigned long>(GetBkColor(hdc)), GetBkMode(hdc),
+            overlap ? 1 : 0, Wrp81ClockProbePainted() ? 1 : 0,
+            result, caller, static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static COLORREF WINAPI Hooked_SetTextColor(HDC hdc,
+    COLORREF color) noexcept {
+    const DWORD entryError = GetLastError();
+    SetTextColorFn real = g_realSetTextColor;
+    const COLORREF previous = real != nullptr ? real(hdc, color) : CLR_INVALID;
+    const DWORD error = GetLastError();
+    bool sameDc = false;
+    if (Wrp81ClockProbeTargets(hdc, nullptr, false, nullptr, &sameDc) &&
+        Wrp81ClockProbeAllowText()) {
+        char line[384] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe SetTextColor hdc=%p color=0x%08lX "
+            "prev=0x%08lX same_dc=%d probe=%d -> 0x%08lX err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), static_cast<unsigned long>(color),
+            static_cast<unsigned long>(previous), sameDc ? 1 : 0,
+            Wrp81ClockProbePainted() ? 1 : 0,
+            static_cast<unsigned long>(previous),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return previous;
+}
+
+static COLORREF WINAPI Hooked_SetBkColor(HDC hdc, COLORREF color) noexcept {
+    const DWORD entryError = GetLastError();
+    SetBkColorFn real = g_realSetBkColor;
+    const COLORREF previous = real != nullptr ? real(hdc, color) : CLR_INVALID;
+    const DWORD error = GetLastError();
+    bool sameDc = false;
+    if (Wrp81ClockProbeTargets(hdc, nullptr, false, nullptr, &sameDc) &&
+        Wrp81ClockProbeAllowText()) {
+        char line[384] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe SetBkColor hdc=%p color=0x%08lX "
+            "prev=0x%08lX same_dc=%d probe=%d -> 0x%08lX err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), static_cast<unsigned long>(color),
+            static_cast<unsigned long>(previous), sameDc ? 1 : 0,
+            Wrp81ClockProbePainted() ? 1 : 0,
+            static_cast<unsigned long>(previous),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return previous;
+}
+
+static int WINAPI Hooked_SetBkMode(HDC hdc, int mode) noexcept {
+    const DWORD entryError = GetLastError();
+    SetBkModeFn real = g_realSetBkMode;
+    const int previous = real != nullptr ? real(hdc, mode) : 0;
+    const DWORD error = GetLastError();
+    bool sameDc = false;
+    if (Wrp81ClockProbeTargets(hdc, nullptr, false, nullptr, &sameDc) &&
+        Wrp81ClockProbeAllowText()) {
+        char line[384] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe SetBkMode hdc=%p mode=%d prev=%d same_dc=%d "
+            "probe=%d -> %d err=%lu\r\n",
+            reinterpret_cast<void*>(hdc), mode, previous, sameDc ? 1 : 0,
+            Wrp81ClockProbePainted() ? 1 : 0, previous,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return previous;
+}
+
+static HRESULT WINAPI Hooked_DrawThemeBackground(HTHEME hTheme, HDC hdc,
+    int iPartId, int iStateId, LPCRECT rect, LPCRECT clip) noexcept {
+    wrp81::LastErrorGuard errGuard;
+    DrawThemeBackgroundFn real = Wrp81ResolveUxtheme(&g_realDrawThemeBackground,
+        "DrawThemeBackground");
+    if (real == nullptr) {
+        return E_FAIL;
+    }
+    if (g_wrp81InScopedUxtheme || !g_wrp81TrayThemeFilter.MatchesDc(hdc)) {
+        return real(hTheme, hdc, iPartId, iStateId, rect, clip);
+    }
+    wrp81::ThreadScopeGuard scope(g_wrp81InScopedUxtheme);
+    const HRESULT hr = real(hTheme, hdc, iPartId, iStateId, rect, clip);
+    const DWORD error = GetLastError();
+    wchar_t wideClass[128] = {0};
+    if (!Wrp81ThemeClassLookup(hTheme, wideClass, ARRAYSIZE(wideClass))) {
+        std::wcsncpy(wideClass, L"(unknown)", 127);
+        wideClass[127] = L'\0';
+    }
+    const bool clockClass = std::wcsstr(wideClass, L"Clock") != nullptr;
+    bool overlap = false;
+    bool sameDc = false;
+    if (Wrp81ClockProbeTargets(hdc, rect, clockClass, &overlap, &sameDc) &&
+        Wrp81ClockProbeAllowFill()) {
+        char narrowClass[256] = {0};
+        NarrowClassName(wideClass, narrowClass, sizeof(narrowClass));
+        char rectText[64] = {0};
+        char clipText[64] = {0};
+        Wrp81ClockPaintRectText(rect, rectText, sizeof(rectText));
+        Wrp81ClockPaintRectText(clip, clipText, sizeof(clipText));
+        char line[768] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe theme DrawThemeBackground class=%s "
+            "hTheme=%p hdc=%p iPartId=%d iStateId=%d rect=%s clip=%s "
+            "overlap=%d same_dc=%d probe=%d hr=0x%08lX err=%lu\r\n",
+            narrowClass, reinterpret_cast<void*>(hTheme),
+            reinterpret_cast<void*>(hdc), iPartId, iStateId, rectText,
+            clipText, overlap ? 1 : 0, sameDc ? 1 : 0,
+            Wrp81ClockProbePainted() ? 1 : 0,
+            static_cast<unsigned long>(hr),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    return hr;
+}
+
+static UINT_PTR WINAPI Hooked_SetTimer(HWND hWnd, UINT_PTR id, UINT elapse,
+    TIMERPROC proc) noexcept {
+    const DWORD entryError = GetLastError();
+    SetTimerFn real = g_realSetTimer;
+    const UINT_PTR result = real != nullptr
+        ? real(hWnd, id, elapse, proc) : 0;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    if (Wrp81ClockPaintIsClockName(className) &&
+        Wrp81ClockProbeAllowTimer()) {
+        char line[384] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe SetTimer hwnd=%p class=%s id=0x%llX elapse=%u "
+            "proc=%p -> 0x%llX err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className,
+            static_cast<unsigned long long>(id), elapse,
+            reinterpret_cast<void*>(proc),
+            static_cast<unsigned long long>(result),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_KillTimer(HWND hWnd, UINT_PTR id) noexcept {
+    const DWORD entryError = GetLastError();
+    KillTimerFn real = g_realKillTimer;
+    const BOOL result = real != nullptr ? real(hWnd, id) : FALSE;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    if (Wrp81ClockPaintIsClockName(className) &&
+        Wrp81ClockProbeAllowTimer()) {
+        char line[320] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe KillTimer hwnd=%p class=%s id=0x%llX -> %d "
+            "err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className,
+            static_cast<unsigned long long>(id), static_cast<int>(result),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_BitBlt(HDC dest, int x, int y, int width, int height,
+    HDC source, int sourceX, int sourceY, DWORD rop) noexcept {
+    const DWORD entryError = GetLastError();
+    BitBltFn real = g_realBitBlt;
+    const BOOL result = real != nullptr
+        ? real(dest, x, y, width, height, source, sourceX, sourceY, rop)
+        : FALSE;
+    const DWORD error = GetLastError();
+    const RECT rect = {x, y, x + width, y + height};
+    bool overlap = false;
+    bool sameDc = false;
+    if (Wrp81ClockProbeTargets(dest, &rect, false, &overlap, &sameDc) &&
+        Wrp81ClockProbeAllowFill()) {
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe BitBlt dest=%p destxy=(%d,%d) size=%dx%d "
+            "rect=(%d,%d)-(%d,%d) src=%p srcxy=(%d,%d) rop=0x%08lX "
+            "overlap=%d same_dc=%d probe=%d -> %d err=%lu\r\n",
+            reinterpret_cast<void*>(dest), x, y, width, height,
+            x, y, x + width, y + height, reinterpret_cast<void*>(source),
+            sourceX, sourceY, static_cast<unsigned long>(rop),
+            overlap ? 1 : 0, sameDc ? 1 : 0,
+            Wrp81ClockProbePainted() ? 1 : 0, static_cast<int>(result),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+// True when the narrow class name produced by Wrp81ClockPaintClassName is the
+// 8.1 clock class. Used only to decide whether a debug line is written.
+static bool Wrp81ClockPaintIsClockName(const char* className) noexcept {
+    return className != nullptr && std::strncmp(className, "TrayClock", 9) == 0;
+}
+
+// Phase-3b: the paint routine 0x140069234 is called straight from the window
+// procedure (0x140069222), so no IAT hook observes the message that enters it.
+// Install our own procedure once and forward every call to the original. The
+// record is written on entry so it precedes whatever the message causes.
+static WNDPROC g_wrp81ClockOriginalWndProc = nullptr;
+static HWND g_wrp81ClockProbedHwnd = nullptr;
+
+static LRESULT WINAPI Wrp81ClockWndProcProbe(HWND hWnd, UINT msg,
+    WPARAM wParam, LPARAM lParam) noexcept {
+    const bool paintRelevant =
+        msg == WM_PAINT || msg == WM_ERASEBKGND || msg == WM_NCPAINT ||
+        msg == WM_PRINT || msg == WM_PRINTCLIENT || msg == WM_THEMECHANGED ||
+        msg == WM_SIZE || msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED ||
+        msg == WM_SHOWWINDOW || msg == WM_ENABLE || msg == WM_TIMER ||
+        msg == WM_TIMECHANGE || msg == WM_SETTINGCHANGE ||
+        msg == WM_SYSCOLORCHANGE || msg == WM_DISPLAYCHANGE;
+    if (paintRelevant) {
+        Wrp81ClockProbeCaptureGeometry(hWnd);
+        if (Wrp81ClockProbeAllowWndProc()) {
+            char line[320] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: clockprobe wndproc hwnd=%p msg=0x%04X wp=0x%llX "
+                "lp=0x%llX\r\n",
+                reinterpret_cast<void*>(hWnd), static_cast<unsigned>(msg),
+                static_cast<unsigned long long>(wParam),
+                static_cast<unsigned long long>(lParam));
+            Wrp81LogMessage(line);
+        }
+    }
+    if (msg == WM_TIMER && wParam == kWrp81ClockLiveTimerId) {
+        if (g_wrp81ClockLiveDrawEnabled) {
+            Wrp81ClockLiveDraw(hWnd, "timer-rollover", false);
+            Wrp81ClockArmLiveTimer(hWnd);
+        }
+        return 0;
+    }
+    if (msg == WM_TIMER && wParam == kWrp81BalloonTimerId) {
+        KillTimerFn realKill = g_realKillTimer != nullptr
+            ? g_realKillTimer : &KillTimer;
+        realKill(hWnd, kWrp81BalloonTimerId);
+        g_wrp81BalloonTimerArmed = false;
+        HWND tray = g_wrp81PendingBalloonTrayHwnd;
+        g_wrp81PendingBalloonTrayHwnd = nullptr;
+        if (tray != nullptr && IsWindow(tray)) {
+            if (Wrp81TaskbarBlurEnvEnabled()) {
+                const COLORREF baseBg = Wrp81StartSampleTaskbarBg(tray);
+                const DWORD alpha = Wrp81TaskbarAlphaEnvValue();
+                const DWORD abgrTint =
+                    (alpha << 24) | (static_cast<DWORD>(baseBg) & 0x00FFFFFFu);
+                const bool useAcrylic = Wrp81TaskbarAcrylicEnvEnabled();
+                if (!Wrp81ApplyTaskbarComposition(tray, true, useAcrylic, abgrTint) &&
+                    useAcrylic) {
+                    Wrp81ApplyTaskbarComposition(tray, true, false, abgrTint);
+                }
+            }
+            HWND notify = FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr);
+            if (notify != nullptr) {
+                Wrp81EnsureTrayChevronVisible(notify);
+            }
+            Wrp81EmitStartupTrayBalloon(tray);
+        }
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        KillTimerFn realKill = g_realKillTimer != nullptr
+            ? g_realKillTimer : &KillTimer;
+        realKill(hWnd, kWrp81ClockLiveTimerId);
+        realKill(hWnd, kWrp81BalloonTimerId);
+        g_wrp81BalloonTimerArmed = false;
+        g_wrp81PendingBalloonTrayHwnd = nullptr;
+        if (g_wrp81ClockLiveFont != nullptr) {
+            DeleteObject(g_wrp81ClockLiveFont);
+            g_wrp81ClockLiveFont = nullptr;
+        }
+        if (g_wrp81ClockAlphaFont != nullptr) {
+            DeleteObject(g_wrp81ClockAlphaFont);
+            g_wrp81ClockAlphaFont = nullptr;
+        }
+        Wrp81ClockReleaseDibCache();
+        g_wrp81TrayThemeFilter.ClearIfDestroyed(hWnd);
+        WNDPROC original = g_wrp81ClockOriginalWndProc;
+        g_wrp81ClockOriginalWndProc = nullptr;
+        g_wrp81ClockProbedHwnd = nullptr;
+        g_wrp81ClockLiveHwnd = nullptr;
+        g_wrp81ClockLastMinute = {};
+        return original != nullptr ? original(hWnd, msg, wParam, lParam) : 0;
+    }
+    const bool prevBeginPaint = g_wrp81ClockSawBeginPaint;
+    const bool prevValidateRect = g_wrp81ClockSawValidateRect;
+    if (msg == WM_PAINT) {
+        g_wrp81ClockSawBeginPaint = false;
+        g_wrp81ClockSawValidateRect = false;
+    }
+    WNDPROC original = g_wrp81ClockOriginalWndProc;
+    const LRESULT ret = original != nullptr
+        ? original(hWnd, msg, wParam, lParam) : 0;
+    if (g_wrp81ClockLiveDrawEnabled) {
+        if (msg == WM_PAINT) {
+            const bool sawBegin = g_wrp81ClockSawBeginPaint;
+            const bool sawValidate = g_wrp81ClockSawValidateRect;
+            if (!sawBegin || sawValidate || !g_wrp81ClockLastMinute.valid) {
+                const char* reason = !sawBegin ? "paint-earlyout"
+                    : (sawValidate ? "paint-validate" : "paint-initial");
+                Wrp81ClockLiveDraw(hWnd, reason, true);
+                Wrp81ClockArmLiveTimer(hWnd);
+            }
+            g_wrp81ClockSawBeginPaint = prevBeginPaint;
+            g_wrp81ClockSawValidateRect = prevValidateRect;
+        } else if (msg == WM_TIMECHANGE || msg == WM_SETTINGCHANGE ||
+                   msg == WM_THEMECHANGED || msg == WM_SIZE ||
+                   msg == WM_DISPLAYCHANGE) {
+            Wrp81ClockLiveDraw(hWnd,
+                msg == WM_TIMECHANGE ? "wm-timechange" : "wm-refresh", true);
+            Wrp81ClockArmLiveTimer(hWnd);
+        }
+    } else if (msg == WM_PAINT) {
+        g_wrp81ClockSawBeginPaint = prevBeginPaint;
+        g_wrp81ClockSawValidateRect = prevValidateRect;
+    }
+    return ret;
+}
+
+static void Wrp81ClockEnsureWndProcProbe(HWND hwnd) noexcept {
+    if (hwnd == nullptr || g_wrp81ClockOriginalWndProc != nullptr) {
+        return;
+    }
+    char targetCls[40] = {};
+    if (GetClassNameA(hwnd, targetCls, static_cast<int>(sizeof(targetCls))) <= 0 ||
+        std::strcmp(targetCls, "TrayClockWClass") != 0 ||
+        wrp81::TrayThemeScopeFilter::IsExcludedClassNameA(targetCls)) {
+        return;
+    }
+    const LONG_PTR previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(&Wrp81ClockWndProcProbe));
+    char line[352] = {0};
+    if (previous == 0) {
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockwndprobe install hwnd=%p -> failed err=%lu\r\n",
+            reinterpret_cast<void*>(hwnd),
+            static_cast<unsigned long>(GetLastError()));
+        Wrp81LogMessage(line);
+        return;
+    }
+    g_wrp81ClockOriginalWndProc = reinterpret_cast<WNDPROC>(previous);
+    g_wrp81ClockProbedHwnd = hwnd;
+    g_wrp81TrayThemeFilter.RegisterClock(hwnd);
+    Wrp81StartDiscoverFromTrayChild(hwnd);
+    if (g_wrp81ClockLiveDrawEnabled) {
+        g_wrp81ClockLiveHwnd = hwnd;
+        Wrp81ClockArmLiveTimer(hwnd);
+    }
+    std::snprintf(line, sizeof(line),
+        "wrp81: clockwndprobe install hwnd=%p original=%p -> %p\r\n",
+        reinterpret_cast<void*>(hwnd), reinterpret_cast<void*>(previous),
+        reinterpret_cast<void*>(
+            reinterpret_cast<LONG_PTR>(&Wrp81ClockWndProcProbe)));
+    Wrp81LogMessage(line);
+}
+
+static int WINAPI Hooked_GetWindowTextW(HWND hWnd, LPWSTR text,
+    int maxCount) noexcept {
+    const DWORD entryError = GetLastError();
+    GetWindowTextWFn real = g_realGetWindowTextW;
+    const int result = real != nullptr ? real(hWnd, text, maxCount) : 0;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    if (Wrp81ClockPaintIsClockName(className) &&
+        Wrp81ClockProbeAllowEvent()) {
+        char narrow[256] = {0};
+        const int copied = result > 0
+            ? (result < maxCount ? result : maxCount) : 0;
+        if (copied > 0 && text != nullptr) {
+            Wrp81ClockPaintNarrow(text, copied, narrow, sizeof(narrow));
+        } else {
+            std::snprintf(narrow, sizeof(narrow), "(none)");
+        }
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe GetWindowTextW hwnd=%p class=%s max=%d -> %d "
+            "text=\"%s\" err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className, maxCount, result, narrow,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        Wrp81LogClockState("gettext", hWnd, 0x000D);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_SetWindowTextW(HWND hWnd, LPCWSTR text) noexcept {
+    const DWORD entryError = GetLastError();
+    SetWindowTextWFn real = g_realSetWindowTextW;
+    const BOOL result = real != nullptr ? real(hWnd, text) : FALSE;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    const bool clockClass = Wrp81ClockPaintIsClockName(className);
+    const bool timeText = Wrp81ClockPaintLooksLikeTime(text, -1);
+    if ((clockClass || timeText) && Wrp81ClockProbeAllowEvent()) {
+        char narrow[256] = {0};
+        if (text != nullptr) {
+            Wrp81ClockPaintNarrow(text, -1, narrow, sizeof(narrow));
+        } else {
+            std::snprintf(narrow, sizeof(narrow), "(null)");
+        }
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe SetWindowTextW hwnd=%p class=%s text=\"%s\" "
+            "-> %d err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className, narrow,
+            static_cast<int>(result), static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        if (clockClass) {
+            Wrp81LogClockState("settext", hWnd, 0);
+        }
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static UINT_PTR WINAPI Hooked_SetCoalescableTimer(HWND hWnd, UINT_PTR id,
+    UINT elapse, TIMERPROC proc, ULONG tolerance) noexcept {
+    const DWORD entryError = GetLastError();
+    SetCoalescableTimerFn real = g_realSetCoalescableTimer;
+    const UINT_PTR result = real != nullptr
+        ? real(hWnd, id, elapse, proc, tolerance) : 0;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    if (Wrp81ClockPaintIsClockName(className) && Wrp81ClockProbeAllowTimer()) {
+        char line[448] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe SetCoalescableTimer hwnd=%p class=%s "
+            "id=0x%llX elapse=%u tolerance=%lu proc=%p -> 0x%llX err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className,
+            static_cast<unsigned long long>(id), elapse,
+            static_cast<unsigned long>(tolerance),
+            reinterpret_cast<void*>(proc),
+            static_cast<unsigned long long>(result),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        Wrp81LogClockState("coalesce", hWnd, 0);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_InvalidateRect(HWND hWnd, const RECT* rect,
+    BOOL erase) noexcept {
+    const DWORD entryError = GetLastError();
+    InvalidateRectFn real = g_realInvalidateRect;
+    const BOOL result = real != nullptr ? real(hWnd, rect, erase) : FALSE;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    if (Wrp81ClockPaintIsClockName(className) &&
+        Wrp81ClockProbeAllowEvent()) {
+        char rectText[64] = {0};
+        Wrp81ClockPaintRectText(rect, rectText, sizeof(rectText));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe InvalidateRect hwnd=%p class=%s rect=%s "
+            "erase=%d -> %d caller=%s err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className, rectText,
+            static_cast<int>(erase), static_cast<int>(result), caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        if (kWrp81ClockWndProcProbeEnabled) {
+            Wrp81ClockEnsureWndProcProbe(hWnd);
+        }
+        Wrp81LogClockState("invalidate", hWnd, 0);
+    } else if (Wrp81ClockPaintIsClockName(className) &&
+        kWrp81ClockWndProcProbeEnabled) {
+        Wrp81ClockEnsureWndProcProbe(hWnd);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static BOOL WINAPI Hooked_ValidateRect(HWND hWnd, const RECT* rect) noexcept {
+    const DWORD entryError = GetLastError();
+    ValidateRectFn real = g_realValidateRect;
+    const BOOL result = real != nullptr ? real(hWnd, rect) : FALSE;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    const bool clockClass = Wrp81ClockPaintIsClockName(className);
+    if (clockClass) {
+        g_wrp81ClockSawValidateRect = true;
+        if (kWrp81ClockWndProcProbeEnabled) {
+            Wrp81ClockEnsureWndProcProbe(hWnd);
+        }
+    }
+    if (clockClass && Wrp81ClockProbeAllowEvent()) {
+        char rectText[64] = {0};
+        Wrp81ClockPaintRectText(rect, rectText, sizeof(rectText));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe ValidateRect hwnd=%p class=%s rect=%s -> %d "
+            "caller=%s err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className, rectText,
+            static_cast<int>(result), caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        Wrp81LogClockState("validate", hWnd, 0);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+// Formats the 24-byte "LastClockSize" cache as three raw qwords. The span is
+// read only after VirtualQuery confirms it is committed, guard-free, readable
+// and inside one region, so a stale or bogus pointer cannot fault the probe.
+static void Wrp81ClockSizeBlob(const void* data, char* out,
+    size_t outSize) noexcept {
+    out[0] = '\0';
+    if (data == nullptr) {
+        std::snprintf(out, outSize, "none");
+        return;
+    }
+    MEMORY_BASIC_INFORMATION info = {};
+    const SIZE_T queried = VirtualQuery(data, &info, sizeof(info));
+    const DWORD protect = info.Protect & 0xFFu;
+    const bool readable = protect == PAGE_READONLY ||
+        protect == PAGE_READWRITE || protect == PAGE_WRITECOPY ||
+        protect == PAGE_EXECUTE_READ || protect == PAGE_EXECUTE_READWRITE ||
+        protect == PAGE_EXECUTE_WRITECOPY;
+    const ULONG_PTR start = reinterpret_cast<ULONG_PTR>(data);
+    const ULONG_PTR regionEnd =
+        reinterpret_cast<ULONG_PTR>(info.BaseAddress) + info.RegionSize;
+    if (queried != sizeof(info) || info.State != MEM_COMMIT ||
+        (info.Protect & PAGE_GUARD) != 0 || !readable ||
+        start + 0x18 > regionEnd) {
+        std::snprintf(out, outSize, "unreadable");
+        return;
+    }
+    unsigned long long q0 = 0;
+    unsigned long long q1 = 0;
+    unsigned long long q2 = 0;
+    std::memcpy(&q0, reinterpret_cast<const void*>(start), sizeof(q0));
+    std::memcpy(&q1, reinterpret_cast<const void*>(start + 8), sizeof(q1));
+    std::memcpy(&q2, reinterpret_cast<const void*>(start + 16), sizeof(q2));
+    std::snprintf(out, outSize, "q0=0x%llX q1=0x%llX q2=0x%llX", q0, q1, q2);
+}
+
+static bool Wrp81IsLastClockSizeName(const wchar_t* name) noexcept {
+    return name != nullptr && std::wcsncmp(name, L"LastClockSize", 14) == 0;
+}
+
+// Phase-3: the clock reads and caches a 24-byte text-size blob under
+// HKCU\...\LastClockSize (0x1400474A1 reads it, 0x1400329F1..0x140032A07 writes
+// it). Both hooks log only that value name; every other registry call is
+// forwarded silently.
+static LSTATUS WINAPI Hooked_RegGetValueW(HKEY hKey, LPCWSTR lpSubKey,
+    LPCWSTR lpValue, DWORD flags, LPDWORD type, PVOID data,
+    LPDWORD dataBytes) noexcept {
+    const DWORD entryError = GetLastError();
+    RegGetValueWFn real = g_realRegGetValueW;
+    const LSTATUS result = real != nullptr
+        ? real(hKey, lpSubKey, lpValue, flags, type, data, dataBytes)
+        : ERROR_PROC_NOT_FOUND;
+    const DWORD error = GetLastError();
+    if (Wrp81IsLastClockSizeName(lpValue) && Wrp81ClockProbeAllowMisc()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char blob[160] = {0};
+        Wrp81ClockSizeBlob(data, blob, sizeof(blob));
+        char line[640] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe RegGetValueW caller=%s flags=0x%lX -> %ld "
+            "type=0x%lX cb=%lu data=%s err=%lu\r\n",
+            caller, static_cast<unsigned long>(flags),
+            static_cast<long>(result),
+            type != nullptr ? static_cast<unsigned long>(*type) : 0UL,
+            dataBytes != nullptr
+                ? static_cast<unsigned long>(*dataBytes) : 0UL,
+            blob, static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static LSTATUS WINAPI Hooked_RegSetValueExW(HKEY hKey, LPCWSTR valueName,
+    DWORD reserved, DWORD type, const BYTE* data, DWORD dataBytes) noexcept {
+    const DWORD entryError = GetLastError();
+    RegSetValueExWFn real = g_realRegSetValueExW;
+    const LSTATUS result = real != nullptr
+        ? real(hKey, valueName, reserved, type, data, dataBytes)
+        : ERROR_PROC_NOT_FOUND;
+    const DWORD error = GetLastError();
+    if (Wrp81IsLastClockSizeName(valueName) && Wrp81ClockProbeAllowMisc()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char blob[160] = {0};
+        Wrp81ClockSizeBlob(data, blob, sizeof(blob));
+        char line[640] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe RegSetValueExW caller=%s type=0x%lX cb=%lu "
+            "data=%s -> %ld err=%lu\r\n",
+            caller, static_cast<unsigned long>(type),
+            static_cast<unsigned long>(dataBytes), blob,
+            static_cast<long>(result), static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+// Phase-3: GetDC/ReleaseDC bracket the 0x140032948 size-recompute path
+// (GetDC at 0x140032963, ReleaseDC at 0x1400329DD) and the WM_PRINT path at
+// 0x140069A50. Logging is limited to a clock-class window.
+static HDC WINAPI Hooked_GetDC(HWND hWnd) noexcept {
+    const DWORD entryError = GetLastError();
+    GetDCFn real = g_realGetDC;
+    const HDC hdc = real != nullptr ? real(hWnd) : nullptr;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    const bool clockClass = Wrp81ClockPaintIsClockName(className);
+    if (clockClass && hdc != nullptr) {
+        g_wrp81ClockProbeTlsHwnd = hWnd;
+        g_wrp81ClockProbeTlsHdc = hdc;
+        Wrp81ClockProbeCaptureGeometry(hWnd);
+    }
+    if (clockClass && Wrp81ClockProbeAllowEvent()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[448] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe GetDC hwnd=%p class=%s hdc=%p caller=%s "
+            "err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className,
+            reinterpret_cast<void*>(hdc), caller,
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        Wrp81LogClockState("getdc", hWnd, 0);
+    }
+    SetLastError(entryError);
+    return hdc;
+}
+
+static int WINAPI Hooked_ReleaseDC(HWND hWnd, HDC hdc) noexcept {
+    const DWORD entryError = GetLastError();
+    ReleaseDCFn real = g_realReleaseDC;
+    const int result = real != nullptr ? real(hWnd, hdc) : 0;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    const bool clockClass = Wrp81ClockPaintIsClockName(className);
+    if (clockClass) {
+        if (g_wrp81ClockProbeTlsHwnd == hWnd &&
+            (hdc == nullptr || g_wrp81ClockProbeTlsHdc == hdc)) {
+            g_wrp81ClockProbeTlsHwnd = nullptr;
+            g_wrp81ClockProbeTlsHdc = nullptr;
+        }
+        if (Wrp81ClockProbeAllowEvent()) {
+            char caller[160] = {0};
+            DescribeLifecycleCaller(
+                reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+                caller, sizeof(caller));
+            char line[448] = {0};
+            std::snprintf(line, sizeof(line),
+                "wrp81: clockprobe ReleaseDC hwnd=%p class=%s hdc=%p -> %d "
+                "caller=%s err=%lu\r\n",
+                reinterpret_cast<void*>(hWnd), className,
+                reinterpret_cast<void*>(hdc), result, caller,
+                static_cast<unsigned long>(error));
+            Wrp81LogMessage(line);
+            Wrp81LogClockState("releasedc", hWnd, 0);
+        }
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+// Phase-3: UpdateWindow is not otherwise observable, but it is one way the
+// clock's guarded paint body can be entered without a dispatched WM_PAINT.
+static BOOL WINAPI Hooked_UpdateWindow(HWND hWnd) noexcept {
+    const DWORD entryError = GetLastError();
+    UpdateWindowFn real = g_realUpdateWindow;
+    const BOOL result = real != nullptr ? real(hWnd) : FALSE;
+    const DWORD error = GetLastError();
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    if (Wrp81ClockPaintIsClockName(className) &&
+        Wrp81ClockProbeAllowEvent()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(
+            reinterpret_cast<ULONG_PTR>(__builtin_return_address(0)),
+            caller, sizeof(caller));
+        char line[448] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe UpdateWindow hwnd=%p class=%s -> %d caller=%s "
+            "err=%lu\r\n",
+            reinterpret_cast<void*>(hWnd), className, static_cast<int>(result),
+            caller, static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        Wrp81LogClockState("updatewindow", hWnd, 0);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+// Phase-3: the theme text measurement at 0x1400698C4 feeds 0x1400327D8, which
+// writes the first SIZE (+0x158/+0x15C) of the LastClockSize cache. Log only a
+// call whose immediate caller is inside that measurement helper.
+static HRESULT WINAPI Hooked_GetThemeTextExtent(HTHEME theme, HDC hdc,
+    int partId, int stateId, LPCWSTR text, int textChars, DWORD flags,
+    const RECT* bounding, RECT* extent) noexcept {
+    const DWORD entryError = GetLastError();
+    GetThemeTextExtentFn real = g_realGetThemeTextExtent;
+    const HRESULT result = real != nullptr
+        ? real(theme, hdc, partId, stateId, text, textChars, flags, bounding,
+            extent)
+        : E_FAIL;
+    const DWORD error = GetLastError();
+    const ULONG_PTR base =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR ret =
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0));
+    const ULONG_PTR rva = ret >= base ? ret - base : 0;
+    // The constants below are module-relative RVAs, matching `rva` above. An
+    // image-base-inclusive value (0x1400698C4) can never match a subtraction
+    // result and silently disables the probe.
+    if (rva >= 0x698C4u && rva < 0x69920u && Wrp81ClockProbeAllowMisc()) {
+        char narrow[256] = {0};
+        Wrp81ClockPaintNarrow(text, textChars, narrow, sizeof(narrow));
+        char extentText[64] = {0};
+        Wrp81ClockPaintRectText(extent, extentText, sizeof(extentText));
+        char caller[160] = {0};
+        DescribeLifecycleCaller(ret, caller, sizeof(caller));
+        char line[640] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe GetThemeTextExtent caller=%s text=\"%s\" "
+            "chars=%d part=%d state=%d flags=0x%lX extent=%s -> 0x%lX "
+            "err=%lu\r\n",
+            caller, narrow, textChars, partId, stateId,
+            static_cast<unsigned long>(flags), extentText,
+            static_cast<unsigned long>(result),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+// Phase-3b: the clock object also formats its time/date from the measure path
+// (0x1400326F4, 0x1400327D8, 0x140032A28). Log those callers as well; every line
+// still carries the caller RVA, so unrelated callers stay filterable afterwards.
+static bool Wrp81InClockTimeGate(ULONG_PTR rva) noexcept {
+    // `rva` is module-relative (ret - module base), so the bounds are RVAs:
+    // 0x32000.. is the measure/format path (0x1400327D8 etc.) and 0x69A00..
+    // is the refresh helper. Image-base-inclusive bounds never match.
+    return (rva >= 0x32000u && rva < 0x33000u) ||
+           (rva >= 0x69A00u && rva < 0x69C10u);
+}
+
+// Phase-3: 0x140069AA4 is the clock's format-and-refresh helper; it calls
+// GetLocalTime, GetTimeFormatEx, GetDateFormatEx, SetWindowTextW and
+// NotifyWinEvent. It is reached from 0x1400DCA51 (gate [outer+0x38]) and from
+// the clock wndproc at 0x140069A8E. These hooks log only calls whose caller is
+// inside 0x140069A00..0x140069C10, so unrelated time formatting stays silent.
+static void WINAPI Hooked_GetLocalTime(LPSYSTEMTIME time) noexcept {
+    const DWORD entryError = GetLastError();
+    GetLocalTimeFn real = g_realGetLocalTime;
+    if (real != nullptr) {
+        real(time);
+    } else if (time != nullptr) {
+        ZeroMemory(time, sizeof(*time));
+    }
+    const DWORD error = GetLastError();
+    const ULONG_PTR base =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR ret =
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0));
+    const ULONG_PTR rva = ret >= base ? ret - base : 0;
+    if (Wrp81InClockTimeGate(rva) && Wrp81ClockProbeAllowMisc()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(ret, caller, sizeof(caller));
+        char line[448] = {0};
+        if (time != nullptr) {
+            std::snprintf(line, sizeof(line),
+                "wrp81: clockprobe GetLocalTime caller=%s "
+                "time=%04u-%02u-%02u %02u:%02u:%02u.%03u err=%lu\r\n",
+                caller, static_cast<unsigned>(time->wYear),
+                static_cast<unsigned>(time->wMonth),
+                static_cast<unsigned>(time->wDay),
+                static_cast<unsigned>(time->wHour),
+                static_cast<unsigned>(time->wMinute),
+                static_cast<unsigned>(time->wSecond),
+                static_cast<unsigned>(time->wMilliseconds),
+                static_cast<unsigned long>(error));
+        } else {
+            std::snprintf(line, sizeof(line),
+                "wrp81: clockprobe GetLocalTime caller=%s time=null "
+                "err=%lu\r\n", caller, static_cast<unsigned long>(error));
+        }
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+}
+
+static int WINAPI Hooked_GetTimeFormatEx(LPCWSTR locale, DWORD flags,
+    const SYSTEMTIME* time, LPCWSTR format, LPWSTR out,
+    int outChars) noexcept {
+    const DWORD entryError = GetLastError();
+    GetTimeFormatExFn real = g_realGetTimeFormatEx;
+    const int result = real != nullptr
+        ? real(locale, flags, time, format, out, outChars) : 0;
+    const DWORD error = GetLastError();
+    const ULONG_PTR base =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR ret =
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0));
+    const ULONG_PTR rva = ret >= base ? ret - base : 0;
+    if (Wrp81InClockTimeGate(rva) && Wrp81ClockProbeAllowMisc()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(ret, caller, sizeof(caller));
+        char formatText[128] = {0};
+        if (format != nullptr) {
+            Wrp81ClockPaintNarrow(format, -1, formatText,
+                sizeof(formatText));
+        } else {
+            std::snprintf(formatText, sizeof(formatText), "(default)");
+        }
+        char outText[256] = {0};
+        if (result > 0 && out != nullptr) {
+            Wrp81ClockPaintNarrow(out, result, outText, sizeof(outText));
+        }
+        char line[640] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe GetTimeFormatEx caller=%s format=\"%s\" "
+            "flags=0x%lX -> %d text=\"%s\" err=%lu\r\n",
+            caller, formatText, static_cast<unsigned long>(flags), result,
+            outText, static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+static int WINAPI Hooked_GetDateFormatEx(LPCWSTR locale, DWORD flags,
+    const SYSTEMTIME* date, LPCWSTR format, LPWSTR out, int outChars,
+    LPCWSTR calendar) noexcept {
+    const DWORD entryError = GetLastError();
+    GetDateFormatExFn real = g_realGetDateFormatEx;
+    const int result = real != nullptr
+        ? real(locale, flags, date, format, out, outChars, calendar) : 0;
+    const DWORD error = GetLastError();
+    const ULONG_PTR base =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR ret =
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0));
+    const ULONG_PTR rva = ret >= base ? ret - base : 0;
+    if (Wrp81InClockTimeGate(rva) && Wrp81ClockProbeAllowMisc()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(ret, caller, sizeof(caller));
+        char formatText[128] = {0};
+        if (format != nullptr) {
+            Wrp81ClockPaintNarrow(format, -1, formatText,
+                sizeof(formatText));
+        } else {
+            std::snprintf(formatText, sizeof(formatText), "(default)");
+        }
+        char outText[256] = {0};
+        if (result > 0 && out != nullptr) {
+            Wrp81ClockPaintNarrow(out, result, outText, sizeof(outText));
+        }
+        char line[640] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe GetDateFormatEx caller=%s format=\"%s\" "
+            "flags=0x%lX -> %d text=\"%s\" err=%lu\r\n",
+            caller, formatText, static_cast<unsigned long>(flags), result,
+            outText, static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
+}
+
+// Phase-3: NotifyWinEvent is the last call of the refresh helper
+// (0x140069BCD, event 0x800E). Seeing caller=explorer.exe+0x69BD3 proves
+// 0x140069AA4 ran to completion.
+static void WINAPI Hooked_NotifyWinEvent(DWORD event, HWND hWnd, LONG idObject,
+    LONG idChild) noexcept {
+    const DWORD entryError = GetLastError();
+    NotifyWinEventFn real = g_realNotifyWinEvent;
+    if (real != nullptr) {
+        real(event, hWnd, idObject, idChild);
+    }
+    const DWORD error = GetLastError();
+    const ULONG_PTR base =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR ret =
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0));
+    const ULONG_PTR rva = ret >= base ? ret - base : 0;
+    char className[256] = {0};
+    Wrp81ClockPaintClassName(hWnd, className, sizeof(className));
+    const bool clockClass = Wrp81ClockPaintIsClockName(className);
+    if ((clockClass || (rva >= 0x69A00u && rva < 0x69C10u)) &&
+        Wrp81ClockProbeAllowMisc()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(ret, caller, sizeof(caller));
+        char line[512] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe NotifyWinEvent caller=%s event=0x%lX "
+            "hwnd=%p class=%s idObject=%ld idChild=%ld err=%lu\r\n",
+            caller, static_cast<unsigned long>(event),
+            reinterpret_cast<void*>(hWnd), className,
+            static_cast<long>(idObject), static_cast<long>(idChild),
+            static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+        if (clockClass) {
+            Wrp81LogClockState("notifywinevent", hWnd, 0);
+        }
+    }
+    SetLastError(entryError);
+}
+
+// Phase-3: ReplyMessage at 0x1400D9C3C precedes the 0x140034FE8 call at
+// 0x1400D9C45. Log only that call site so the rest of explorer's modal loops
+// stay silent.
+static BOOL WINAPI Hooked_ReplyMessage(LRESULT lResult) noexcept {
+    const DWORD entryError = GetLastError();
+    ReplyMessageFn real = g_realReplyMessage;
+    const BOOL result = real != nullptr ? real(lResult) : FALSE;
+    const DWORD error = GetLastError();
+    const ULONG_PTR base =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+    const ULONG_PTR ret =
+        reinterpret_cast<ULONG_PTR>(__builtin_return_address(0));
+    const ULONG_PTR rva = ret >= base ? ret - base : 0;
+    if (rva >= 0xD9C00u && rva < 0xD9CA0u && Wrp81ClockProbeAllowMisc()) {
+        char caller[160] = {0};
+        DescribeLifecycleCaller(ret, caller, sizeof(caller));
+        char line[448] = {0};
+        std::snprintf(line, sizeof(line),
+            "wrp81: clockprobe ReplyMessage caller=%s lResult=%lld -> %d "
+            "err=%lu\r\n",
+            caller, static_cast<long long>(lResult),
+            static_cast<int>(result), static_cast<unsigned long>(error));
+        Wrp81LogMessage(line);
+    }
+    SetLastError(entryError);
+    return result;
 }
 
 static BOOL WINAPI Hooked_SetWindowPos(HWND hWnd, HWND hWndInsertAfter,
@@ -5300,12 +10581,18 @@ extern "C" BOOL WINAPI Wrp81TaskBand2Part13ShimSize(
 extern "C" BOOL WINAPI Wrp81TaskBand2Part13ShimMargins(
     const wchar_t* cls, int partId, long hr,
     int* l, int* r, int* t, int* b, long* outHr) noexcept {
-    if (l) *l = 0; if (r) *r = 0; if (t) *t = 0; if (b) *b = 0;
+    if (l) *l = 0;
+    if (r) *r = 0;
+    if (t) *t = 0;
+    if (b) *b = 0;
     if (outHr) *outHr = hr;
     if (cls == nullptr || std::wcsstr(cls, L"TaskBand2") == nullptr) return FALSE;
     if (partId != 13) return FALSE;
     if (hr != static_cast<long>(0x80070490L)) return FALSE;
-    if (l) *l = 0; if (r) *r = 0; if (t) *t = 0; if (b) *b = 0;
+    if (l) *l = 0;
+    if (r) *r = 0;
+    if (t) *t = 0;
+    if (b) *b = 0;
     if (outHr) *outHr = 0;
     return TRUE;
 }
@@ -6513,6 +11800,7 @@ static void Wrp81LogCrashExceptionPointers(const char* source, _EXCEPTION_POINTE
     if (info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr) {
         return;
     }
+    Wrp81WriteCrashTelemetry(info);
     const DWORD code = info->ExceptionRecord->ExceptionCode;
     const LONG seen = InterlockedIncrement(&s_seen) - 1;
     if (!Wrp81VehShouldCaptureCrash(static_cast<unsigned long>(code),
@@ -6810,6 +12098,7 @@ static LONG WINAPI Wrp81TwinuiCrashVeh(_EXCEPTION_POINTERS* info) noexcept {
 }
 
 static LONG WINAPI Wrp81CrashUef(_EXCEPTION_POINTERS* info) noexcept {
+    Wrp81WriteCrashTelemetry(info);
     Wrp81LogCrashExceptionPointers("uef", info);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -6958,12 +12247,19 @@ extern "C" BOOL WINAPI Wrp81InstallThemeLayoutProbe(HMODULE module) noexcept {
         ++ok; std::memcpy(&g_realOpenThemeData, &prev, sizeof(g_realOpenThemeData));
     }
     ++total;
+    if (Wrp81HookUxthemeOpenThemeDataInline()) {
+        ++ok;
+    }
+    ++total;
     prev = nullptr;
     const bool openThemeDataExPatched =
         PatchImport(module, "uxtheme.dll", "OpenThemeDataEx", 0, false,
             reinterpret_cast<void*>(&Hooked_OpenThemeDataEx), &prev) && prev;
     if (openThemeDataExPatched) {
         ++ok; std::memcpy(&g_realOpenThemeDataEx, &prev, sizeof(g_realOpenThemeDataEx));
+        ++total;
+    } else if (Wrp81HookUxthemeOpenThemeDataExInline()) {
+        ++ok;
         ++total;
     } else if (Wrp81ThemeLayoutProbeImportOptional("uxtheme.dll", "OpenThemeDataEx")) {
         Wrp81LogMessage(
@@ -6972,6 +12268,10 @@ extern "C" BOOL WINAPI Wrp81InstallThemeLayoutProbe(HMODULE module) noexcept {
     } else {
         ++total;
     }
+    if (Wrp81HookUxthemeOpenNcThemeDataInline()) {
+        ++ok;
+    }
+    ++total;
     prev = nullptr;
     if (PatchImport(module, "uxtheme.dll", "GetThemePartSize", 0, false,
             reinterpret_cast<void*>(&Hooked_GetThemePartSize), &prev) && prev) {
@@ -7020,6 +12320,133 @@ extern "C" BOOL WINAPI Wrp81InstallThemeLayoutProbe(HMODULE module) noexcept {
         ++ok; std::memcpy(&g_realMoveWindow, &prev, sizeof(g_realMoveWindow));
     }
     ++total;
+
+    // Clock paint-path/timer observation. Kept out of the theme-layout gate so
+    // an import that 8.1 explorer does not carry is reported, not fatal.
+    struct Wrp81PaintHook {
+        const char* dll;
+        const char* name;
+        void* hook;
+        void** real;
+    };
+    const Wrp81PaintHook paintHooks[] = {
+        {"user32.dll", "BeginPaint",
+            reinterpret_cast<void*>(&Hooked_BeginPaint),
+            reinterpret_cast<void**>(&g_realBeginPaint)},
+        {"user32.dll", "EndPaint",
+            reinterpret_cast<void*>(&Hooked_EndPaint),
+            reinterpret_cast<void**>(&g_realEndPaint)},
+        {"user32.dll", "FillRect",
+            reinterpret_cast<void*>(&Hooked_FillRect),
+            reinterpret_cast<void**>(&g_realFillRect)},
+        {"gdi32.dll", "PatBlt",
+            reinterpret_cast<void*>(&Hooked_PatBlt),
+            reinterpret_cast<void**>(&g_realPatBlt)},
+        {"gdi32.dll", "ExtTextOutW",
+            reinterpret_cast<void*>(&Hooked_ExtTextOutW),
+            reinterpret_cast<void**>(&g_realExtTextOutW)},
+        {"gdi32.dll", "TextOutW",
+            reinterpret_cast<void*>(&Hooked_TextOutW),
+            reinterpret_cast<void**>(&g_realTextOutW)},
+        {"user32.dll", "DrawTextW",
+            reinterpret_cast<void*>(&Hooked_DrawTextW),
+            reinterpret_cast<void**>(&g_realDrawTextW)},
+        {"user32.dll", "DrawTextExW",
+            reinterpret_cast<void*>(&Hooked_DrawTextExW),
+            reinterpret_cast<void**>(&g_realDrawTextExW)},
+        {"gdi32.dll", "SetTextColor",
+            reinterpret_cast<void*>(&Hooked_SetTextColor),
+            reinterpret_cast<void**>(&g_realSetTextColor)},
+        {"gdi32.dll", "SetBkColor",
+            reinterpret_cast<void*>(&Hooked_SetBkColor),
+            reinterpret_cast<void**>(&g_realSetBkColor)},
+        {"gdi32.dll", "SetBkMode",
+            reinterpret_cast<void*>(&Hooked_SetBkMode),
+            reinterpret_cast<void**>(&g_realSetBkMode)},
+        {"uxtheme.dll", "DrawThemeBackground",
+            reinterpret_cast<void*>(&Hooked_DrawThemeBackground),
+            reinterpret_cast<void**>(&g_realDrawThemeBackground)},
+        {"user32.dll", "SetTimer",
+            reinterpret_cast<void*>(&Hooked_SetTimer),
+            reinterpret_cast<void**>(&g_realSetTimer)},
+        {"user32.dll", "KillTimer",
+            reinterpret_cast<void*>(&Hooked_KillTimer),
+            reinterpret_cast<void**>(&g_realKillTimer)},
+        {"gdi32.dll", "BitBlt",
+            reinterpret_cast<void*>(&Hooked_BitBlt),
+            reinterpret_cast<void**>(&g_realBitBlt)},
+        {"user32.dll", "GetWindowTextW",
+            reinterpret_cast<void*>(&Hooked_GetWindowTextW),
+            reinterpret_cast<void**>(&g_realGetWindowTextW)},
+        {"user32.dll", "SetWindowTextW",
+            reinterpret_cast<void*>(&Hooked_SetWindowTextW),
+            reinterpret_cast<void**>(&g_realSetWindowTextW)},
+        {"user32.dll", "SetCoalescableTimer",
+            reinterpret_cast<void*>(&Hooked_SetCoalescableTimer),
+            reinterpret_cast<void**>(&g_realSetCoalescableTimer)},
+        {"user32.dll", "InvalidateRect",
+            reinterpret_cast<void*>(&Hooked_InvalidateRect),
+            reinterpret_cast<void**>(&g_realInvalidateRect)},
+        {"user32.dll", "ValidateRect",
+            reinterpret_cast<void*>(&Hooked_ValidateRect),
+            reinterpret_cast<void**>(&g_realValidateRect)},
+        {"user32.dll", "GetDC",
+            reinterpret_cast<void*>(&Hooked_GetDC),
+            reinterpret_cast<void**>(&g_realGetDC)},
+        {"user32.dll", "ReleaseDC",
+            reinterpret_cast<void*>(&Hooked_ReleaseDC),
+            reinterpret_cast<void**>(&g_realReleaseDC)},
+        {"user32.dll", "UpdateWindow",
+            reinterpret_cast<void*>(&Hooked_UpdateWindow),
+            reinterpret_cast<void**>(&g_realUpdateWindow)},
+        {"api-ms-win-core-registry-l1-1-0.dll", "RegGetValueW",
+            reinterpret_cast<void*>(&Hooked_RegGetValueW),
+            reinterpret_cast<void**>(&g_realRegGetValueW)},
+        {"api-ms-win-core-registry-l1-1-0.dll", "RegSetValueExW",
+            reinterpret_cast<void*>(&Hooked_RegSetValueExW),
+            reinterpret_cast<void**>(&g_realRegSetValueExW)},
+        {"api-ms-win-core-datetime-l1-1-1.dll", "GetTimeFormatEx",
+            reinterpret_cast<void*>(&Hooked_GetTimeFormatEx),
+            reinterpret_cast<void**>(&g_realGetTimeFormatEx)},
+        {"api-ms-win-core-datetime-l1-1-1.dll", "GetDateFormatEx",
+            reinterpret_cast<void*>(&Hooked_GetDateFormatEx),
+            reinterpret_cast<void**>(&g_realGetDateFormatEx)},
+        {"api-ms-win-core-sysinfo-l1-2-1.dll", "GetLocalTime",
+            reinterpret_cast<void*>(&Hooked_GetLocalTime),
+            reinterpret_cast<void**>(&g_realGetLocalTime)},
+        {"user32.dll", "NotifyWinEvent",
+            reinterpret_cast<void*>(&Hooked_NotifyWinEvent),
+            reinterpret_cast<void**>(&g_realNotifyWinEvent)},
+        {"user32.dll", "ReplyMessage",
+            reinterpret_cast<void*>(&Hooked_ReplyMessage),
+            reinterpret_cast<void**>(&g_realReplyMessage)},
+        {"uxtheme.dll", "GetThemeTextExtent",
+            reinterpret_cast<void*>(&Hooked_GetThemeTextExtent),
+            reinterpret_cast<void**>(&g_realGetThemeTextExtent)},
+    };
+    int paintOk = 0;
+    int paintTotal = 0;
+    for (const Wrp81PaintHook& entry : paintHooks) {
+        ++paintTotal;
+        void* paintPrevious = nullptr;
+        if (PatchImport(module, entry.dll, entry.name, 0, false, entry.hook,
+                &paintPrevious) && paintPrevious) {
+            std::memcpy(entry.real, &paintPrevious, sizeof(paintPrevious));
+            ++paintOk;
+        } else {
+            char missing[192] = {0};
+            std::snprintf(missing, sizeof(missing),
+                "wrp81: paint-probe missing %s!%s\r\n",
+                entry.dll, entry.name);
+            Wrp81LogMessage(missing);
+        }
+    }
+    {
+        char paintLine[192] = {0};
+        std::snprintf(paintLine, sizeof(paintLine),
+            "wrp81: paint-probe installed %d/%d\r\n", paintOk, paintTotal);
+        Wrp81LogMessage(paintLine);
+    }
 
     char line[200] = {0};
     std::snprintf(line, sizeof(line),
@@ -7102,8 +12529,16 @@ extern "C" BOOL InstallWrp81Hooks() {
     }
 
     void* previous = nullptr;
-    const BOOL coCreatePatched = PatchImport(host, nullptr, "CoCreateInstance",
+    BOOL coCreatePatched = PatchImport(host, nullptr, "CoCreateInstance",
         0, false, reinterpret_cast<void*>(&Hooked_CoCreateInstance), &previous);
+    if (!coCreatePatched) {
+        // Fall back to every loaded module and delay-import tables (API-set or
+        // alternate-module imports). Never abort the remaining hook install if
+        // the slot is genuinely absent; shims and telemetry still initialize.
+        coCreatePatched = Wrp81PatchFunctionAcrossModules("CoCreateInstance",
+            reinterpret_cast<void*>(&Hooked_CoCreateInstance), &previous,
+            "cocreate-fallback");
+    }
 
     void* previousD3D11 = nullptr;
     const BOOL d3d11Patched = PatchImport(host, "d3d11.dll", "D3D11CreateDevice",
@@ -7423,19 +12858,23 @@ extern "C" BOOL InstallWrp81Hooks() {
         Wrp81LogMessage("delay-iat: Bcp47Langs.dll!SqmLanguageProfileData slot not found\r\n");
     }
 
-    const BOOL desktopCheckPatched = Wrp81PatchDesktopCreationCheck(host);
-    if (!desktopCheckPatched) {
-        Wrp81LogMessage("code: desktop creation guard patch skipped\r\n");
+    if (Wrp81IsHostExplorer(host)) {
+        const BOOL desktopCheckPatched = Wrp81PatchDesktopCreationCheck(host);
+        if (!desktopCheckPatched) {
+            Wrp81LogMessage("code: desktop creation guard patch skipped\r\n");
+        }
+        PatchCleanupCall(host);
+        PatchDispatchCallbacks(host);
+        PatchDestroyMessageProbe(host);
+        PatchVtableEntryProbe(host);
+        PatchTaskbandProbes(host);
+        PatchTaskbandAddPathProbes(host);
+        PatchTrayImmersiveSinkBypass(host);
+        PatchTaskbandGateByteCheck(host);
+        PatchTaskbandDispatcherValidation(host);
+    } else {
+        Wrp81LogMessage("code: explorer-only RVA patches skipped (non-explorer host)\r\n");
     }
-    PatchCleanupCall(host);
-    PatchDispatchCallbacks(host);
-    PatchDestroyMessageProbe(host);
-    PatchVtableEntryProbe(host);
-    PatchTaskbandProbes(host);
-    PatchTaskbandAddPathProbes(host);
-    PatchTrayImmersiveSinkBypass(host);
-    PatchTaskbandGateByteCheck(host);
-    PatchTaskbandDispatcherValidation(host);
 
     // Diagnostic-only: observe win32k destroy requests made through USER32.
     HMODULE user32Module = GetModuleHandleW(L"user32.dll");
@@ -7498,10 +12937,92 @@ extern "C" BOOL InstallWrp81Hooks() {
         themeLayoutPatched ? "installed" : "install FAILED");
     Wrp81LogMessage(themeLine);
 
+    // Alpha 4: legacy Control Panel namespace shim. Intercept the shell launch
+    // entry points explorer imports so tray overflow "Customize..." (and other
+    // table entries) are redirected to explorer.exe "shell:::..."/control.exe
+    // instead of producing a missing-file dialog on the host.
+    // Scan every loaded module's normal and delay import tables by function
+    // name, so API-set descriptors, alternate importers (explorerframe,
+    // windows.storage, SHCore) and delay imports are all covered.
+    {
+        BOOL shellExecuteExPatched = FALSE;
+        BOOL shellExecutePatched = FALSE;
+        BOOL parseDisplayNamePatched = FALSE;
+        BOOL createItemPatched = FALSE;
+        Wrp81LoadedModuleInfo modules[128] = {};
+        const size_t loadedCount = Wrp81CollectLoadedModules(modules, 128);
+        bool hostSeen = false;
+        for (size_t i = 0; i < loadedCount; ++i) {
+            if (modules[i].base == host) {
+                hostSeen = true;
+            }
+            Wrp81PatchNamespaceImportsForModule(modules[i].base, modules[i].name,
+                &shellExecuteExPatched, &shellExecutePatched,
+                &parseDisplayNamePatched, &createItemPatched);
+        }
+        if (!hostSeen) {
+            Wrp81PatchNamespaceImportsForModule(host, "host",
+                &shellExecuteExPatched, &shellExecutePatched,
+                &parseDisplayNamePatched, &createItemPatched);
+        }
+        if (!shellExecuteExPatched) {
+            Wrp81LogMessage("iat: shell32.dll!ShellExecuteExW slot not found\r\n");
+        }
+        if (!shellExecutePatched) {
+            Wrp81LogMessage("iat: shell32.dll!ShellExecuteW slot not found\r\n");
+        }
+        if (!parseDisplayNamePatched) {
+            Wrp81LogMessage("iat: shell32.dll!SHParseDisplayName slot not found\r\n");
+        }
+        if (!createItemPatched) {
+            Wrp81LogMessage("iat: shell32.dll!SHCreateItemFromParsingName slot not found\r\n");
+        }
+
+        char shimLine[320] = {0};
+        std::snprintf(shimLine, sizeof(shimLine),
+            "iat: ns-shim ShellExecuteExW=%d ShellExecuteW=%d "
+            "SHParseDisplayName=%d SHCreateItemFromParsingName=%d modules=%zu\r\n",
+            shellExecuteExPatched ? 1 : 0, shellExecutePatched ? 1 : 0,
+            parseDisplayNamePatched ? 1 : 0, createItemPatched ? 1 : 0,
+            loadedCount + (hostSeen ? static_cast<size_t>(0) : static_cast<size_t>(1)));
+        Wrp81LogMessage(shimLine);
+    }
+
     if (!coCreatePatched) {
-        Wrp81LogMessage("iat: CoCreateInstance slot not found\r\n");
-        Wrp81LogSeqMarker("hooks_install", "fail_no_cocreate");
-        return FALSE;
+        Wrp81LogMessage("iat: CoCreateInstance slot not found (continuing)\r\n");
+        Wrp81LogSeqMarker("hooks_install", "warn_no_cocreate");
+    }
+
+    const wrp81::ClockDrawMode clockMode = Wrp81ReadClockDrawMode();
+    g_wrp81ClockLiveDrawEnabled = clockMode.liveDraw;
+    g_wrp81ClockAlphaDrawEnabled = Wrp81ReadClockAlphaDrawEnabled();
+    g_wrp81StartButtonEnabled = Wrp81StartButtonEnvEnabled();
+    g_wrp81ClockFallbackEnabled = clockMode.legacyFallback;
+    if (g_wrp81StartButtonEnabled) {
+        Wrp81LogMessage("wrp81: startbtn env=1\r\n");
+    }
+    if (g_wrp81ClockLiveDrawEnabled) {
+        char modeLine[160] = {0};
+        std::snprintf(modeLine, sizeof(modeLine),
+            "wrp81: clocklive env=1 alpha=%d legacy_fallback=0\r\n",
+            g_wrp81ClockAlphaDrawEnabled ? 1 : 0);
+        Wrp81LogMessage(modeLine);
+    } else if (g_wrp81ClockFallbackEnabled &&
+        InterlockedCompareExchange(&g_wrp81ClockFallbackThreadStarted, 1, 0) == 0) {
+        HANDLE fallbackThread = CreateThread(nullptr, 0,
+            &Wrp81ClockFallbackThread, nullptr, 0, nullptr);
+        char probeLine[192] = {0};
+        if (fallbackThread != nullptr) {
+            CloseHandle(fallbackThread);
+            std::snprintf(probeLine, sizeof(probeLine),
+                "wrp81: clockprobe fallback env=1 thread=started\r\n");
+        } else {
+            InterlockedExchange(&g_wrp81ClockFallbackThreadStarted, 0);
+            std::snprintf(probeLine, sizeof(probeLine),
+                "wrp81: clockprobe fallback env=1 thread=failed err=%lu\r\n",
+                static_cast<unsigned long>(GetLastError()));
+        }
+        Wrp81LogMessage(probeLine);
     }
 
     installed = TRUE;
@@ -7596,6 +13117,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             g_vehHandle = AddVectoredExceptionHandler(1, &Wrp81VectoredExceptionHandler);
         }
         Wrp81LogMessage("wrp81: attached\r\n");
+        Wrp81InitializeCrashTelemetry();
         {
             char vehLine[160] = {0};
             std::snprintf(vehLine, sizeof(vehLine), "wrp81: VEH installed handle=%p\r\n", g_vehHandle);
@@ -7622,6 +13144,13 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         Wrp81LogSeqMarker("dllmain_attach", "end");
     } else if (reason == DLL_THREAD_ATTACH) {
         Wrp81ArmTwinuiProbeForCurrentThreadIfNeeded();
+    } else if (reason == DLL_PROCESS_DETACH) {
+        Wrp81CleanupTrayBalloon();
+        Wrp81StartReleaseDibCache();
+        Wrp81ClockReleaseDibCache();
+        Wrp81ShutdownCrashTelemetry();
+        Wrp81ReleaseThemeFile81();
+        Wrp81ShutdownLog();
     }
     return TRUE;
 }

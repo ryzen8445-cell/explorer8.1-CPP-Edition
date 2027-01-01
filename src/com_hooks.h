@@ -176,10 +176,19 @@ private:
 extern "C" HRESULT Wrp81TryCreateExplorerLauncherProxy(REFCLSID clsid,
     LPUNKNOWN outer, DWORD context, REFIID iid, LPVOID* ppv) noexcept;
 
+// Forwards Win8.1 IPinnedList2 slot 6 (GetPinnableInfo) to the Win10 22H2
+// IPinnedList3 slot 4 equivalent, preserving the six-argument ABI. Exported so
+// the vtable translation can be unit-tested without an explorer host process.
+extern "C" HRESULT WINAPI Wrp81ForwardPinnedList2Slot6(
+    void* inner, void* dataObject, ULONG flags,
+    void** shellItem2, void** shellItem, wchar_t** name,
+    int* isPinned) noexcept;
+
 void Wrp81SetModuleHandle(HMODULE module) noexcept;
 void Wrp81FormatGuid(REFGUID guid, wchar_t (&out)[40]) noexcept;
 void Wrp81LogMessage(const char* message) noexcept;
 void Wrp81FlushLog() noexcept;
+void Wrp81ShutdownLog() noexcept;
 void Wrp81LogComFailure(REFCLSID clsid, REFIID iid, HRESULT hr, const wchar_t* context) noexcept;
 
 // Diagnostic-only pcshell filter: pure helpers selecting and rendering extra
@@ -211,6 +220,15 @@ HRESULT STDMETHODCALLTYPE Hooked_SHCoCreateInstance(
 void Wrp81SetRealRoGetActivationFactory(void* real) noexcept;
 void Wrp81SetRealRoGetAgileReference(void* real) noexcept;
 void Wrp81SetRealSHCoCreateInstance(void* real) noexcept;
+
+// Phase-2 clock-state probe. Read-only and message-free: it returns unless the
+// window is a TrayClockWClass window, then reads only bytes inside the
+// 0x170-byte object explorer stores in the window's extra bytes, and only after
+// VirtualQuery confirms the page is committed, guard-free, readable and large
+// enough. It never writes to the object and never sends a window message, so a
+// dump cannot change what the clock would otherwise paint.
+extern "C" void WINAPI Wrp81LogClockState(const char* site, void* hwnd,
+    unsigned int message) noexcept;
 
 // Diagnostic log-and-forward hooks for the Win8.1 shell-creation guards.
 // They never change an argument or a return value; they only record which
@@ -257,6 +275,11 @@ extern "C" LRESULT WINAPI Hooked_SendMessageTimeoutW(HWND window, UINT message,
 extern "C" LRESULT WINAPI Hooked_CallWindowProcW(WNDPROC previous, HWND window,
     UINT message, WPARAM wParam, LPARAM lParam) noexcept;
 extern "C" LRESULT WINAPI Hooked_DispatchMessageW(const MSG* message) noexcept;
+// Clock paint-path instrumentation (log-only): true while the current thread is
+// dispatching WM_PAINT/WM_ERASEBKGND/WM_NCPAINT to a TrayClockWClass window.
+// The GDI/theme hooks consult it so they log only the clock's paint window and
+// never change an argument or return value.
+extern "C" bool WINAPI Wrp81ClockPaintActive() noexcept;
 extern "C" void Wrp81CleanupHook(void* object) noexcept;
 extern "C" void Wrp81VtableEntryHook(void* object, void* hwnd,
     unsigned int message, unsigned long long wParam,
@@ -293,5 +316,50 @@ void Wrp81SetRealShellGuardApis(void* getShellWindow, void* findWindowW,
     void* createWindowInBand, void* destroyWindow, void* postMessageW,
     void* sendMessageW, void* sendMessageTimeoutW, void* callWindowProcW,
     void* dispatchMessageW) noexcept;
+
+// ---- Alpha 4: classic namespace shim, action markers, crash telemetry ----
+// The namespace shim is driven by a small table keyed on the target CLSID
+// rather than the host namespace prefix. It rewrites known broken legacy
+// namespace paths to a directly launchable explorer.exe/control.exe command.
+extern "C" BOOL WINAPI Wrp81RewriteLegacyNamespaceShim(
+    const wchar_t* path, wchar_t* executableOut, DWORD executableChars,
+    wchar_t* parametersOut, DWORD parametersChars) noexcept;
+
+// Interaction breadcrumbs stored allocation-free for the crash handler.
+// Only the three Alpha 4 markers are accepted: toolbar_click,
+// overflow_customize, aero_peek. Unknown values are ignored.
+extern "C" BOOL WINAPI Wrp81IsKnownActionMarker(const char* marker) noexcept;
+extern "C" void WINAPI Wrp81SetActionMarker(const char* marker) noexcept;
+extern "C" const char* WINAPI Wrp81GetActionMarker() noexcept;
+
+// Pure crash telemetry helpers used by the allocation-free VEH/UEF path.
+extern "C" const char* WINAPI Wrp81CrashExceptionKind(unsigned long code) noexcept;
+extern "C" size_t WINAPI Wrp81FormatCrashTelemetry(
+    unsigned long code, unsigned long long exceptionAddress,
+    const char* moduleName, unsigned long long moduleOffset,
+    const char* lastAction, unsigned long pid, unsigned long tid,
+    char* out, size_t outSize) noexcept;
+
+// Pre-open the log handle at DLL attach and write minimal, allocation-free
+// records from VEH/UEF handlers; each record is flushed immediately.
+void Wrp81InitializeCrashTelemetry() noexcept;
+void Wrp81ShutdownCrashTelemetry() noexcept;
+void Wrp81WriteCrashTelemetry(const EXCEPTION_POINTERS* info) noexcept;
+
+extern "C" BOOL WINAPI Hooked_ShellExecuteExW(SHELLEXECUTEINFOW* info) noexcept;
+extern "C" HINSTANCE WINAPI Hooked_ShellExecuteW(HWND window,
+    const wchar_t* operation, const wchar_t* file,
+    const wchar_t* parameters, const wchar_t* directory,
+    INT showCommand) noexcept;
+extern "C" HRESULT WINAPI Hooked_SHParseDisplayName(const wchar_t* name,
+    void* bindContext, void** pidl, unsigned long sfgaoIn,
+    unsigned long* sfgaoOut) noexcept;
+extern "C" HRESULT WINAPI Hooked_SHCreateItemFromParsingName(
+    const wchar_t* path, void* bindContext, const GUID* riid,
+    void** ppv) noexcept;
+void Wrp81SetRealShellExecuteExW(void* real) noexcept;
+void Wrp81SetRealShellExecuteW(void* real) noexcept;
+void Wrp81SetRealSHParseDisplayName(void* real) noexcept;
+void Wrp81SetRealSHCreateItemFromParsingName(void* real) noexcept;
 
 extern "C" BOOL Wrp81SelfTest();
